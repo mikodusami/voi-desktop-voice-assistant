@@ -57,6 +57,7 @@ from typing import Any, Final
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from voi.config import ConfigError, VoiSettings, default_config_path, load_settings
+from voi.security.credentials import CREDENTIAL_NAMES, KEYCHAIN_SERVICE
 
 __all__ = [
     "CREDENTIAL_NAMES",
@@ -77,15 +78,6 @@ __all__ = [
     "run_diagnostics",
     "run_keychain_lookup",
 ]
-
-KEYCHAIN_SERVICE: Final[str] = "Voi"
-"""Keychain service name under which every Voi credential is stored."""
-
-CREDENTIAL_NAMES: Final[tuple[str, ...]] = (
-    "GEMINI_API_KEY",
-    "ANTHROPIC_API_KEY",
-)
-"""Credentials Voi looks up, in report order. Each is a Keychain account name."""
 
 _SECURITY_BINARY: Final[str] = "/usr/bin/security"
 _LOOKUP_ENV: Final[dict[str, str]] = {"PATH": "/usr/bin:/bin"}
