@@ -545,7 +545,7 @@ def default_config_path(home: Path) -> Path:
     :side effects: None. The function performs no I/O and does not check
         whether the path exists.
     """
-    raise NotImplementedError
+    return home / "Library" / "Application Support" / "Voi" / "config.toml"
 
 
 def _read_config_bytes(path: Path) -> bytes | None:
