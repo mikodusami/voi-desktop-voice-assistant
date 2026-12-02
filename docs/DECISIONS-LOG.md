@@ -1495,6 +1495,41 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Gemini review pasted by the developer; test output.
 
+### D-047: The six safety fixes held in D-046
+
+- **Timestamp (UTC):** recorded 2026-12-02T21:57:56Z (`date -u`)
+- **Task/step:** Review of T04 and T05, branch `fix/microphone-check`
+- **Status:** Approved (developer: "approve for safety fixes")
+- **Decision:**
+  1. Engaging the emergency latch closes every open confirmation, answered or not,
+     in the same transaction.
+  2. `voi.sqlite3*`, Voi's `Application Support/Voi` folder, shell start-up files,
+     `.envrc`, `.gitconfig` and `.pgpass` are protected. Only
+     `cli/settings_file.py` passes `allow_voi_folder`, which still refuses the
+     database and credential names.
+  3. A group-writable executable is refused. None was found in `/usr/bin`,
+     `/usr/local/bin` or `/opt/homebrew/bin` on the developer's Mac.
+  4. The supervisor waits up to the kill limit for the leader's exit notice. Marking
+     a process as ended belongs to the shielded clean-up, so a second cancellation
+     cannot skip it.
+  5. `files.py` never deletes a temporary file it did not create, and clean-up and
+     close errors no longer escape as raw errors.
+  6. A task with no time left is recorded as a failed attempt of zero length. No
+     executor is called. The lifecycle rules do not change, because only a running
+     task may become `FAILED`.
+- **Evidence:** 20 test cases failed before the fixes. 948 tests pass, 98% coverage;
+  the security and orchestrator tests passed three more times in a row.
+- **Alternatives considered:** Allowing `INTERRUPTED` to `FAILED` (rejected: a wider
+  contract change); protecting every `config.toml` (rejected: projects use that
+  name).
+- **Affected files:** `src/voi/security/engine.py`, `src/voi/security/files.py`,
+  `src/voi/runtime/supervisor.py`, `src/voi/orchestration/orchestrator.py`,
+  `src/voi/cli/settings_file.py`, `tests/security/`,
+  `tests/integration/test_orchestrator.py`, `docs/SECURITY.md`,
+  `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** completes the held items of D-046 / None
+- **Source:** Gemini review; developer message; test output.
+
 ---
 
 ## Open items
