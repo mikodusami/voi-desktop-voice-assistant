@@ -8,6 +8,7 @@ import logging
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -426,6 +427,39 @@ async def test_unverified_redirect_does_not_restart(store: StateStore) -> None:
 
         assert (task.revision, task.redirect_pending) == (2, False)
         assert len(h.executor.started) == 1
+
+
+@pytest.mark.asyncio
+async def test_redirect_without_time_left_fails_unstarted(
+    store: StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Out of time means out of time: nothing starts, and the next task gets a go."""
+    now = NOW
+
+    def clock() -> Any:
+        """Return the adjustable time."""
+        return now
+
+    monkeypatch.setattr(store, "_clock", clock)
+    limits = {"max_concurrent_tasks": 1, "default_task_timeout_seconds": 60}
+    async with _harness(store, settings=limits, clock=clock) as h:
+        task_id = await h.create("stubborn")
+        await h.running("stubborn")
+        await h.create("work next")
+        now = NOW + timedelta(seconds=61)
+        await h.send(ModifyTask(task_id=task_id, instruction="Use OAuth"))
+
+        task = await h.reach(task_id, TaskStatus.FAILED)
+        await h.running("work next")
+
+        assert [started.title for started in h.executor.started] == [
+            "stubborn",
+            "work next",
+        ]
+        assert (task.revision, task.active_attempt_id) == (2, None)
+        _, second = await store.list_attempts(task_id)
+        assert second.status is AttemptStatus.FAILED
+        assert second.finished_at == second.started_at
 
 
 @pytest.mark.asyncio
