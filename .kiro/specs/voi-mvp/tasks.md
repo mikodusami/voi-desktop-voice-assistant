@@ -1,5 +1,28 @@
 # Implementation tasks — Voi MVP
+
 All unchecked. Execute in dependency order; use Kiro to review and implement tasks, recording tests and commits. Independent probes may run alongside foundation. Do not start P1 until MVP exit gate or explicit scope decision. Each task includes tests and evidence; no task is done solely because code was generated.
+
+## Mandatory Definition of Done
+
+Every implementation task must comply with `.kiro/steering/development.md`.
+
+A task cannot be marked complete until:
+
+- [ ] File design explained and approved.
+- [ ] Source file created with fully documented stubs.
+- [ ] Source contracts reviewed and approved.
+- [ ] Corresponding test file created.
+- [ ] Every applicable method has meaningful tests.
+- [ ] RED phase verified.
+- [ ] Methods implemented incrementally.
+- [ ] GREEN phase verified.
+- [ ] Refactoring completed where appropriate.
+- [ ] All relevant tests pass.
+- [ ] Type checking passes.
+- [ ] Linting passes.
+- [ ] Documentation reviewed.
+- [ ] Requirement traceability verified.
+- [ ] Developer grants final approval.
 
 - [ ] 1. T01 — Bootstrap Python 3.12/uv package, minimal CLI, test harness, config and gitignore.
   - Add pytest/pytest-asyncio/Hypothesis; fake providers; secrets excluded; `doctor` reports missing dependencies honestly. Review spec in Kiro.
@@ -45,4 +68,5 @@ All unchecked. Execute in dependency order; use Kiro to review and implement tas
   - _Requirements: R01–R16_
 
 ## Optional after MVP
+
 Situation report, VS Code extension, AI Council, additional providers. Select by demo impact and remaining time, with security gates and tests. See docs/ROADMAP.md.
