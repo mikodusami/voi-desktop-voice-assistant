@@ -1023,6 +1023,24 @@ Verified time sources:
   reviewer only) / None
 - **Source:** Developer messages.
 
+### D-033: Align AGENTS.md and the Definition of Done with fast mode
+
+- **Timestamp (UTC):** recorded 2026-12-02T15:03:59Z (`date -u`)
+- **Task/step:** Process
+- **Status:** Approved
+- **Decision:** `AGENTS.md` and the Definition of Done in
+  `.claude/specs/voi-mvp/tasks.md` now describe fast mode as current and
+  keep the strict-mode steps for when the developer requests them. The
+  design-approval rule for permissions, process supervision, emergency stop
+  and agent containment appears in both. `.kiro/` is not updated (D-032).
+- **Rationale:** Both files still required approval at every step, which
+  contradicted `.claude/rules/development.md`.
+- **Alternatives considered:** None recorded.
+- **Affected files:** `AGENTS.md`, `.claude/specs/voi-mvp/tasks.md`,
+  `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None (resolves the D-029 open item) / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
@@ -1056,4 +1074,5 @@ Resolved items stay listed with the entry that resolved them.
   `.kiro/specs/voi-mvp/tasks.md` still describe the strict lifecycle
   (stubs, RED, approval after each step). They were left unchanged
   because updating them was outside the approved scope. Open until the
-  developer decides whether to update them to match fast mode.
+  developer decides whether to update them to match fast mode. Resolved by
+  D-033 (`AGENTS.md` and the `.claude/` copy of `tasks.md`).
