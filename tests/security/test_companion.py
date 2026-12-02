@@ -1,0 +1,407 @@
+"""Attacks on the private line, and the real Swift app on it (R01, R17; P08, P15).
+
+The last tests run the real app with generated speech from a file. They never open the
+microphone and cost nothing: ``uv run pytest -m "macos and not real_provider"``.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fake_companion import FakeApp, short_folder
+from fake_voice import FakeAudio, eventually
+
+from voi.audio import companion as audio_companion
+from voi.audio import wake as audio_wake
+from voi.ipc import companion, protocol
+from voi.runtime import wake
+
+pytestmark = pytest.mark.asyncio
+
+WORDS = audio_wake.WakePhrase("Hey Voi").words
+
+
+class Line:
+    """Python's end, with notes of what happened."""
+
+    def __init__(self, path: Path) -> None:
+        """Prepare the line."""
+        self.path = path
+        self.wakes = 0
+        self.shown: list[str] = []
+        self.heard: list[bytes] = []
+        self.lost = 0
+        self.end = companion.Companion(
+            path, WORDS, "Desk", self.woke, self.shown.append
+        )
+
+    def woke(self) -> None:
+        """Count a wake."""
+        self.wakes += 1
+
+    def capture(self) -> bool:
+        """Ask for audio."""
+
+        def lost() -> None:
+            """Count a lost microphone."""
+            self.lost += 1
+
+        return self.end.start_capture(self.heard.append, lost)
+
+
+@asynccontextmanager
+async def line() -> AsyncIterator[Line]:
+    """Open a line in a short-named folder."""
+    async with short_folder() as folder:
+        made = Line(folder / "Voi" / "voi.sock")
+        async with made.end:
+            yield made
+        assert not _exists(made.path)
+
+
+def _exists(path: Path) -> bool:
+    """Return whether a path exists."""
+    return path.exists()
+
+
+def _modes(path: Path) -> tuple[int, int]:
+    """Return the permissions of a file and its folder."""
+    return path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777
+
+
+async def test_the_line_is_private() -> None:
+    """Only this user can even reach the socket."""
+    async with line() as a:
+        assert _modes(a.path) == (0o600, 0o700)
+
+
+async def test_a_whole_conversation() -> None:
+    """Standby, wake, words kept for us, then live audio, then nothing."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        assert app.last("standby").get("words") is None
+        a.end.set_standby(True)
+        await eventually(lambda: app.last("standby").get("words") == WORDS)
+        assert app.last("standby")["device"] == "Desk"
+
+        app.say(type="wake")
+        await eventually(lambda: a.wakes == 1)
+        assert a.capture()
+        # "Send it" must come before "stop waiting", or the kept words are lost.
+        await eventually(lambda: app.told[-1].get("words", 0) is None)
+        assert [m["type"] for m in app.told[-2:]] == ["capture", "standby"]
+        app.say(type="capturing", id=app.last("capture")["id"])
+        app.audio(b"what is running ")
+        await eventually(lambda: a.heard == [b"what is running "])
+
+        a.end.stop_capture()
+        app.audio(b"private!")
+        await eventually(lambda: app.last("capture")["on"] is False)
+        assert len(a.heard) == 1
+
+
+async def test_words_from_before_a_mute_never_arrive() -> None:
+    """Audio still in the pipe belongs to the old capture, so it is dropped."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        a.capture()
+        app.say(type="capturing", id=1)
+        app.audio(b"aa")
+        await eventually(lambda: a.heard == [b"aa"])
+        a.end.stop_capture()
+        a.capture()
+        app.audio(b"SECRET")
+        app.say(type="capturing", id=2)
+        app.audio(b"bb")
+        await eventually(lambda: len(a.heard) == 2)
+        assert a.heard == [b"aa", b"bb"]
+
+
+async def test_uninvited_wakes_and_audio_are_ignored() -> None:
+    """Muted means muted, whatever the app claims to have heard."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        app.say(type="wake")
+        app.audio(b"aa")
+        app.say(type="approve_everything", id=5)
+        app.say(type="problem", text="No\x1b[31m model" + "x" * 500)
+        await eventually(lambda: len(a.shown) == 1)
+        assert (a.wakes, a.heard) == (0, [])
+        assert "\x1b" not in a.shown[0]
+        assert len(a.shown[0]) < 250
+
+
+@pytest.mark.parametrize(
+    "rubbish",
+    [
+        b"\xff\xff\xff\xffJ",
+        b"\x00\x00\x00\x01X.",
+        b"\x00\x00\x00\x01A.",
+        b"\x00\x00\x00\x01J{",
+        b"\x00\x00\x00\x02J[]",
+        (30_000).to_bytes(4, "big") + b"J" + b"[" * 30_000,
+    ],
+    ids=["too-long", "unknown", "half-sample", "not-json", "not-object", "deep"],
+)
+async def test_nonsense_is_hung_up_on(rubbish: bytes) -> None:
+    """One bad message ends the call, and the next caller is welcome."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        app.raw(rubbish)
+        await app.closed.wait()
+        assert not a.end.is_connected
+        await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+
+
+async def test_who_may_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No hello, a wrong hello, a second caller and another user are all refused."""
+    monkeypatch.setattr(companion, "_HELLO_SECONDS", 0.05)
+    async with line() as a:
+        silent = await FakeApp.connect(a.path, hello=False)
+        await silent.closed.wait()
+        for hello in ({"type": "hello", "version": 99}, {"type": "wake"}):
+            wrong = await FakeApp.connect(a.path, hello=False)
+            wrong.say(**hello)
+            await wrong.closed.wait()
+        assert not a.end.is_connected
+
+        first = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        second = await FakeApp.connect(a.path)
+        await second.closed.wait()
+        assert not first.closed.is_set()
+        await first.hang_up()
+
+        monkeypatch.setattr(os, "getuid", lambda: 12345)
+        stranger = await FakeApp.connect(a.path)
+        await stranger.closed.wait()
+        assert not a.end.is_connected
+
+
+async def test_one_voi_at_a_time() -> None:
+    """A used socket and an ordinary file are left alone; a dead one is replaced."""
+    async with line() as a:
+        with pytest.raises(companion.CompanionError, match="another Voi"):
+            await Line(a.path).end.__aenter__()
+    async with short_folder() as folder:
+        path = folder / "voi.sock"
+        _write(path)
+        with pytest.raises(companion.CompanionError, match="something else"):
+            await Line(path).end.__aenter__()
+        assert _exists(path)
+        with pytest.raises(companion.CompanionError, match="too long"):
+            await Line(folder / ("x" * 120)).end.__aenter__()
+        dead = folder / "dead.sock"
+        server = await asyncio.start_unix_server(lambda _r, _w: None, dead)
+        server.close()
+        assert _exists(dead)
+        async with Line(dead).end:
+            await FakeApp.connect(dead)
+
+
+def _write(path: Path) -> None:
+    """Create an ordinary file."""
+    path.write_text("mine")
+
+
+async def test_app_that_does_not_read_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Python does not pile up messages for an app that has frozen."""
+    monkeypatch.setattr(companion, "_MAX_UNSENT", 1000)
+    async with line() as a:
+        _reader, writer = await asyncio.open_unix_connection(a.path, limit=1)
+        writer.write(protocol.pack({"type": "hello", "version": 1}))
+        await eventually(lambda: a.end.is_connected)
+        for number in range(20_000):
+            a.end.show_state(str(number))
+            if number % 500 == 0:
+                await asyncio.sleep(0)
+        await eventually(lambda: not a.end.is_connected)
+        writer.close()
+
+
+async def test_the_app_is_told_that_python_lives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without these pings the app quits, and the microphone with it."""
+    monkeypatch.setattr(companion, "_PING_SECONDS", 0.01)
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: app.last("ping") != {})
+
+
+async def test_falling_back_to_the_usual_microphone() -> None:
+    """No app, or an app that dies mid-sentence: the conversation goes on."""
+    async with line() as a:
+        usual = FakeAudio()
+        both = audio_companion.CompanionAudio(a.end, usual)
+        heard: list[bytes] = []
+        both.start_capture(heard.append)
+        assert usual.push is not None
+        both.stop_capture()
+        assert usual.push is None
+
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        both.start_capture(heard.append)
+        assert usual.push is None
+        await app.hang_up()
+        await eventually(lambda: usual.push is not None)
+        both.stop_capture()
+
+        both.start_playback(bytes)
+        assert usual.pull is not None
+        both.stop_playback()
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        both.start_capture(heard.append)
+        usual.broken = "microphone"
+        await app.hang_up()  # Nothing left to listen with, and no crash either.
+        await eventually(lambda: not a.end.is_connected)
+
+
+# ---------------------------------------------------------------------------
+# The real Swift app
+# ---------------------------------------------------------------------------
+
+
+def _say(text: str, path: Path) -> str:
+    """Let the Mac speak into a file."""
+    subprocess.run(["/usr/bin/say", "-o", str(path), text], check=True)  # noqa: S603
+    return str(path)
+
+
+def _transcribe(_audio: list[bytes]) -> int:
+    """Return how many seconds of 16 kHz audio there are, rounded up."""
+    return -(-sum(map(len, _audio)) // 32_000)
+
+
+@asynccontextmanager
+async def real_app(*extra: str) -> AsyncIterator[Line]:
+    """Run the real app on a private line. It must quit when the line closes."""
+    try:
+        app = wake.find_app()
+    except wake.WakeError as error:
+        pytest.skip(str(error))
+    async with short_folder() as folder:
+        made = Line(folder / "voi.sock")
+        async with made.end:
+            await wake.start_app(app, made.path, *extra)
+            async with asyncio.timeout(10):
+                while not made.end.is_connected:  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+            yield made
+        deadline = time.monotonic() + 5
+        while _running(made.path) and time.monotonic() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+        assert not _running(made.path)
+
+
+def _running(socket: Path) -> bool:
+    """Return whether an app for this socket is still alive."""
+    found = subprocess.run(  # noqa: S603
+        ["/usr/bin/pgrep", "-f", str(socket)], capture_output=True, check=False
+    )
+    return found.returncode == 0
+
+
+@pytest.mark.macos
+async def test_real_app_wakes_and_keeps_only_what_follows(tmp_path: Path) -> None:
+    """It hears "Hey Voi", and hands over the rest of the sentence, not the start."""
+    before = "I am talking about something private for a few seconds here."
+    speech = _say(f"{before} Hey Voi, what is running?", tmp_path / "a.aiff")
+    async with real_app("--file", speech) as a:
+        a.end.set_standby(True)
+        async with asyncio.timeout(20):
+            while not a.wakes:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)  # Python is slow today. The words must survive that.
+        a.capture()
+        await asyncio.sleep(1.5)
+        a.end.stop_capture()
+
+    data = b"".join(a.heard)
+    (tmp_path / "kept.json").write_text(json.dumps(len(data)))
+    assert a.shown == []
+    assert a.wakes == 1
+    assert 1 <= _transcribe(a.heard) <= 4
+    assert max(data) > 0
+    text = _recognise(data, tmp_path)
+    assert "running" in text
+    assert "private" not in text
+    assert "hey" not in text
+
+
+def _recognise(data: bytes, folder: Path) -> str:
+    """Let Apple's on-device recogniser write down some audio."""
+    root = Path(__file__).parents[2]
+    program = folder / "listener"
+    main = folder / "main.swift"
+    main.write_text((root / "experiments/voice_demo/Listener.swift").read_text())
+    subprocess.run(  # noqa: S603
+        ["/usr/bin/xcrun", "swiftc", "-suppress-warnings", str(main), "-o", program],
+        check=True,
+    )
+    header = b"RIFF" + (36 + len(data)).to_bytes(4, "little") + b"WAVEfmt "
+    header += (16).to_bytes(4, "little") + (1).to_bytes(2, "little") * 2
+    header += (16_000).to_bytes(4, "little") + (32_000).to_bytes(4, "little")
+    header += (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+    wav = folder / "kept.wav"
+    wav.write_bytes(header + b"data" + len(data).to_bytes(4, "little") + data)
+    done = subprocess.run(  # noqa: S603
+        [str(program), str(wav)], capture_output=True, text=True, check=True
+    )
+    lines: list[Any] = [json.loads(found) for found in done.stdout.splitlines()]
+    return " ".join(found["text"] for found in lines).lower()
+
+
+@pytest.mark.macos
+async def test_real_app_ignores_other_talk(tmp_path: Path) -> None:
+    """Ordinary sentences, even with "hey" or "voice" in them, do not wake it."""
+    speech = _say(
+        "Hey, did you hear that? The voice was great. They enjoyed it.",
+        tmp_path / "a.aiff",
+    )
+    async with real_app("--file", speech) as a:
+        a.end.set_standby(True)
+        await asyncio.sleep(6)
+        assert (a.wakes, a.heard, a.shown) == (0, [], [])
+
+
+@pytest.mark.macos
+async def test_real_app_passes_its_own_checks(tmp_path: Path) -> None:
+    """The matcher and packaging work, and the pill never takes focus."""
+    try:
+        app = wake.find_app()
+    except wake.WakeError as error:
+        pytest.skip(str(error))
+    program = str(app / "Contents" / "MacOS" / "Voi")
+    assert _run(program, "--self-test") == "ok"
+    out = tmp_path / "out"
+    _run(
+        "/usr/bin/open",
+        *("-g", "-n", "-W", "--stdout", str(out), "--stderr", str(out)),
+        *(str(app), "--args", "--focus-test"),
+    )
+    assert out.read_text().strip() == "ok"
+
+
+def _run(*command: str) -> str:
+    """Run a program and return what it printed."""
+    done = subprocess.run(  # noqa: S603
+        command, capture_output=True, text=True, timeout=60, check=False
+    )
+    return done.stdout.strip()
