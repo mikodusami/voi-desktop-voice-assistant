@@ -1,4 +1,4 @@
-"""Saving the chosen microphone in the configuration file.
+"""Saving one setting, such as the chosen microphone, in the configuration file.
 
 The user's own file is edited in place: comments and every other setting stay.
 The edit is a simple line change, so the result is parsed and compared before
@@ -17,48 +17,49 @@ from typing import Final
 from voi.config import MAX_CONFIG_BYTES, VoiSettings, load_settings
 from voi.security.files import FileAccessError, content_hash, read_file, write_file
 
-__all__ = ["save_microphone"]
+__all__ = ["save_microphone", "save_setting"]
 
-_AUDIO: Final[re.Pattern[str]] = re.compile(r"\s*\[\s*audio\s*\]\s*(#.*)?")
 _TABLE: Final[re.Pattern[str]] = re.compile(r"\s*\[")
-_DEVICE: Final[re.Pattern[str]] = re.compile(r"\s*input_device\s*=")
 
 
-def _with_microphone(text: str, name: str) -> str:
-    """Return configuration text with ``audio.input_device`` replaced or added.
+def _with_setting(text: str, table: str, key: str, value: str | bool) -> str:
+    """Return configuration text with one setting replaced or added.
 
-    :param text: The current text.
-    :param name: The device name.
-    :returns: The edited text. The caller must check it.
+    ``table`` and ``key`` are plain names chosen by Voi, never by the user. The caller
+    must check the result, because this only looks at lines.
     """
-    # A JSON string is also a TOML basic string.
-    setting = f"input_device = {json.dumps(name, ensure_ascii=False)}"
+    header = re.compile(rf"\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?")
+    existing = re.compile(rf"\s*{re.escape(key)}\s*=")
+    # A JSON string or boolean is also a TOML one.
+    setting = f"{key} = {json.dumps(value, ensure_ascii=False)}"
     lines = text.split("\n")
-    header = next((i for i, line in enumerate(lines) if _AUDIO.fullmatch(line)), None)
-    if header is None:
+    found = next((i for i, line in enumerate(lines) if header.fullmatch(line)), None)
+    if found is None:
         before = f"{text.rstrip()}\n\n" if text.strip() else ""
-        return f"{before}[audio]\n{setting}\n"
-    for index in range(header + 1, len(lines)):
+        return f"{before}[{table}]\n{setting}\n"
+    for index in range(found + 1, len(lines)):
         if _TABLE.match(lines[index]):
             break
-        if _DEVICE.match(lines[index]):
+        if existing.match(lines[index]):
             lines[index] = setting
             return "\n".join(lines)
-    lines.insert(header + 1, setting)
+    lines.insert(found + 1, setting)
     return "\n".join(lines)
 
 
 def save_microphone(path: Path, name: str) -> None:
-    """Store the microphone Voi should use.
+    """Remember which microphone to use. ``"default"`` means the Mac's own choice."""
+    save_setting(path, "audio", "input_device", name)
 
-    :param path: The configuration file. It is created if missing.
-    :param name: A device name, or ``"default"`` for the system default.
-    :raises ConfigError: If the current file is invalid.
-    :raises FileAccessError: If it cannot be edited or written safely.
 
-    :postcondition: Either only ``audio.input_device`` changed, or nothing did.
-    :side effects: Creates Voi's folder if needed and replaces the file
-        atomically.
+def save_setting(path: Path, table: str, key: str, value: str | bool) -> None:
+    """Change one setting in ``config.toml`` and nothing else.
+
+    Creates the file and Voi's folder if needed, and replaces the file in one step.
+    Either exactly this setting changed, or nothing did.
+
+    Raises ``ConfigError`` if the current file is broken, and ``FileAccessError`` if it
+    cannot be edited or written safely.
     """
     load_settings(path)
     # A linked config.toml is fine (D-021), so edit the file behind the link.
@@ -69,8 +70,11 @@ def save_microphone(path: Path, name: str) -> None:
     try:
         text = (old or b"").decode("utf-8")
         wanted = tomllib.loads(text)
-        wanted.setdefault("audio", {})["input_device"] = name
-        new = _with_microphone(text, name)
+        section = wanted
+        for name in table.split("."):
+            section = section.setdefault(name, {})
+        section[key] = value
+        new = _with_setting(text, table, key, value)
         VoiSettings.model_validate(tomllib.loads(new))
         safe = tomllib.loads(new) == wanted
     except ValueError:  # Includes TOML and schema errors.
