@@ -295,6 +295,12 @@ def claude_off() -> None:
     typer.echo("Claude is off. Restart Voi if it is running.")
 
 
+async def _cancelled(job: asyncio.Task[None]) -> None:
+    """Stop a background job and wait until it really has stopped."""
+    job.cancel()
+    await asyncio.gather(job, return_exceptions=True)
+
+
 @app.command()
 def start(
     foreground: Annotated[
@@ -337,6 +343,9 @@ def start(
     # need it. ``voi version`` should not have to wait for Google.
     from voi.agents import claude
     from voi.conversation import tools
+    from voi.events import bus as event_bus
+    from voi.notifications import announcer
+    from voi.notifications import voice as local_voice
     from voi.runtime import delegation
     from voi.runtime import foreground as runtime_foreground
     from voi.voice import gemini
@@ -377,6 +386,19 @@ def start(
                     tasks = await running.enter_async_context(
                         delegation.delegation(store, permissions, settings, worker)
                     )
+                bus = event_bus.EventBus(store.events_after)
+                store.set_commit_listener(bus.notify)
+                herald = announcer.Announcer(
+                    store,
+                    bus,
+                    local_voice.LocalVoice(),
+                    typer.echo,
+                    permissions.emergency_engaged,
+                    silent=settings.notifications.mode == "silent",
+                    window_seconds=settings.notifications.consolidation_window_seconds,
+                )
+                calling = asyncio.create_task(herald.run())
+                running.push_async_callback(_cancelled, calling)
                 offered = runtime_foreground.TOOLS
                 if tasks:
                     offered += tools.DECLARATIONS
@@ -399,6 +421,7 @@ def start(
                         idle=settings.voice.inactivity_timeout_seconds
                     ),
                     tasks=tasks,
+                    announcer=herald,
                 ).run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
             await store.close()
