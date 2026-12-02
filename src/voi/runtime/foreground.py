@@ -1,11 +1,19 @@
-"""``voi start --foreground``: spoken conversation with a development trigger.
+"""The stage manager for a conversation in your terminal.
 
-Press Enter to start or end a conversation, ``m`` to mute or unmute, and ``q``
-to quit. The wake phrase replaces the trigger in T08, and delegation to real
-executors arrives with T07. Until then the model can only list stored tasks and
-end the conversation.
+It does not listen, think or speak. It tells the parts that do when to go on, when
+to shut up, and when the building is on fire.
 
-:requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
+Your remote control:
+
+- Enter: start talking, or stop talking.
+- ``m``: mute or unmute.
+- ``q``: go home.
+
+Pressing Enter is a stand-in. "Hey Voi" takes over the job in T08. Real work
+arrives in T07. Until then, besides chatting, Gemini can do exactly two things: look at
+the stored task list and end the conversation. Lovely voice, no hands.
+
+Requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
 """
 
 import asyncio
@@ -34,16 +42,20 @@ TOOLS: Final[tuple[Mapping[str, Any], ...]] = (
         "parameters": {"type": "object", "properties": {}},
     },
 )
-"""Functions offered to the model. Neither changes a task."""
+"""Everything Gemini may ask for. Short list, on purpose. Neither changes a task."""
 
 
 def load_instruction() -> str:
-    """Return Voi's version-controlled system instruction."""
+    """Fetch the pep talk Gemini gets before every conversation.
+
+    It lives in ``voice/instruction.md``, under version control, so nobody can quietly
+    change Voi's personality on a Friday night.
+    """
     return (resources.files("voi.voice") / "instruction.md").read_text(encoding="utf-8")
 
 
 class Foreground:
-    """Runs conversations one at a time from simple local commands."""
+    """Runs one conversation at a time, bossed around by typed commands."""
 
     def __init__(
         self,
@@ -57,17 +69,20 @@ class Foreground:
         latch_seconds: float = 0.25,
         silence_seconds: float = 5.0,
     ) -> None:
-        """Connect the parts.
+        """Collect the parts. Nothing starts yet, and the mic stays shut.
 
-        :param store: The open state store.
-        :param provider: Opens model connections.
-        :param audio: The sound hardware.
-        :param permissions: Holds the emergency latch.
-        :param show: Prints one line for the user.
-        :param limits: Conversation time limits.
-        :param latch_seconds: How often the emergency latch is read.
-        :param silence_seconds: When to warn about a microphone that hears
-            nothing.
+        The parts come from outside instead of being built in here. That is called
+        dependency injection, which is a posh way of saying "bring your own microphone".
+        It is why the tests can hand in a fake mic and a fake Gemini.
+
+        - ``store``: the database, already open.
+        - ``provider``: whoever answers. Today, Gemini.
+        - ``audio``: mic and speaker.
+        - ``permissions``: knows if the big red button is pressed.
+        - ``show``: prints one line for you.
+        - ``limits``: how long Voi waits for things.
+        - ``latch_seconds``: how often to look at the red button.
+        - ``silence_seconds``: how long to hear nothing before saying something.
         """
         self._store = store
         self._provider = provider
@@ -82,9 +97,10 @@ class Foreground:
         self._said: list[str] = []
 
     async def run(self, commands: AsyncIterator[str]) -> None:
-        """Obey local commands until ``q`` or the end of input.
+        """Do what you type until you type ``q`` or the input ends.
 
-        :param commands: Lines typed by the user.
+        A guard watches the red button the whole time. However this ends, the
+        ``finally`` part sends the guard home and closes the mic. No hot mics. Ever.
         """
         self._show("Enter: start or end talking.  m: mute.  q: quit.")
         watcher = asyncio.create_task(self._watch_latch())
@@ -105,7 +121,13 @@ class Foreground:
             await self._stop()
 
     async def _toggle_conversation(self) -> None:
-        """Start a conversation, or end the current one."""
+        """Enter was pressed. Talking? Stop. Not talking? Start.
+
+        If the red button is pressed, it refuses to start and tells you how to reset it.
+
+        The conversation runs as a background job, so Voi can still hear your keyboard
+        while it hears you.
+        """
         if self._session is not None:
             await self._stop()
             return
@@ -122,7 +144,12 @@ class Foreground:
         self._running = asyncio.create_task(self._converse(self._session))
 
     async def _converse(self, session: voice_session.VoiceSession) -> None:
-        """Run one conversation and say how it ended."""
+        """Run one conversation and say how it ended.
+
+        Good ending, bad ending, or an ending nobody planned: you get one line about it.
+        For surprises it prints only the type of error, because the full message could
+        contain something private.
+        """
         listener = asyncio.create_task(self._warn_if_silent(session))
         try:
             reason = await session.run()
@@ -136,7 +163,12 @@ class Foreground:
             self._session = None
 
     async def _warn_if_silent(self, session: voice_session.VoiceSession) -> None:
-        """Explain a microphone that has heard nothing since it was opened."""
+        """Hello? Is this thing on?
+
+        Waits a few seconds, then checks once. If you are not muted and the mic has
+        heard basically nothing, it points you to ``voi mic-check``. We added this after
+        Voi left Tish talking to a wall.
+        """
         await asyncio.sleep(self._silence_seconds)
         if (
             not session.is_muted
@@ -145,7 +177,11 @@ class Foreground:
             self._show("I cannot hear anything. Press q, then run: voi mic-check")
 
     async def _stop(self) -> None:
-        """End the current conversation and wait until the microphone is closed."""
+        """End the conversation and wait until it has really finished.
+
+        The waiting matters. Without it, Voi could say "stopped" while the mic was still
+        packing up its things.
+        """
         if self._session is not None:
             self._session.end()
         if self._running is not None:
@@ -153,7 +189,11 @@ class Foreground:
             self._running = None
 
     async def _toggle_mute(self) -> None:
-        """Mute or unmute the current conversation."""
+        """Mute or unmute.
+
+        Mute really closes the microphone. It does not keep listening and promise not to
+        tell anyone. If the mic will not open again, you stay muted and Voi says so.
+        """
         session = self._session
         if session is None:
             self._show("The microphone is already closed.")
@@ -168,7 +208,12 @@ class Foreground:
                 self._show(f"Still muted: {error}.")
 
     async def _watch_latch(self) -> None:
-        """Stop all audio whenever the emergency latch is engaged (R14)."""
+        """The guard who stares at the red button.
+
+        Looks four times a second, unless told otherwise. Someone runs
+        ``voi emergency-stop`` in another window? The guard sees it in the database
+        and shuts off mic and speech (R14).
+        """
         while True:
             if self._session is not None and (
                 await self._permissions.emergency_engaged()
@@ -178,10 +223,11 @@ class Foreground:
             await asyncio.sleep(self._latch_seconds)
 
     async def _handle_tool(self, call: voice_provider.ToolCall) -> Mapping[str, Any]:
-        """Perform an offered function and refuse every other.
+        """Gemini asked for something. This is the bouncer.
 
-        :param call: The model's request.
-        :returns: Committed facts or an error.
+        Two names on the list: ``list_tasks`` (the 20 newest tasks, straight from the
+        database) and ``end_conversation``. Anything else, or any extra arguments, gets
+        a polite error. The AI asking nicely does not make it allowed.
         """
         if call.arguments:
             return {"error": "This function takes no arguments."}
@@ -196,7 +242,7 @@ class Foreground:
                 }
             case "end_conversation":
                 if self._session is not None:
-                    # Leave a moment for the answer to a goodbye.
+                    # Two seconds to say goodbye. We are not animals.
                     asyncio.get_running_loop().call_later(2.0, self._session.end)
                 return {"ok": True}
             case _:
@@ -205,7 +251,11 @@ class Foreground:
     def _report(
         self, event: voice_provider.VoiceEvent | voice_session.SessionState
     ) -> None:
-        """Print state changes and the transcript. Nothing is stored."""
+        """Print what is going on: ``[connected]``, what you said, what Voi said.
+
+        Voi's words arrive in crumbs, so they are collected in ``_said`` and printed as
+        one line when the turn is over. This is for your eyes only. Nothing is stored.
+        """
         match event:
             case voice_session.SessionState():
                 self._show(f"[{event.value}]")
@@ -221,10 +271,10 @@ class Foreground:
 
 
 async def typed_commands(read: Callable[[], str]) -> AsyncIterator[str]:
-    """Yield typed lines until input ends.
+    """Hand over typed lines, one by one, until there are no more.
 
-    :param read: Returns the next line, or ``""`` at the end of input.
-    :yields: Each line.
+    Waiting for a keyboard blocks everything, and humans are slow. So the waiting
+    happens on a separate thread while the conversation carries on.
     """
     with contextlib.suppress(EOFError):
         while line := await asyncio.to_thread(read):
