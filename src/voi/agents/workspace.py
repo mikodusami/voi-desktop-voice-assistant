@@ -84,6 +84,8 @@ def copy_folder(source: str, destination: str) -> CopyReport:
     """
     report = CopyReport()
     try:
+        # Refuses a link anywhere on the way to the folder, the folder itself included.
+        files.list_directory(source)
         _copy(source, Path(destination), report, 0)
     except files.FileAccessError as error:
         raise WorkspaceError(f"the folder cannot be copied: {error}") from None
