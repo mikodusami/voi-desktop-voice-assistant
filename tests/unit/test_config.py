@@ -84,6 +84,7 @@ from voi.config import (
     AudioSettings,
     ClaudeAgentSettings,
     ConfigError,
+    FilesSettings,
     LoggingSettings,
     NonBlankStr,
     NotificationSettings,
@@ -130,6 +131,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "input_device": "default",
         "output_device": "default",
     },
+    "files": {"places": None},
     "notifications": {
         "mode": "normal",
         "consolidation_window_seconds": 5,
@@ -146,6 +148,7 @@ _SECTION_MODELS: dict[str, type[BaseModel]] = {
     "agents": AgentsSettings,
     "voice": VoiceSettings,
     "audio": AudioSettings,
+    "files": FilesSettings,
     "notifications": NotificationSettings,
     "logging": LoggingSettings,
 }
@@ -900,6 +903,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
             "input_device": draw(_NON_BLANK_TEXT),
             "output_device": draw(_NON_BLANK_TEXT),
         },
+        "files": {"places": None},
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
             "consolidation_window_seconds": draw(
@@ -2816,6 +2820,9 @@ wake_enabled = true
 input_device = "MacBook Pro Microphone"
 output_device = "External Headphones"
 
+[files]
+places = ["~/Projects", "/Volumes/Work"]
+
 [notifications]
 mode = "silent"
 consolidation_window_seconds = 0
@@ -2871,6 +2878,7 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
             "input_device": "MacBook Pro Microphone",
             "output_device": "External Headphones",
         },
+        "files": {"places": ("~/Projects", "/Volumes/Work")},
         "notifications": {"mode": "silent", "consolidation_window_seconds": 0},
         "logging": {"level": "WARNING", "retention_days": 7},
     }
