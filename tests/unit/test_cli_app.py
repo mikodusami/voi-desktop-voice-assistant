@@ -1,0 +1,133 @@
+"""Unit tests for :mod:`voi.cli.app`.
+
+Commands run through Typer's test runner with faked diagnostics probes, so no
+test reads the real Keychain or configuration.
+
+:requirements: R14.3 (terminal administration), R13.4 (no secrets in output).
+"""
+
+from collections.abc import Callable
+from importlib import metadata
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from voi.cli import app as app_module
+from voi.cli.diagnostics import DoctorEnvironment
+from voi.config import VoiSettings, load_settings
+
+_CANARY = "sk-test-SECRET-1234567890"
+"""A fake credential that must never appear in any output."""
+
+_UseEnvironment = Callable[..., None]
+"""Installs a faked environment for ``voi doctor``."""
+
+
+@pytest.fixture
+def use_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _UseEnvironment:
+    """Return a function that replaces the real probes used by ``voi doctor``."""
+
+    def install(
+        *,
+        python_version: tuple[int, int, int] = (3, 12, 14),
+        load: Callable[[Path], VoiSettings] = load_settings,
+        keychain: int | None = 0,
+    ) -> None:
+        """Install an environment reading ``config.toml`` in ``tmp_path``."""
+        env = DoctorEnvironment(
+            python_version=python_version,
+            macos_version=lambda: "15.1",
+            config_path=tmp_path / "config.toml",
+            load_settings=load,
+            config_exists=Path.exists,
+            which=lambda _name: None,
+            keychain_lookup=lambda _name: keychain,
+        )
+        monkeypatch.setattr(app_module, "default_environment", lambda: env)
+
+    return install
+
+
+def test_version_prints_installed_version() -> None:
+    """``voi version`` reports the package metadata version."""
+    result = CliRunner().invoke(app_module.app, ["version"])
+
+    assert result.exit_code == 0
+    assert result.output == f"voi {metadata.version('voi')}\n"
+
+
+@pytest.mark.parametrize("keychain", [0, 44, None], ids=["present", "missing", "n/a"])
+def test_doctor_exits_zero_without_failures(
+    use_environment: _UseEnvironment, keychain: int | None
+) -> None:
+    """Warnings and unchecked items are reported but do not fail the command."""
+    use_environment(keychain=keychain)
+
+    result = CliRunner().invoke(app_module.app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "0 fail" in result.output
+
+
+def test_doctor_exits_one_on_failure(use_environment: _UseEnvironment) -> None:
+    """A failed check gives exit code 1, and the full report is still printed."""
+    use_environment(python_version=(3, 9, 6))
+
+    result = CliRunner().invoke(app_module.app, ["doctor"])
+
+    assert result.exit_code == 1
+    assert "Python 3.9.6 found" in result.output
+    assert "1 fail" in result.output
+
+
+def test_doctor_reports_invalid_file_without_its_secret(
+    use_environment: _UseEnvironment, tmp_path: Path
+) -> None:
+    """A real invalid file fails the command without echoing its content."""
+    (tmp_path / "config.toml").write_text(f'[voice]\napi_key = "{_CANARY}"\n')
+    use_environment()
+
+    result = CliRunner().invoke(app_module.app, ["doctor"])
+
+    assert result.exit_code == 1
+    assert "voice: unknown key not allowed" in result.output
+    assert _CANARY not in result.output
+
+
+def test_unexpected_error_is_not_hidden(use_environment: _UseEnvironment) -> None:
+    """An unexpected loader error surfaces instead of looking like a clean report."""
+
+    def load(_path: Path) -> VoiSettings:
+        """Raise an error that is not a ``ConfigError``."""
+        raise RuntimeError("unexpected")
+
+    use_environment(load=load)
+
+    result = CliRunner().invoke(app_module.app, ["doctor"])
+
+    assert isinstance(result.exception, RuntimeError)
+    assert "pass," not in result.output
+
+
+def test_tracebacks_never_show_local_variables() -> None:
+    """Locals can hold raw configuration content, so they stay hidden (R13.4)."""
+    assert app_module.app.pretty_exceptions_show_locals is False
+
+
+def test_help_lists_only_implemented_commands() -> None:
+    """Help shows both commands and stops before the developer docstring fields."""
+    runner = CliRunner()
+
+    top = runner.invoke(app_module.app, ["--help"])
+    doctor = runner.invoke(app_module.app, ["doctor", "--help"])
+
+    assert "doctor" in top.output
+    assert "version" in top.output
+    assert "emergency-stop" not in top.output
+    assert ":raises" not in doctor.output
+
+
+def test_unknown_command_is_a_usage_error() -> None:
+    """An unimplemented command exits 2 instead of appearing to work."""
+    assert CliRunner().invoke(app_module.app, ["emergency-stop"]).exit_code == 2
