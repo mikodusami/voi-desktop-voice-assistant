@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from voi.cli.settings_file import _with_microphone, save_microphone
-from voi.config import ConfigError, load_settings
+from voi.config import MAX_CONFIG_BYTES, ConfigError, load_settings
 from voi.security.files import FileAccessError
 
 
@@ -95,18 +95,30 @@ def test_invalid_file_and_name_are_refused(tmp_path: Path) -> None:
     assert path.read_text() == "[audio\n"
 
 
-def test_symbolic_link_is_not_replaced(tmp_path: Path) -> None:
-    """A linked configuration file stays a link, and its target is untouched."""
+def test_symbolic_link_is_followed(tmp_path: Path) -> None:
+    """Dotfiles people keep their link, and the real file gets the change."""
     target = tmp_path / "real.toml"
     target.write_text("[audio]\n")
     path = tmp_path / "config.toml"
     path.symlink_to(target)
 
-    with pytest.raises(FileAccessError):
-        save_microphone(path, "Desk")
+    save_microphone(path, "Desk")
 
     assert path.is_symlink()
-    assert target.read_text() == "[audio]\n"
+    assert target.read_text() == '[audio]\ninput_device = "Desk"\n'
+
+
+def test_file_never_grows_past_the_limit(tmp_path: Path) -> None:
+    """Voi must not write a file that Voi then refuses to read."""
+    path = tmp_path / "config.toml"
+    content = "#" * (MAX_CONFIG_BYTES - 1) + "\n"
+    path.write_text(content)
+    load_settings(path)
+
+    with pytest.raises(FileAccessError, match="too large"):
+        save_microphone(path, "Desk")
+
+    assert path.read_text() == content
 
 
 def test_folder_that_cannot_be_created(
