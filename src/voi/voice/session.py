@@ -141,6 +141,10 @@ class VoiceSession:
         """Whether the microphone is closed by the user."""
         return self._muted
 
+    def take_microphone_peak(self) -> int:
+        """Return the loudest sample (0 to 32,768) heard since the last call."""
+        return self._microphone.take_peak()
+
     def end(self) -> None:
         """Finish the conversation. Tasks are unaffected."""
         self._end.set()
