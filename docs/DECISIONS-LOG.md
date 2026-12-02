@@ -1550,6 +1550,48 @@ Verified time sources:
 - **Supersedes / Superseded by:** pauses D-043 item 1 / None
 - **Source:** Developer messages.
 
+### D-049: T07 built: read-only Claude in a locked room
+
+- **Timestamp (UTC):** recorded 2026-12-02T22:37:24Z (`date -u`)
+- **Task/step:** T07, F3 and F6 (read-only part), branch `feat/t07-claude`
+- **Status:** Approved ("I approve 707", read as T07; "if i need to use an api key to
+  get things moving lik enoramlu, im fine with that"). Final approval Pending.
+- **Decision:**
+  1. `agents/workspace.py` copies one folder without protected names, links, special
+     files and dependencies. `agents/sandbox.py` builds the macOS profile.
+     `agents/gatekeeper.py` is the only way out. `agents/claude.py` runs the job.
+  2. The gatekeeper adds the API key outside the sandbox, refuses server-side tools
+     and remote services, and enforces the turn limit. This is stricter than the
+     approved design, which only limited the network.
+  3. `conversation/tools.py` offers `delegate_to_claude`, `check_task`, `cancel_task`
+     and `change_task`. The model cannot choose the folder, program or limits.
+  4. Claude is off by default. `voi claude-on FOLDER` and `voi claude-off` change it.
+     If Claude cannot be used, Voi says why and stays chat only.
+  5. The voice instruction now has an honest ending for each case, which resolves the
+     finding in D-043.
+  6. `ProcessSupervisor.run` accepts extra environment variables, never stored.
+- **Evidence:** attacks run with ordinary macOS programs, with controls outside the
+  sandbox where possible: reading, listing and writing outside, another local port,
+  starting programs, signals and the Keychain are refused. Checked by hand only:
+  internet addresses, the clipboard, screenshots, file search and `launchctl`. Real
+  Claude Code 2.1.334, told by a fake server to leak, run, write and browse, could
+  only read and search the copy; three repeated runs passed. 1044 other tests pass,
+  99% coverage.
+- **Not verified:** a job with the real Anthropic service; a spoken request with the
+  real Gemini; macOS versions other than this Mac's.
+- **Mistake:** `pytest -m macos` also selected the real Gemini test, so it ran three
+  times and used some credit. It sends generated speech only. The documented command
+  now excludes it.
+- **Alternatives considered:** Claude plan login (rejected: ADR-31); giving the key to
+  the sandbox (rejected: not needed); a Claude Agent SDK worker (rejected: ADR-30).
+- **Affected files:** `src/voi/agents/`, `src/voi/conversation/`,
+  `src/voi/runtime/delegation.py`, `src/voi/runtime/foreground.py`,
+  `src/voi/runtime/supervisor.py`, `src/voi/config.py`, `src/voi/cli/`,
+  `src/voi/voice/`, `tests/`, `docs/`, `README.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; https://code.claude.com/docs/en/legal-and-compliance;
+  test output.
+
 ---
 
 ## Open items
