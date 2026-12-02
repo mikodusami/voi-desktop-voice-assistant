@@ -4,6 +4,7 @@
 //   Voi --socket PATH --file AUDIO    hears a file instead of the microphone (tests)
 //   Voi --self-test                   checks the parts that need no hardware
 //   Voi --pictures FOLDER             draws every pill state into PNG files
+//   Voi --vitals                      prints one reading of the computer's vitals
 //   Voi --focus-test                  shows the pill and checks that focus stays put
 
 import AVFoundation
@@ -29,6 +30,8 @@ MainActor.assumeIsolated {
         selfTest()
     } else if let folder = value(after: "--pictures") {
         drawPictures(into: folder)
+    } else if CommandLine.arguments.contains("--vitals") {
+        printVitals()
     } else if CommandLine.arguments.contains("--focus-test") {
         focusTest()
     } else if let path = value(after: "--socket") {
@@ -43,6 +46,8 @@ MainActor.assumeIsolated {
 func serve(_ path: String) {
     guard let wire = Wire(path: path) else { fail("Voi is not running.") }
     let pill = Pill()
+    let dashboard = Dashboard()
+    let menu = MenuIcon { dashboard.show(!dashboard.isVisible) }
     let file = value(after: "--file")
     let ears = Ears(
         send: wire.send, sendAudio: wire.send(audio:),
@@ -56,12 +61,27 @@ func serve(_ path: String) {
         wire.listen { message in
             switch message["type"] as? String {
             case "standby":
+                if message["words"] is [[String]], !microphoneAllowed(file != nil, wire) { break }
                 ears.setStandby(words: message["words"] as? [[String]], device: message["device"] as? String ?? "default")
             case "capture":
+                if message["on"] as? Bool == true, !microphoneAllowed(file != nil, wire) { break }
                 ears.setCapture(message["on"] as? Bool ?? false, id: message["id"] as? Int ?? 0)
             case "state":
                 let state = (message["name"] as? String).flatMap(PillState.init)
-                DispatchQueue.main.async { pill.show(state) }
+                DispatchQueue.main.async {
+                    pill.show(state)
+                    dashboard.model.voice = state
+                }
+            case "panel":
+                let visible = message["visible"] as? Bool ?? false
+                DispatchQueue.main.async { dashboard.show(visible) }
+            case "jobs":
+                let jobs = (message["jobs"] as? [[String: Any]] ?? []).prefix(5).map {
+                    Job(
+                        title: $0["title"] as? String ?? "", status: $0["status"] as? String ?? "",
+                        since: Date(timeIntervalSince1970: $0["since"] as? Double ?? 0))
+                }
+                DispatchQueue.main.async { dashboard.model.jobs = jobs }
             default:
                 break  // "ping" only proves that Python is alive.
             }
@@ -69,22 +89,71 @@ func serve(_ path: String) {
         wire.send(["type": "hello", "version": 1])
     }
 
-    if file != nil {
-        listen()
-        return
+    listen()
+    withExtendedLifetime(menu) { NSApp.run() }
+}
+
+/// Asks macOS the first time the microphone is really needed, and waits for your answer.
+/// The panel alone never needs it.
+func microphoneAllowed(_ isFile: Bool, _ wire: Wire) -> Bool {
+    if isFile || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { return true }
+    let answered = DispatchSemaphore(value: 0)
+    var allowed = false
+    AVCaptureDevice.requestAccess(for: .audio) {
+        allowed = $0
+        answered.signal()
     }
-    AVCaptureDevice.requestAccess(for: .audio) { allowed in
-        if !allowed {
-            wire.send(["type": "hello", "version": 1])
-            wire.send([
-                "type": "problem",
-                "text": "Allow Voi in System Settings > Privacy & Security > Microphone.",
-            ])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(1) }
-            return
-        }
-        DispatchQueue.main.async { listen() }
+    answered.wait()
+    if !allowed {
+        wire.send([
+            "type": "problem",
+            "text": "Allow Voi in System Settings > Privacy & Security > Microphone.",
+        ])
     }
+    return allowed
+}
+
+/// The little icon in the menu bar. Its menu opens and closes the panel.
+@MainActor
+final class MenuIcon: NSObject {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let toggle: () -> Void
+
+    init(toggle: @escaping () -> Void) {
+        self.toggle = toggle
+        super.init()
+        item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "Voi")
+        let menu = NSMenu()
+        let entry = NSMenuItem(title: "Show or Hide Computer Panel", action: #selector(chosen), keyEquivalent: "")
+        entry.target = self
+        menu.addItem(entry)
+        item.menu = menu
+    }
+
+    @objc private func chosen() { toggle() }
+}
+
+func printVitals() -> Never {
+    let reader = VitalsReader()
+    _ = reader.read()
+    Thread.sleep(forTimeInterval: 1)
+    let v = reader.read()
+    var facts: [String: Any] = [
+        "cores": v.cores, "memory_total": v.memoryTotal, "uptime": v.uptime, "heat": heatWord(v.heat),
+        "busiest": v.busiest.map { ["name": $0.name, "share": $0.share] as [String: Any] },
+    ]
+    facts["cpu"] = v.cpu
+    facts["memory_used"] = v.memoryUsed
+    facts["gpu"] = v.gpu
+    facts["wifi_dbm"] = v.wifiSignal
+    facts["wifi_mbit"] = v.wifiSpeed
+    facts["download"] = v.download
+    facts["upload"] = v.upload
+    facts["battery"] = v.battery
+    facts["disk_free"] = v.diskFree
+    facts["disk_total"] = v.diskTotal
+    print(String(decoding: try! JSONSerialization.data(withJSONObject: facts), as: UTF8.self))
+    exit(0)
 }
 
 func check(_ truth: Bool, _ what: String) {
@@ -105,6 +174,10 @@ func selfTest() -> Never {
     check(heard("hey") == nil, "half a phrase")
     check(heard("") == nil, "silence")
     check(heard("hey - voi") == 2, "loose punctuation")
+    check(percent(nil) == "n/a" && size(nil) == "n/a", "unknown stays unknown")
+    check(size(999) == "999 B" && size(2_400_000) == "2.4 MB" && size(994e9) == "994 GB", "sizes")
+    check(duration(59) == "59s" && duration(3661) == "1h 1m" && duration(-5) == "0s", "durations")
+    check(wifiQuality(nil).level == 0 && wifiQuality(-50).level == 4 && wifiQuality(-90).level == 1, "signal")
     check(WakeMatcher([]) == nil && WakeMatcher([["hey"], []]) == nil, "empty phrases")
 
     var unpacker = Unpacker()
@@ -133,8 +206,45 @@ func drawPictures(into folder: String) -> Never {
             (try? png.write(to: URL(fileURLWithPath: folder + "/\(state.rawValue).png"))) != nil
         else { fail("could not draw \(state.rawValue)") }
     }
+    for (name, model) in [("panel", sampleDashboard()), ("panel-trouble", sampleDashboard(trouble: true)), ("panel-empty", DashboardModel())] {
+        let renderer = ImageRenderer(content: DashboardView(model: model).padding(12).background(Color.gray))
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+            (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
+        else { fail("could not draw \(name)") }
+    }
     print("ok")
     exit(0)
+}
+
+/// Made-up numbers, for pictures only. The real panel never uses them.
+@MainActor
+func sampleDashboard(trouble: Bool = false) -> DashboardModel {
+    let model = DashboardModel()
+    for step in 0..<60 {
+        var vitals = Vitals()
+        let wave = 0.35 + 0.2 * sin(Double(step) / 5)
+        vitals.cores = (0..<12).map { trouble ? 0.97 : min(1, max(0.02, wave + 0.25 * sin(Double($0 * 3 + step)))) }
+        vitals.memoryUsed = vitals.memoryTotal * (trouble ? 0.88 : 0.52)
+        vitals.gpu = trouble ? nil : 0.2
+        vitals.wifiSignal = trouble ? -82 : -51
+        vitals.wifiSpeed = trouble ? nil : 1200
+        vitals.download = 2_400_000 * wave
+        vitals.upload = 90_000 * (1 - wave)
+        vitals.battery = trouble ? 0.08 : nil
+        vitals.heat = trouble ? .serious : .nominal
+        vitals.diskFree = 412e9
+        vitals.diskTotal = 994e9
+        vitals.busiest = [("Code", 0.62), ("Google Chrome", 0.31), ("An app with a truly unreasonably long name for an app", 0.04)]
+        model.take(vitals)
+    }
+    model.jobs = [
+        Job(title: "Login bug after a password reset in the shop project", status: "running", since: Date() - 130),
+        Job(title: "Docs", status: "completed", since: Date() - 4000),
+    ]
+    model.voice = trouble ? nil : .listening
+    return model
 }
 
 @MainActor
@@ -142,15 +252,19 @@ func focusTest() {
     let before = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let pill = Pill()
     pill.show(.listening)
+    let dashboard = Dashboard()
+    dashboard.show(true)
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
         pill.show(.speaking)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
             let after = NSWorkspace.shared.frontmostApplication?.processIdentifier
             check(pill.isVisible, "the pill is visible")
             check(!pill.hasKeyboard, "the pill has no keyboard focus")
+            check(dashboard.isVisible && !dashboard.hasKeyboard, "the panel is visible without focus")
             check(before == after, "the front app stayed in front")
             pill.show(nil)
-            check(!pill.isVisible, "the pill can hide")
+            dashboard.show(false)
+            check(!pill.isVisible && !dashboard.isVisible, "both can hide")
             print("ok")
             exit(0)
         }
