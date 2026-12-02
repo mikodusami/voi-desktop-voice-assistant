@@ -1,6 +1,7 @@
 # Voi project metadata, dependencies and tool configuration (task T01).
-# Exact dependency versions are pinned by the committed uv.lock; this file only
-# declares lower bounds.
+# Exact dependency versions are pinned by the committed uv.lock. Among the
+# runtime and dev dependencies, only some carry a minimum version
+# (pydantic>=2); the rest are unconstrained here and resolved by uv.lock.
 
 [project]
 name = "voi"
