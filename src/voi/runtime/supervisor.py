@@ -25,7 +25,7 @@ import os
 import signal
 import stat
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Final, Self
@@ -275,6 +275,7 @@ class ProcessSupervisor:
         workspace: str,
         context: ExecutionContext,
         cancellation: CancellationToken,
+        environment: Mapping[str, str] | None = None,
     ) -> ProcessOutcome:
         """Run one authorised command to its end.
 
@@ -285,6 +286,8 @@ class ProcessSupervisor:
         :param workspace: An authorised, absolute working directory.
         :param context: The execution that owns the process.
         :param cancellation: Stops the command when set.
+        :param environment: Extra variables, which are never stored or logged.
+            Nothing is inherited from Voi's own environment.
         :returns: What happened, including whether the end is verified.
         :raises CommandError: If nothing was started.
         :raises asyncio.CancelledError: After the process has been stopped, if
@@ -309,6 +312,7 @@ class ProcessSupervisor:
                             "HOME": home,
                             "TMPDIR": home,
                             "LANG": "en_US.UTF-8",
+                            **(environment or {}),
                         },
                         stdin=asyncio.subprocess.DEVNULL,
                         stdout=out.write_end,
