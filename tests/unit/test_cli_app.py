@@ -20,6 +20,7 @@ from voi.audio import backend, mic_check
 from voi.cli import app as app_module
 from voi.cli import diagnostics
 from voi.memory import database, state_store
+from voi.runtime import delegation
 from voi.security import credentials, engine
 
 _CANARY = "sk-test-SECRET-1234567890"
@@ -328,6 +329,51 @@ def test_choose_mic_changes_nothing_without_a_valid_choice(
     assert _CANARY not in broken.output
     assert path.read_text() == f"[audio\n{_CANARY}"
     assert two_microphones == []
+
+
+def test_claude_on_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switching on needs a fit folder and a yes. Switching off needs nothing."""
+    monkeypatch.setattr(delegation, "find_claude", lambda: "/claude")
+    project = Path.home() / "project"
+    project.mkdir()
+    path = config.default_config_path(Path.home())
+    run = CliRunner().invoke
+
+    assert run(app_module.app, ["claude-on", str(Path.home())]).exit_code == 1
+    assert run(app_module.app, ["claude-on", str(project)], input="n\n").exit_code == 1
+    assert not path.exists()
+
+    on = run(app_module.app, ["claude-on", str(project)], input="y\n")
+    assert on.exit_code == 0
+    assert "sent to" in on.output
+    saved = config.load_settings(path).agents.claude
+    assert (saved.enabled, saved.folder) == (True, str(project.resolve()))
+
+    assert run(app_module.app, ["claude-off"]).exit_code == 0
+    assert config.load_settings(path).agents.claude.enabled is False
+
+    path.write_text("[broken")
+    for command in (["claude-on", str(project)], ["claude-off"]):
+        failed = run(app_module.app, command, input="y\n")
+        assert failed.exit_code == 1
+        assert path.read_text() == "[broken"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_start_with_claude(monkeypatch: pytest.MonkeyPatch, ready: bool) -> None:
+    """Claude joins if everything is in place. Otherwise Voi says so and still chats."""
+    _configure('[voice]\nmodel = "m"\n\n[agents.claude]\nenabled = true\n')
+    monkeypatch.setattr(credentials, "read_credential", _key)
+    if ready:
+        setup = delegation.Setup("/project", "/claude", SecretStr(_CANARY))
+        monkeypatch.setattr(delegation, "prepare", lambda _settings: setup)
+
+    result = CliRunner().invoke(app_module.app, ["start", "--foreground"], input="q\n")
+
+    assert result.exit_code == 0
+    assert ("may read a copy of: /project" in result.output) is ready
+    assert ("chat only" in result.output) is not ready
+    assert _CANARY not in result.output
 
 
 def test_emergency_stop_reports_failure() -> None:
