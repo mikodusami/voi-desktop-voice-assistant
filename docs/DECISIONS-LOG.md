@@ -1456,6 +1456,45 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages.
 
+### D-046: Gemini review of the code: confirmed bugs fixed, sensitive ones held
+
+- **Timestamp (UTC):** recorded 2026-12-02T21:51:17Z (`date -u`)
+- **Task/step:** Review of T01 and T03-T06, branch `fix/microphone-check`
+- **Status:** Fixes: Approved (the developer supplied the review after agreeing that
+  its findings are fixed next). Held items: Pending.
+- **Fixed, each with a test that failed first:**
+  1. Subscribers are told about a commit only if COMMIT succeeded.
+  2. Two programs can create or upgrade the database at the same time. The version
+     is read again while holding the write lock.
+  3. Found while testing item 2, not in the review: switching a new database to WAL
+     failed at once when another program did the same. Startup now retries for 5 s.
+  4. A tool call is refused if audio was lost while the sender was stuck. A call that
+     already ran still gets its recorded answer.
+  5. Network errors are retried even if their text resembles a refusal.
+  6. Interrupted speech is printed as "cut off" and no longer joins the next answer.
+  7. `voi choose-mic` follows a linked `config.toml` (D-021) and refuses to grow the
+     file past `MAX_CONFIG_BYTES`.
+  8. An audio device is closed even if aborting it fails.
+- **Held for design approval** (permissions, process supervision, emergency stop):
+  waiting for the exit notice in `_finish`, finishing `_mark_ended` when cancelled
+  twice, group-writable executables, protected names for Voi's own files, error
+  handling in `files.py`, closing confirmations on emergency stop, and redirected
+  tasks with no time left.
+- **Judged not to need a change:** `watch_emergency` dying (both calls already contain
+  their errors); lock-free single reads in the audio buffers; `argtypes` (each
+  argument is already typed); read-only opening and empty tool lists (not used).
+- **Deferred:** database indexes and other speed work; identical microphone names;
+  awaiting cancelled helper tasks; the demo. No Rust for now; native audio is decided
+  with the Swift work in T08.
+- **Evidence:** 10 new or changed tests failed before the fixes. 928 tests pass, 98%
+  coverage. Four real processes opening a new database together: failures in 7 of 10
+  rounds before, 0 of 25 after.
+- **Affected files:** `src/voi/memory/`, `src/voi/voice/`, `src/voi/audio/backend.py`,
+  `src/voi/runtime/foreground.py`, `src/voi/cli/settings_file.py`, `tests/`,
+  `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Gemini review pasted by the developer; test output.
+
 ---
 
 ## Open items
