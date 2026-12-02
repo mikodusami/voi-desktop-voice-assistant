@@ -13,29 +13,35 @@ reading. No test uses the network, sleeps, or asserts on wall-clock timing.
 Requirement mapping:
 
 comp12 section 5 (invalid configuration rejects startup)
-    Directories, FIFOs, devices, broken symbolic links, paths under a
-    regular file, unreadable, oversized, non-UTF-8, malformed, out-of-range
-    and over-nested TOML, and schema-invalid files all raise
-    :class:`ConfigError`. Unknown keys, including security-like keys such as
-    ``allow_arbitrary_shell`` (R13.3), are rejected. Models are strict and
-    frozen, and blank strings are rejected. R12.4 (fail closed) supports
-    the same behaviour.
+    Directories, FIFOs, devices, broken symbolic links (at the path or at
+    any ancestor), symbolic link loops, paths under a regular file,
+    unreadable, oversized, non-UTF-8, malformed, out-of-range and
+    over-nested TOML, and schema-invalid files all raise
+    :class:`ConfigError`. Read failures from ``os.fstat`` and ``os.read``
+    are injected through wrappers that delegate to the real functions, to
+    prove the descriptor is always closed. Unknown keys, including
+    security-like keys such as ``allow_arbitrary_shell`` (R13.3), are
+    rejected. Models are strict and frozen, and blank strings are rejected.
+    R12.4 (fail closed) supports the same behaviour.
 ``R14.3`` (controlled startup and diagnostics)
     Missing, empty and valid files (including through a symbolic link) load
-    deterministically; every failure is a :class:`ConfigError` naming the
-    path and listing fixed, diagnosable problems; schema validation reports
-    every problem; :func:`default_config_path` is pure; loading never writes.
+    deterministically; short reads are reassembled; every failure is a
+    :class:`ConfigError` naming the path and listing fixed, diagnosable
+    problems; the error survives pickling and copying; schema validation
+    reports every problem; :func:`default_config_path` is pure; loading
+    never writes.
 ``R13.4`` (no secret values in error output)
     A canary secret placed in the file as a value, a key name, a table name
     or a duplicated table name never appears in ``ConfigError.problems`` or
     ``str(error)``. Unknown keys are reported by their parent table only,
-    TOML syntax errors by fixed text with line and column, and no
-    :class:`ConfigError` is chained to the original exception.
+    TOML syntax errors by fixed text with the trailing line and column, and
+    no :class:`ConfigError` is chained to the original exception.
 ``R05`` (bounded concurrency and queue limits)
-    Concurrency and queue ceilings (3 tasks, 50 queued, 3 Claude sessions)
-    are enforced at their limits. Relations between limits are runtime
-    orchestrator rules (D-013), so lowering one limit alone, or more Claude
-    sessions than task slots, still loads.
+    Concurrency and queue ceilings (3 tasks, 50 queued, 2 Claude sessions)
+    and the finiteness ceilings on timeouts, turns, the consolidation window
+    and retention (ADR-21) are enforced at and above their limits. Relations
+    between limits are runtime orchestrator rules (D-013), so lowering one
+    limit alone, or more Claude sessions than task slots, still loads.
 
 .. note::
 
@@ -55,8 +61,10 @@ comp12 section 5 (invalid configuration rejects startup)
 
 import contextlib
 import copy
+import errno
 import math
 import os
+import pickle
 import re
 import tempfile
 import tomllib
@@ -153,6 +161,7 @@ _HANG_GUARD_SECONDS = 5.0
 
 # Fixed problem texts from the contract in ``voi.config``.
 _BROKEN_LINK = "configuration path is a broken symbolic link"
+_BROKEN_PARENT = "a parent of the configuration path is a broken symbolic link"
 _PARENT_NOT_DIRECTORY = "a parent of the configuration path is not a directory"
 _UNREADABLE = "configuration file could not be read"
 _NOT_REGULAR = "configuration path is not a regular file"
@@ -167,6 +176,13 @@ _PATTERN_MESSAGE = "String should match pattern '\\S'"
 
 _BIG_INTEGER = "1" * 5000
 """Longer than Python's 4,300-digit int conversion limit; a plain ``ValueError``."""
+
+_HUGE_INTEGER = "9" * 4000
+"""Within the int conversion limit, so it parses; before ADR-21 it loaded as a
+timeout and later overflowed float conversion (review 2 evidence, D-025)."""
+
+_READ_BUDGET = MAX_CONFIG_BYTES + 1
+"""Most bytes :func:`_read_config_bytes` may read or have outstanding at once."""
 
 _DEEP_OPEN = b"x = " + b"[" * 60_000
 """60,000 unclosed nested arrays: under 64 KiB, and ``tomllib`` raises
@@ -410,6 +426,50 @@ def _make_broken_symlink(directory: Path) -> Path:
     return link
 
 
+def _make_broken_parent_link(directory: Path) -> Path:
+    """Return a path whose parent directory is a dangling symbolic link.
+
+    This models a ``Voi`` directory linked to a drive that is not mounted.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: ``<dangling link>/config.toml``.
+    :rtype: pathlib.Path
+    """
+    parent = directory / "Voi"
+    parent.symlink_to(directory / "unmounted-drive" / "Voi")
+    return parent / "config.toml"
+
+
+def _make_broken_ancestor_link(directory: Path) -> Path:
+    """Return a path whose grandparent directory is a dangling symbolic link.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: ``<dangling link>/Voi/config.toml``.
+    :rtype: pathlib.Path
+    """
+    volume = directory / "Volume"
+    volume.symlink_to(directory / "unmounted-drive")
+    return volume / "Voi" / "config.toml"
+
+
+def _make_symlink_loop(directory: Path) -> Path:
+    """Create ``config.toml`` as a symbolic link to itself.
+
+    Opening it raises a plain :class:`OSError` with ``errno.ELOOP``, which is
+    neither :class:`FileNotFoundError` nor :class:`PermissionError`.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: The looping link path.
+    :rtype: pathlib.Path
+    """
+    link = directory / "config.toml"
+    link.symlink_to(link)
+    return link
+
+
 def _make_path_under_file(directory: Path) -> Path:
     """Return a path whose parent component is a regular file.
 
@@ -534,6 +594,100 @@ def _assert_descriptor_closed(descriptor: int) -> None:
     """
     with pytest.raises(OSError, match=r"Bad file descriptor"):
         os.fstat(descriptor)
+
+
+@contextlib.contextmanager
+def _observed_os_read(chunk: int | None = None) -> Iterator[list[tuple[int, int]]]:
+    """Observe ``os.read`` and optionally cap how many bytes each call returns.
+
+    The wrapper delegates to the real ``os.read``. It records, for every
+    call, how many bytes earlier calls had already returned and how many
+    bytes this call requested. With ``chunk`` set, each call asks the real
+    ``os.read`` for at most ``chunk`` bytes, which simulates the short reads
+    that POSIX permits; the data returned is still real file content.
+
+    :param chunk: Largest number of bytes one call returns, or ``None`` to
+        pass the requested length through unchanged.
+    :type chunk: int | None
+    :yields: The list that receives ``(already_returned, requested)`` per
+        call.
+    :yieldtype: list[tuple[int, int]]
+    :side effects: Replaces ``os.read`` (the function ``voi.config`` uses)
+        until the block exits, then restores it.
+    """
+    requests: list[tuple[int, int]] = []
+    returned = 0
+    real_read = os.read
+
+    def observed_read(descriptor: int, length: int) -> bytes:
+        """Record the request, then read through the real ``os.read``.
+
+        :param descriptor: Open file descriptor.
+        :type descriptor: int
+        :param length: Bytes requested by the caller.
+        :type length: int
+        :returns: Real file content, possibly shorter than ``length``.
+        :rtype: bytes
+        """
+        nonlocal returned
+        requests.append((returned, length))
+        data = real_read(descriptor, length if chunk is None else min(length, chunk))
+        returned += len(data)
+        return data
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "read", observed_read)
+        yield requests
+
+
+@contextlib.contextmanager
+def _failing_os_call(
+    name: str, fail_on: int, chunk: int | None = None
+) -> Iterator[None]:
+    """Make the ``fail_on``-th call of ``os.<name>`` raise :class:`OSError`.
+
+    Every call first delegates to the real function, so the descriptor is
+    genuinely used; the chosen call then raises ``OSError(errno.EIO, ...)``
+    whose message is the canary secret, to prove that :class:`OSError` text
+    never reaches a problem. Earlier calls return the real result.
+
+    :param name: ``"fstat"`` or ``"read"``.
+    :type name: str
+    :param fail_on: 1-based number of the call that raises.
+    :type fail_on: int
+    :param chunk: For ``"read"``, the largest number of bytes one call
+        returns, so that a later call can fail after a partial read.
+    :type chunk: int | None
+    :yields: Nothing; the patch is active inside the block.
+    :yieldtype: None
+    :side effects: Replaces ``os.<name>`` until the block exits.
+    """
+    real = getattr(os, name)
+    calls = 0
+
+    def failing(descriptor: int, *args: int) -> object:
+        """Delegate to the real function, then fail on the chosen call.
+
+        :param descriptor: Open file descriptor.
+        :type descriptor: int
+        :param args: Remaining positional arguments (the read length).
+        :type args: int
+        :returns: The real result for calls before ``fail_on``.
+        :rtype: object
+        :raises OSError: On call number ``fail_on``.
+        """
+        nonlocal calls
+        calls += 1
+        if chunk is not None and args:
+            args = (min(args[0], chunk),)
+        result = real(descriptor, *args)
+        if calls == fail_on:
+            raise OSError(errno.EIO, _CANARY)
+        return result
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, name, failing)
+        yield
 
 
 def _toml_string(value: str) -> str:
@@ -714,11 +868,11 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         "agents": {
             "claude": {
                 "enabled": draw(st.booleans()),
-                "max_concurrent_sessions": draw(st.integers(min_value=1, max_value=3)),
+                "max_concurrent_sessions": draw(st.integers(min_value=1, max_value=2)),
                 "attempt_timeout_seconds": draw(
                     st.integers(min_value=1, max_value=86_400)
                 ),
-                "max_turns": draw(st.integers(min_value=1, max_value=1000)),
+                "max_turns": draw(st.integers(min_value=1, max_value=500)),
             },
         },
         "voice": {
@@ -741,7 +895,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
             "consolidation_window_seconds": draw(
-                st.integers(min_value=0, max_value=3600)
+                st.integers(min_value=0, max_value=60)
             ),
         },
         "logging": {
@@ -825,7 +979,7 @@ _ACCEPTED_BOUNDS = [
         ClaudeAgentSettings, "max_concurrent_sessions", 1, id="sessions-min-1"
     ),
     pytest.param(
-        ClaudeAgentSettings, "max_concurrent_sessions", 3, id="sessions-max-3"
+        ClaudeAgentSettings, "max_concurrent_sessions", 2, id="sessions-max-2"
     ),
     pytest.param(ClaudeAgentSettings, "attempt_timeout_seconds", 1, id="attempt-min-1"),
     pytest.param(ClaudeAgentSettings, "max_turns", 1, id="turns-min-1"),
@@ -860,7 +1014,7 @@ _REJECTED_BOUNDS = [
         OrchestrationSettings, "default_task_timeout_seconds", -1, id="budget-negative"
     ),
     pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 0, id="sessions-0"),
-    pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 4, id="sessions-4"),
+    pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 3, id="sessions-3"),
     pytest.param(ClaudeAgentSettings, "attempt_timeout_seconds", 0, id="attempt-0"),
     pytest.param(ClaudeAgentSettings, "max_turns", 0, id="turns-0"),
     pytest.param(VoiceSettings, "model", "", id="model-empty"),
@@ -927,43 +1081,127 @@ def test_field_rejects_value_outside_bounds(
     assert _locations(excinfo.value) == [(field,)]
 
 
-@pytest.mark.parametrize(
-    ("model", "field"),
-    [
-        pytest.param(OrchestrationSettings, "max_concurrent_tasks", id="tasks"),
-        pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", id="sessions"),
-    ],
-)
-@given(value=st.integers(min_value=4, max_value=10**12))
-def test_concurrency_above_ceiling_is_rejected(
-    model: type[BaseModel], field: str, value: int
+_CEILINGS = [
+    pytest.param(OrchestrationSettings, "max_concurrent_tasks", 3, id="tasks-3"),
+    pytest.param(OrchestrationSettings, "max_queued_tasks", 50, id="queue-50"),
+    pytest.param(
+        OrchestrationSettings,
+        "default_task_timeout_seconds",
+        86_400,
+        id="budget-86400",
+    ),
+    pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 2, id="sessions-2"),
+    pytest.param(
+        ClaudeAgentSettings, "attempt_timeout_seconds", 86_400, id="attempt-86400"
+    ),
+    pytest.param(ClaudeAgentSettings, "max_turns", 500, id="turns-500"),
+    pytest.param(
+        VoiceSettings, "inactivity_timeout_seconds", 3600, id="inactivity-3600"
+    ),
+    pytest.param(
+        NotificationSettings, "consolidation_window_seconds", 60, id="window-60"
+    ),
+    pytest.param(LoggingSettings, "retention_days", 3650, id="retention-3650"),
+]
+"""Every upper bound (ADR-21).
+
+The concurrency, queue and session ceilings are MVP capacity limits (R05,
+``docs/LLD.md`` section 2); the others only keep values finite and sane.
+"""
+
+
+@pytest.mark.parametrize(("model", "field", "ceiling"), _CEILINGS)
+def test_value_at_ceiling_is_accepted(
+    model: type[BaseModel], field: str, ceiling: int
 ) -> None:
-    """Every concurrency value above the MVP ceiling of 3 is rejected (R05).
+    """A value exactly at a field's ceiling is accepted and stored unchanged.
 
     :param model: The section model under test.
     :type model: type[pydantic.BaseModel]
-    :param field: The concurrency field.
+    :param field: The bounded field.
     :type field: str
-    :param value: A value above the ceiling.
-    :type value: int
+    :param ceiling: The field's largest allowed value.
+    :type ceiling: int
+    """
+    assert getattr(model.model_validate({field: ceiling}), field) == ceiling
+
+
+@pytest.mark.parametrize(("model", "field", "ceiling"), _CEILINGS)
+def test_value_one_above_ceiling_reports_the_ceiling(
+    model: type[BaseModel], field: str, ceiling: int
+) -> None:
+    """One more than a ceiling is rejected with Pydantic's ``le`` message.
+
+    The exact message is asserted because ``uv.lock`` pins pydantic 2.14.4.
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: The bounded field.
+    :type field: str
+    :param ceiling: The field's largest allowed value.
+    :type ceiling: int
     """
     with pytest.raises(ValidationError) as excinfo:
-        model.model_validate({field: value})
+        model.model_validate({field: ceiling + 1})
+
+    errors = excinfo.value.errors()
+    assert [(error["loc"], error["type"], error["msg"]) for error in errors] == [
+        (
+            (field,),
+            "less_than_equal",
+            f"Input should be less than or equal to {ceiling}",
+        )
+    ]
+
+
+@pytest.mark.parametrize(("model", "field", "ceiling"), _CEILINGS)
+@given(excess=st.integers(min_value=1, max_value=10**12))
+def test_any_value_above_ceiling_is_rejected(
+    model: type[BaseModel], field: str, ceiling: int, excess: int
+) -> None:
+    """Every value above a ceiling is rejected, however large (R05, ADR-21).
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: The bounded field.
+    :type field: str
+    :param ceiling: The field's largest allowed value.
+    :type ceiling: int
+    :param excess: How far above the ceiling the value is.
+    :type excess: int
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({field: ceiling + excess})
 
     assert _locations(excinfo.value) == [(field,)]
 
 
-@given(value=st.integers(min_value=51, max_value=10**12))
-def test_queue_above_ceiling_is_rejected(value: int) -> None:
-    """Every queue length above the MVP ceiling of 50 is rejected (R05.2).
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        pytest.param(
+            OrchestrationSettings, "default_task_timeout_seconds", id="budget"
+        ),
+        pytest.param(ClaudeAgentSettings, "attempt_timeout_seconds", id="attempt"),
+        pytest.param(LoggingSettings, "retention_days", id="retention"),
+    ],
+)
+def test_huge_integer_is_rejected(model: type[BaseModel], field: str) -> None:
+    """A 4,000-digit integer, which TOML can carry, is rejected by its ceiling.
 
-    :param value: A queue length above the ceiling.
-    :type value: int
+    Before ADR-21 such a timeout loaded and later overflowed float
+    conversion, and ``retention_days = 999999999999`` overflowed
+    :class:`datetime.timedelta` (review 2 evidence, D-025).
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: A field that previously had no ceiling.
+    :type field: str
     """
     with pytest.raises(ValidationError) as excinfo:
-        OrchestrationSettings.model_validate({"max_queued_tasks": value})
+        model.model_validate({field: int(_HUGE_INTEGER)})
 
-    assert _locations(excinfo.value) == [("max_queued_tasks",)]
+    assert [error["type"] for error in excinfo.value.errors()] == ["less_than_equal"]
 
 
 # ---------------------------------------------------------------------------
@@ -1494,12 +1732,12 @@ def test_sessions_above_task_slots_are_accepted() -> None:
     result = VoiSettings.model_validate(
         {
             "orchestration": {"max_concurrent_tasks": 1},
-            "agents": {"claude": {"max_concurrent_sessions": 3}},
+            "agents": {"claude": {"max_concurrent_sessions": 2}},
         }
     )
 
     assert result.orchestration.max_concurrent_tasks == 1
-    assert result.agents.claude.max_concurrent_sessions == 3
+    assert result.agents.claude.max_concurrent_sessions == 2
 
 
 def test_attempt_timeout_above_task_budget_is_accepted() -> None:
@@ -1517,9 +1755,9 @@ def test_attempt_timeout_above_task_budget_is_accepted() -> None:
 
 @given(
     tasks=st.integers(min_value=1, max_value=3),
-    sessions=st.integers(min_value=1, max_value=3),
-    budget=st.integers(min_value=1, max_value=1_000_000),
-    attempt=st.integers(min_value=1, max_value=1_000_000),
+    sessions=st.integers(min_value=1, max_value=2),
+    budget=st.integers(min_value=1, max_value=86_400),
+    attempt=st.integers(min_value=1, max_value=86_400),
 )
 def test_any_in_bounds_limit_combination_is_accepted(
     tasks: int, sessions: int, budget: int, attempt: int
@@ -1634,6 +1872,92 @@ def test_config_error_can_be_raised_and_caught() -> None:
     assert excinfo.value.path == _ERROR_PATH
 
 
+def test_config_error_str_has_one_problem_per_line() -> None:
+    """``str(error)`` is a header naming the path, then one problem per line."""
+    rendered = str(ConfigError(Path("/x/config.toml"), ["voice: a", "logging: b"]))
+
+    assert rendered == (
+        "invalid configuration file /x/config.toml:\n  - voice: a\n  - logging: b"
+    )
+
+
+def test_config_error_args_are_path_and_problems() -> None:
+    """``args`` is ``(path, problems)``, which pickling and copying rely on."""
+    error = ConfigError(_ERROR_PATH, ["voice: a", "logging: b"])
+
+    assert error.args == (_ERROR_PATH, ("voice: a", "logging: b"))
+
+
+def _pickle_round_trip(error: ConfigError, protocol: int) -> ConfigError:
+    """Pickle and unpickle ``error`` with ``protocol``.
+
+    Unpickling data this test produced itself is safe; nothing untrusted is
+    loaded.
+
+    :param error: The error to round-trip.
+    :type error: ConfigError
+    :param protocol: The pickle protocol number.
+    :type protocol: int
+    :returns: The unpickled copy.
+    :rtype: ConfigError
+    """
+    clone = pickle.loads(pickle.dumps(error, protocol=protocol))  # noqa: S301
+    assert isinstance(clone, ConfigError)
+    return clone
+
+
+_DUPLICATORS: list[Any] = [
+    pytest.param(copy.copy, id="copy"),
+    pytest.param(copy.deepcopy, id="deepcopy"),
+    *[
+        pytest.param(
+            lambda error, protocol=protocol: _pickle_round_trip(error, protocol),
+            id=f"pickle-protocol-{protocol}",
+        )
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1)
+    ],
+]
+"""Every way of duplicating an exception that the contract covers."""
+
+
+@pytest.mark.parametrize("duplicate", _DUPLICATORS)
+def test_config_error_survives_copy_and_pickle(
+    duplicate: Callable[[ConfigError], ConfigError],
+) -> None:
+    """Copying or pickling preserves ``path``, ``problems``, ``args`` and ``str()``.
+
+    :param duplicate: Produces an independent copy of the error.
+    :type duplicate: collections.abc.Callable[[ConfigError], ConfigError]
+    """
+    error = ConfigError(_ERROR_PATH, ["voice: a", _syntax_at(2, 9)])
+
+    clone = duplicate(error)
+
+    assert type(clone) is ConfigError
+    assert clone is not error
+    assert clone.path == error.path
+    assert clone.problems == error.problems
+    assert isinstance(clone.problems, tuple)
+    assert clone.args == error.args
+    assert str(clone) == str(error)
+
+
+def test_config_error_from_load_settings_survives_pickle(tmp_path: Path) -> None:
+    """An error raised by :func:`load_settings` can cross a process boundary.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    """
+    path = _write(tmp_path / "config.toml", "[logging]\nretention_days = 0\n")
+    error = _load_error(path)
+
+    clone = _pickle_round_trip(error, pickle.HIGHEST_PROTOCOL)
+
+    assert clone.path == path
+    assert clone.problems == error.problems
+    assert str(clone) == str(error)
+
+
 # ---------------------------------------------------------------------------
 # 10. default_config_path (R14.3)
 # ---------------------------------------------------------------------------
@@ -1694,6 +2018,9 @@ _READ_FAILURE_CASES: list[tuple[str, _Builder, str]] = [
     ("symlink-to-directory", _make_symlink_to_directory, _NOT_REGULAR),
     ("symlink-to-device", _make_symlink_to_device, _NOT_REGULAR),
     ("broken-symlink", _make_broken_symlink, _BROKEN_LINK),
+    ("broken-parent-link", _make_broken_parent_link, _BROKEN_PARENT),
+    ("broken-ancestor-link", _make_broken_ancestor_link, _BROKEN_PARENT),
+    ("symlink-loop", _make_symlink_loop, _UNREADABLE),
     ("parent-is-file", _make_path_under_file, _PARENT_NOT_DIRECTORY),
     ("max+1", _content(_padded_config(MAX_CONFIG_BYTES + 1)), _TOO_LARGE),
     ("4x-max", _content(_padded_config(4 * MAX_CONFIG_BYTES)), _TOO_LARGE),
@@ -1766,6 +2093,35 @@ def test_read_config_bytes_follows_symlink_to_regular_file(tmp_path: Path) -> No
     link.symlink_to(target)
 
     assert _read_config_bytes(link) == b"[logging]\nretention_days = 7\n"
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        pytest.param(Path("config.toml"), id="file-missing"),
+        pytest.param(Path("Voi/config.toml"), id="directory-missing"),
+    ],
+)
+def test_read_config_bytes_returns_none_under_valid_parent_link(
+    tmp_path: Path, relative: Path
+) -> None:
+    """A parent link to a real directory does not count as a broken link.
+
+    Only a dangling ancestor link fails closed; a missing file below a
+    working link is an ordinary first run.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param relative: Missing path below the linked directory.
+    :type relative: pathlib.Path
+    """
+    target = tmp_path / "real-support"
+    target.mkdir()
+    link = tmp_path / "Support"
+    link.symlink_to(target)
+
+    assert _read_config_bytes(link / relative) is None
+    assert list(target.iterdir()) == []
 
 
 @pytest.mark.parametrize(("builder", "problem"), _READ_FAILURES)
@@ -1868,6 +2224,150 @@ def test_read_config_bytes_opens_non_blocking_and_always_closes(
         _assert_descriptor_closed(descriptor)
 
 
+@pytest.mark.parametrize(
+    ("name", "fail_on", "chunk"),
+    [
+        pytest.param("fstat", 1, None, id="fstat"),
+        pytest.param("read", 1, None, id="first-read"),
+        pytest.param("read", 2, 3, id="read-after-partial-data"),
+    ],
+)
+def test_read_config_bytes_closes_descriptor_when_io_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    fail_on: int,
+    chunk: int | None,
+) -> None:
+    """An :class:`OSError` from ``os.fstat`` or ``os.read`` is reported and the
+    descriptor is still closed.
+
+    The injected error's message is the canary secret, so the test also
+    proves that :class:`OSError` text never reaches the problem.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param monkeypatch: pytest's monkeypatch fixture (for ``os.open``).
+    :type monkeypatch: pytest.MonkeyPatch
+    :param name: The ``os`` function that fails.
+    :type name: str
+    :param fail_on: 1-based number of the failing call.
+    :type fail_on: int
+    :param chunk: Bytes returned per read before the failure, if capped.
+    :type chunk: int | None
+    """
+    path = _write(tmp_path / "config.toml", '[logging]\nlevel = "DEBUG"\n')
+
+    with (
+        _recording_os_open(monkeypatch) as calls,
+        _failing_os_call(name, fail_on, chunk),
+        pytest.raises(ConfigError) as excinfo,
+    ):
+        _read_config_bytes(path)
+
+    assert excinfo.value.problems == (_UNREADABLE,)
+    assert _CANARY not in str(excinfo.value)
+    _assert_not_chained(excinfo.value)
+    assert len(calls) == 1
+    _assert_descriptor_closed(calls[0][0])
+
+
+_BUDGET_CASES = [
+    pytest.param(b"", id="empty"),
+    pytest.param(b'[logging]\nlevel = "DEBUG"\n', id="small"),
+    pytest.param(_padded_config(MAX_CONFIG_BYTES), id="exactly-max"),
+    pytest.param(_padded_config(MAX_CONFIG_BYTES + 1), id="max+1"),
+    pytest.param(_padded_config(4 * MAX_CONFIG_BYTES), id="4x-max"),
+]
+"""File sizes on both sides of the limit, for the read-budget tests."""
+
+
+@pytest.mark.parametrize("chunk", [None, 4096, 7], ids=["full", "4096", "7"])
+@pytest.mark.parametrize("content", _BUDGET_CASES)
+def test_read_config_bytes_never_requests_past_the_budget(
+    tmp_path: Path, content: bytes, chunk: int | None
+) -> None:
+    """No ``os.read`` call asks for bytes beyond ``MAX_CONFIG_BYTES + 1``.
+
+    For every call, the bytes already returned plus the bytes requested are
+    at most ``MAX_CONFIG_BYTES + 1``, and so is the total returned. This
+    holds with full reads and with short reads, so an implementation that
+    reads the whole file, or requests ``MAX_CONFIG_BYTES + 1`` on every
+    iteration, fails.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param content: File content.
+    :type content: bytes
+    :param chunk: Largest number of bytes one read returns, or ``None``.
+    :type chunk: int | None
+    """
+    path = tmp_path / "config.toml"
+    path.write_bytes(content)
+
+    with _observed_os_read(chunk) as requests, contextlib.suppress(ConfigError):
+        _read_config_bytes(path)
+
+    assert requests, "expected the content to be read with os.read"
+    for already_returned, requested in requests:
+        assert already_returned + requested <= _READ_BUDGET
+
+
+@pytest.mark.parametrize(
+    ("content", "chunk"),
+    [
+        pytest.param(b'[logging]\nlevel = "DEBUG"\n', 1, id="small-1"),
+        pytest.param(b'[logging]\nlevel = "DEBUG"\n', 7, id="small-7"),
+        pytest.param(_padded_config(MAX_CONFIG_BYTES), 7, id="exactly-max-7"),
+        pytest.param(_padded_config(MAX_CONFIG_BYTES), 4096, id="exactly-max-4096"),
+    ],
+)
+def test_read_config_bytes_assembles_short_reads(
+    tmp_path: Path, content: bytes, chunk: int
+) -> None:
+    """Short reads are reassembled into the complete file, byte for byte.
+
+    POSIX lets ``os.read`` return fewer bytes than requested, so a single
+    read would silently truncate the configuration.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param content: File content within the limit.
+    :type content: bytes
+    :param chunk: Largest number of bytes one read returns.
+    :type chunk: int
+    """
+    path = tmp_path / "config.toml"
+    path.write_bytes(content)
+
+    with _observed_os_read(chunk) as requests:
+        result = _read_config_bytes(path)
+
+    assert result == content
+    assert len(requests) > 1
+
+
+@pytest.mark.parametrize("chunk", [7, 4096], ids=["7", "4096"])
+def test_read_config_bytes_detects_oversize_through_short_reads(
+    tmp_path: Path, chunk: int
+) -> None:
+    """A file over the limit is still rejected when every read is short.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param chunk: Largest number of bytes one read returns.
+    :type chunk: int
+    """
+    path = tmp_path / "config.toml"
+    path.write_bytes(_padded_config(MAX_CONFIG_BYTES + 1))
+
+    with _observed_os_read(chunk), pytest.raises(ConfigError) as excinfo:
+        _read_config_bytes(path)
+
+    assert excinfo.value.problems == (_TOO_LARGE,)
+    _assert_not_chained(excinfo.value)
+
+
 # ---------------------------------------------------------------------------
 # 12. _parse_toml (comp12 section 5, R13.4, D-015, D-021 item 5)
 # ---------------------------------------------------------------------------
@@ -1896,6 +2396,11 @@ _PARSE_FAILURE_CASES: list[tuple[str, bytes, str]] = [
         _syntax_at(2, 27),
     ),
     ("malformed-secret-value", f'api_key = "{_CANARY}\n'.encode(), _syntax_at(1, 37)),
+    (
+        "position-like-table-name",
+        b'["(at line 77, column 88)"]\n["(at line 77, column 88)"]\n',
+        _syntax_at(2, 27),
+    ),
     ("no-position", b"x = ", _SYNTAX),
     (
         "5000-digit-integer",
@@ -1907,7 +2412,9 @@ _PARSE_FAILURE_CASES: list[tuple[str, bytes, str]] = [
 """Content under 64 KiB that is not valid UTF-8 or cannot be parsed as TOML.
 
 The line and column numbers are those reported by ``tomllib`` on Python
-3.12.14 (verified in .venv).
+3.12.14 (verified in .venv). In ``position-like-table-name`` the message is
+``Cannot declare ('(at line 77, column 88)',) twice (at line 2, column 27)``,
+so only a position anchored at the end of the message is correct.
 """
 
 _PARSE_FAILURES = [
@@ -2139,11 +2646,24 @@ _SCHEMA_FAILURE_CASES: list[tuple[str, bytes, tuple[str, ...]]] = [
     ),
     (
         "schema-upper-bound",
-        b"[agents.claude]\nmax_concurrent_sessions = 4\n",
+        b"[agents.claude]\nmax_concurrent_sessions = 3\n",
         (
             "agents.claude.max_concurrent_sessions: "
-            "Input should be less than or equal to 3",
+            "Input should be less than or equal to 2",
         ),
+    ),
+    (
+        "schema-4000-digit-timeout",
+        f"[orchestration]\ndefault_task_timeout_seconds = {_HUGE_INTEGER}\n".encode(),
+        (
+            "orchestration.default_task_timeout_seconds: "
+            "Input should be less than or equal to 86400",
+        ),
+    ),
+    (
+        "schema-huge-retention",
+        b"[logging]\nretention_days = 999999999999\n",
+        ("logging.retention_days: Input should be less than or equal to 3650",),
     ),
     (
         "schema-blank-wake-word",
@@ -2205,6 +2725,22 @@ def test_load_settings_missing_parent_directory_returns_defaults(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_load_settings_missing_file_under_valid_parent_link_returns_defaults(
+    tmp_path: Path,
+) -> None:
+    """A working symbolic link to the ``Voi`` directory with no file is a first run.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    """
+    target = tmp_path / "dotfiles-voi"
+    target.mkdir()
+    link = tmp_path / "Voi"
+    link.symlink_to(target)
+
+    assert load_settings(link / "config.toml").model_dump() == _DEFAULTS
+
+
 @pytest.mark.parametrize(
     "content", ["", "\n", "# only a comment\n"], ids=["empty", "newline", "comment"]
 )
@@ -2243,13 +2779,13 @@ def test_load_settings_partial_file_keeps_other_defaults(tmp_path: Path) -> None
 
 _FULL_CONFIG = """\
 [orchestration]
-max_concurrent_tasks = 2
+max_concurrent_tasks = 1
 max_queued_tasks = 0
 default_task_timeout_seconds = 600
 
 [agents.claude]
 enabled = true
-max_concurrent_sessions = 3
+max_concurrent_sessions = 2
 attempt_timeout_seconds = 3600
 max_turns = 10
 
@@ -2292,14 +2828,14 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
 
     assert result.model_dump() == {
         "orchestration": {
-            "max_concurrent_tasks": 2,
+            "max_concurrent_tasks": 1,
             "max_queued_tasks": 0,
             "default_task_timeout_seconds": 600,
         },
         "agents": {
             "claude": {
                 "enabled": True,
-                "max_concurrent_sessions": 3,
+                "max_concurrent_sessions": 2,
                 "attempt_timeout_seconds": 3600,
                 "max_turns": 10,
             },
@@ -2346,15 +2882,21 @@ def test_load_settings_accepts_file_of_exactly_max_size(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("builder", "problems"), _LOAD_FAILURES)
-def test_load_settings_reports_fixed_problems(
+def test_load_settings_reports_fixed_problems_without_chaining(
     tmp_path: Path, builder: _Builder, problems: tuple[str, ...]
 ) -> None:
-    """Every failure raises ``ConfigError`` for the path with the exact problems.
+    """Every failure raises an unchained ``ConfigError`` with the exact problems.
 
     The cases cover a directory, a symbolic link to a directory or a device,
-    a broken symbolic link, a path under a regular file, oversized files,
-    invalid UTF-8, TOML syntax errors (with line and column), a 5,000-digit
-    integer, deep nesting and schema violations.
+    a broken symbolic link at the path or at an ancestor, a symbolic link
+    loop, a path under a regular file, oversized files, invalid UTF-8, TOML
+    syntax errors (with the trailing line and column), a 5,000-digit
+    integer, deep nesting and schema violations, including integers far
+    above a ceiling.
+
+    ``__cause__`` and ``__context__`` must both be ``None``, so a traceback
+    cannot print the parser or Pydantic exception, which may contain file
+    content.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
@@ -2369,29 +2911,7 @@ def test_load_settings_reports_fixed_problems(
 
     assert error.path == path
     assert error.problems == problems
-
-
-@pytest.mark.parametrize(("builder", "problems"), _LOAD_FAILURES)
-def test_load_settings_error_is_not_chained(
-    tmp_path: Path, builder: _Builder, problems: tuple[str, ...]
-) -> None:
-    """No ``ConfigError`` from :func:`load_settings` references the original error.
-
-    ``__cause__`` and ``__context__`` are both ``None`` for every failure,
-    so a traceback cannot print the parser or Pydantic exception, which may
-    contain file content.
-
-    :param tmp_path: Per-test temporary directory.
-    :type tmp_path: pathlib.Path
-    :param builder: Creates the case and returns its path.
-    :type builder: collections.abc.Callable[[pathlib.Path], pathlib.Path]
-    :param problems: The expected problems (unused here).
-    :type problems: tuple[str, ...]
-    """
-    del problems
-    path = builder(tmp_path)
-
-    _assert_not_chained(_load_error(path))
+    _assert_not_chained(error)
 
 
 def test_load_settings_rejects_fifo_without_hanging(tmp_path: Path) -> None:
