@@ -40,6 +40,40 @@ In strict mode, do not bypass approval checkpoints, batch multiple files or impl
 
 Developer comprehension is an explicit engineering objective.
 
+## Code Style
+
+Every agent that writes or reviews code here follows this section. It overrides older style rules, including the Sphinx rules in `.kiro/steering/development.md`, which is a frozen record.
+
+### Imports (D-044)
+
+Import Voi's modules, not the names inside them, so each use shows where it comes from.
+
+```python
+# Yes
+from voi.memory import database
+
+except database.DatabaseError as error: ...
+
+# No
+from voi.memory.database import DatabaseError
+```
+
+- If a module name clashes with another module, variable, parameter or function in the file, put the folder name in front: `from voi.voice import session as voice_session`, `from voi.security import models as security_models`.
+- Standard library and third-party imports keep their usual form: `from pathlib import Path`, `import typer`.
+- Tests follow the same rule. Replace a function in the module that owns it: `monkeypatch.setattr(credentials, "read_credential", fake)`.
+
+### Comments and docstrings (D-043)
+
+- Plain language, easy to understand, and funny where it helps. No Sphinx fields such as `:param:`.
+- Every module, class, method and function has a docstring.
+- A joke never replaces a fact. Security warnings, errors, side effects, limits and requirement IDs stay, in plain words.
+- Text that users see, such as `--help` and error messages, stays straightforward.
+- `src/voi/cli/app.py` is the reference example.
+
+### Older files
+
+Files are converted one at a time during the codebase walkthrough. Until then, an older file may use the old style; do not convert files outside an approved batch. New files use this style from the start.
+
 ## Decisions Log
 
 Read `docs/DECISIONS-LOG.md` before starting work. It records what was decided during implementation, when, why, and which files were affected.
