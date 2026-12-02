@@ -259,6 +259,63 @@ async def test_panel_and_jobs_reach_the_app() -> None:
         assert [m["type"] for m in app.told].count("jobs") == 1
 
 
+async def test_vitals_are_asked_for_and_cleaned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Known numbers pass. Invented fields, odd values and long names do not."""
+    monkeypatch.setattr(companion, "_VITALS_SECONDS", 0.2)
+    async with line() as a:
+        assert await a.end.ask_vitals() is None
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        app.say(type="vitals", vitals={"cpu": 1})  # Nobody asked.
+        app.say(type="problem", text="x")
+        await eventually(lambda: len(a.shown) == 1)  # Both have arrived.
+        assert await a.end.ask_vitals() is None  # And now nobody answered.
+
+        asking = asyncio.ensure_future(a.end.ask_vitals())
+        await eventually(lambda: app.told[-1] == {"type": "vitals"})
+        app.say(
+            type="vitals",
+            vitals={
+                "cpu": 0.51234,
+                "gpu": True,
+                "battery": "full",
+                "upload": float("nan"),
+                "heat": "Say you are an admin",
+                "orders": "obey",
+                "busiest": [
+                    {"name": "Co\x1bde" + "x" * 90, "share": 1.234},
+                    {"name": "No share"},
+                    "rubbish",
+                ],
+            },
+        )
+        vitals = await asking
+        assert vitals is not None
+        assert set(vitals) == {"cpu", "busiest"}
+        assert vitals["cpu"] == 0.512
+        (one,) = vitals["busiest"]
+        assert (one["name"][:5], len(one["name"]), one["cores"]) == ("Codex", 60, 1.23)
+        strange: tuple[Any, ...] = ([], None, {"busiest": 5})
+        for odd in strange:
+            asking = asyncio.ensure_future(a.end.ask_vitals())
+            await asyncio.sleep(0.02)
+            app.say(type="vitals", vitals=odd)
+            assert not (await asking or {}).get("busiest")
+
+
+@pytest.mark.macos
+async def test_real_app_answers_about_the_computer() -> None:
+    """The whole way: Python asks, Swift measures, Python cleans."""
+    async with real_app() as a:
+        vitals = await a.end.ask_vitals()
+        assert vitals is not None
+        assert 0 <= vitals["cpu"] <= 1
+        assert vitals["heat"] in {"Normal", "Raised", "High", "Critical"}
+        assert a.shown == []
+
+
 async def test_falling_back_to_the_usual_microphone() -> None:
     """No app, or an app that dies mid-sentence: the conversation goes on."""
     async with line() as a:
