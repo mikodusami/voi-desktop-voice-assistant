@@ -1592,6 +1592,31 @@ Verified time sources:
 - **Source:** Developer messages; https://code.claude.com/docs/en/legal-and-compliance;
   test output.
 
+### D-050: Nothing that costs money runs without approval
+
+- **Timestamp (UTC):** recorded 2026-12-02T22:48:33Z (`date -u`)
+- **Task/step:** Project rule, branch `feat/t08-wake`
+- **Status:** Approved (developer: "add a rule to DO NOT RUN TESTS BY MISTAKE IF IT
+  CONTAINS PAYMENT to avoid this")
+- **Decision:**
+  1. `AGENTS.md` forbids every agent from running anything billed without the
+     developer's approval of that run.
+  2. `tests/conftest.py` skips `real_provider` tests unless `VOI_SPEND_MONEY=yes`,
+     whatever marker filter is used.
+- **Also noted:** the developer will add the Anthropic key and does not want to test T07
+  now ("i wont test htis, i trust"). A job with the real Anthropic service stays
+  unverified.
+- **Evidence:** `pytest -m macos` on a stand-in paid test skips it for five wrong or
+  missing switch values. `pytest -m real_provider` now reports one skipped test.
+- **Rationale:** `pytest -m macos` ran a paid test three times (D-049).
+- **Alternatives considered:** A written rule only (rejected: it would not have
+  prevented the mistake).
+- **Affected files:** `AGENTS.md`, `tests/conftest.py`, `tests/unit/test_money_guard.py`,
+  `tests/integration/test_gemini_live.py`, `tests/security/test_claude_executor.py`,
+  `pyproject.toml`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
