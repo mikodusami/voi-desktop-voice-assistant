@@ -4,7 +4,7 @@ These are timeboxes for engineering experiments, not delivery estimates or measu
 | Gate | Timebox | Evidence / exit |
 |---|---:|---|
 | F1 Voice | 30 min | Connect actual authorised Gemini Live model; audio in/out; interrupt response; follow-up; record latency |
-| F2 Wake | 20 min | Obtain custom Hey Voi model and appropriate access key; test local detection and immediate command, no standby network audio |
+| F2 Wake | 20 min | Compare on-device candidates (ADR-22) on the developer's own voice: misses, false triggers, latency, CPU; settle the wake phrase; test local detection and immediate command, no standby network audio |
 | F3 Claude | 30 min | Real SDK/CLI invocation with separate runtime access; inspect stream, cancel, verify managed stop; no ambient tool access |
 | F4 Concurrency | 30 min | Three independent jobs + ongoing conversation; fourth queues, one cancelled, others continue |
 | F5 macOS context | 30 min | App/window metadata, allowed screenshot, no focus changes; denied permissions degrade |
