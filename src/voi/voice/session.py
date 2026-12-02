@@ -1,15 +1,14 @@
-"""One spoken conversation, from activation to standby.
+"""One spoken conversation, from "hello" to hanging up.
 
-The session owns the microphone and speaker while it runs. It sends audio,
-plays answers, stops playing the moment the user interrupts, answers tool calls
-and survives dropped connections. It knows nothing about tasks: ending or losing
-a session never touches them (R02.3, R03.1).
+Think of a phone call with a slightly unreliable network. This file holds the phone. It
+sends your voice, plays the answers, shuts up the moment you interrupt, passes on
+Gemini's requests and redials when the line drops.
 
-:requirements: R01.3, R02, R03; properties P07 and P08.
+It knows nothing about tasks, on purpose. Hang up, drop the call, throw the phone in a
+lake: your tasks carry on (R02.3, R03.1).
 
-.. seealso::
-
-   ``docs/LLD.md`` sections 3 and 4.
+Requirements: R01.3, R02, R03; properties P07 and P08. Design: ``docs/LLD.md`` sections
+3 and 4.
 """
 
 import asyncio
@@ -37,7 +36,7 @@ _MAX_PARALLEL_CALLS: Final[int] = 8
 
 
 class SessionState(Enum):
-    """The provider connection's state, separate from microphone and tasks."""
+    """How the line to Gemini is doing. Says nothing about your mic or your tasks."""
 
     CONNECTING = "connecting"
     CONNECTED = "connected"
@@ -46,7 +45,7 @@ class SessionState(Enum):
 
 
 class EndReason(Enum):
-    """Why a conversation ended."""
+    """Why we hung up: you went quiet, you asked, or the line died for good."""
 
     IDLE = "idle"
     REQUESTED = "requested"
@@ -55,14 +54,15 @@ class EndReason(Enum):
 
 @dataclass(frozen=True)
 class SessionLimits:
-    """Times in seconds (``docs/LLD.md`` sections 3 and 4).
+    """How patient Voi is, in seconds (``docs/LLD.md`` sections 3 and 4).
 
-    :ivar idle: Silence after which the session closes.
-    :ivar connect: Limit for one connection attempt.
-    :ivar retry_delays: Pause before each reconnection attempt.
-    :ivar tool: Limit for one tool handler.
-    :ivar connecting_audio: Speech kept while a connection is being opened.
-    :ivar live_audio: Speech that may wait while connected.
+    - ``idle``: nothing happening for this long? Hang up.
+    - ``connect``: how long one dialling attempt may take.
+    - ``retry_delays``: pauses between redials. They grow, because hammering a server
+      that is already struggling is rude.
+    - ``tool``: how long one request from Gemini may take.
+    - ``connecting_audio``: how much speech to keep while still dialling.
+    - ``live_audio``: how much speech may queue once connected.
     """
 
     idle: float = 30.0
@@ -74,13 +74,14 @@ class SessionLimits:
 
 
 class _ConnectionLostError(Exception):
-    """The current connection ended without being asked to."""
+    """The line dropped and nobody hung up."""
 
 
 class VoiceSession:
-    """Runs one conversation.
+    """Runs one conversation. Used once, then thrown away.
 
-    :thread safety: Use it from the event loop's thread.
+    Use it from the event loop's thread only. The sound driver has its own thread and
+    may touch nothing but the two audio buffers, which have locks for exactly that.
     """
 
     def __init__(
@@ -94,14 +95,14 @@ class VoiceSession:
             [voice_provider.VoiceEvent | SessionState], None
         ] = lambda _event: None,
     ) -> None:
-        """Prepare a conversation; :meth:`run` starts it.
+        """Get everything ready. Nothing is open until ``run``.
 
-        :param provider: Opens model connections.
-        :param audio: The sound hardware.
-        :param handle_tool: Performs tool calls.
-        :param limits: Time limits.
-        :param on_event: Observes state changes and provider events, for
-            display. It must not block.
+        - ``provider``: opens lines to the model.
+        - ``audio``: mic and speaker.
+        - ``handle_tool``: does what Gemini asks for, or refuses.
+        - ``limits``: how patient to be.
+        - ``on_event``: gets told everything, for display. It must not dawdle, because
+          the whole conversation waits for it.
         """
         self._provider = provider
         self._audio = audio
@@ -125,19 +126,23 @@ class VoiceSession:
 
     @property
     def is_muted(self) -> bool:
-        """Whether the microphone is closed by the user."""
+        """Whether you closed the microphone."""
         return self._muted
 
     def take_microphone_peak(self) -> int:
-        """Return the loudest sample (0 to 32,768) heard since the last call."""
+        """The loudest sample (0 to 32,768) since the last time somebody asked."""
         return self._microphone.take_peak()
 
     def end(self) -> None:
-        """Finish the conversation. Tasks are unaffected."""
+        """Hang up. This only raises a flag; ``run`` tidies up. Tasks carry on."""
         self._end.set()
 
     async def mute(self) -> None:
-        """Close the microphone and discard unsent audio (R01.3)."""
+        """Close the mic and bin any audio that has not been sent yet (R01.3).
+
+        Binning matters. Otherwise what you said just before muting would be sent after
+        it, which is the opposite of muting.
+        """
         if self._muted:
             return
         self._muted = True
@@ -148,9 +153,10 @@ class VoiceSession:
                 await self._connection.end_audio()
 
     def unmute(self) -> None:
-        """Open the microphone again. Call only for a local user action.
+        """Open the mic again. Only for something the user did on this computer.
 
-        :raises voi.audio.backend.AudioUnavailableError: If it cannot be opened.
+        Gemini never gets to call this. If the mic will not open, it raises
+        ``AudioUnavailableError`` and you stay muted.
         """
         if self._muted and not self._end.is_set():
             self._start_microphone()
@@ -158,15 +164,13 @@ class VoiceSession:
             self._touch()
 
     async def run(self) -> EndReason:
-        """Hold the conversation until it ends.
+        """Hold the conversation until it ends, then say why it ended.
 
-        The microphone opens at once, so speech is kept while connecting.
+        The mic opens before we are connected, so you can start talking straight away.
+        The ``finally`` part closes everything, however we got there.
 
-        :returns: Why it ended.
-        :raises voi.audio.backend.AudioUnavailableError: If the microphone or
-            speaker cannot be opened.
-        :raises ProviderError: If the provider refuses in a way that retrying
-            cannot fix.
+        Raises ``AudioUnavailableError`` if the mic or speaker will not open, and
+        ``ProviderError`` if redialling cannot help, such as an account with no credit.
         """
         self._touch()
         try:
@@ -189,9 +193,13 @@ class VoiceSession:
     # ------------------------------------------------------------------
 
     async def _converse(self) -> EndReason:
-        """Stay connected until the conversation ends or recovery fails.
+        """Stay on the line. If it drops, redial. If redialling keeps failing, give up.
 
-        :returns: Why it ended.
+        Three things race here: the call itself, you hanging up, and the idle timer.
+        First one to finish wins.
+
+        A call that delivered something resets the failure count, so a long chat with
+        the odd hiccup is never cut off for old sins.
         """
         ending = asyncio.ensure_future(self._end.wait())
         idle = asyncio.ensure_future(self._watch_idle())
@@ -231,10 +239,13 @@ class VoiceSession:
             idle.cancel()
 
     async def _serve(self) -> bool:
-        """Open one connection and use it until it is lost.
+        """Open one line and use it until it drops.
 
-        :returns: Whether the connection delivered at least one event.
-        :raises ProviderError: If it could not be opened.
+        Returns whether the line ever delivered anything. Raises ``ProviderError`` if it
+        could not be opened, or was refused in a way that redialling cannot fix.
+
+        The resumption handle is Gemini's "where were we?" ticket. It is used once: a
+        bad ticket must not spoil every later attempt.
         """
         handle, self._handle = self._handle, None  # Used once: a bad one is dropped.
         try:
@@ -250,7 +261,7 @@ class VoiceSession:
         received = False
 
         async def receive() -> None:
-            """Process every event in order."""
+            """Deal with everything Gemini sends, in order."""
             nonlocal received, generation
             async for event in connection.events():
                 received = True
@@ -282,7 +293,11 @@ class VoiceSession:
         return received
 
     async def _send(self, connection: voice_provider.VoiceConnection) -> None:
-        """Send microphone audio in order, as fast as the connection takes it."""
+        """Send your voice, in order, as fast as the line takes it.
+
+        While dialling we keep several seconds of speech. Once that has been sent, the
+        queue shrinks: live audio that is five seconds old is not live.
+        """
         while True:
             frame = self._microphone.take()
             if frame is None:
@@ -304,12 +319,14 @@ class VoiceSession:
         event: voice_provider.VoiceEvent,
         generation: int,
     ) -> int:
-        """Apply one event without waiting for anything.
+        """Handle one event from Gemini without waiting for anything.
 
-        :param connection: The connection it came from.
-        :param event: The event.
-        :param generation: The playback generation of the current answer.
-        :returns: The generation for later audio.
+        No ``await`` in here. If this paused, an "I am being interrupted" message could
+        sit in the queue behind it while Voi kept talking over you.
+
+        Takes and returns the playback *generation*: a number that says which answer a
+        piece of speech belongs to. After an interruption the number changes, and speech
+        with the old number is refused.
         """
         match event:
             case voice_provider.AudioOut():
@@ -343,7 +360,11 @@ class VoiceSession:
     def _start_call(
         self, connection: voice_provider.VoiceConnection, call: voice_provider.ToolCall
     ) -> None:
-        """Answer a tool call in the background, so that receiving continues."""
+        """Deal with Gemini's request on the side, so we keep listening meanwhile.
+
+        At most eight at once, and never the same one twice at the same time. The rest
+        are ignored and logged.
+        """
         if len(self._calls) >= _MAX_PARALLEL_CALLS or call.id in self._calls:
             _log.warning("tool call ignored")
             return
@@ -354,13 +375,14 @@ class VoiceSession:
     async def _answer(
         self, connection: voice_provider.VoiceConnection, call: voice_provider.ToolCall
     ) -> None:
-        """Perform a call at most once and reply on the connection that asked.
+        """Do a request at most once, and reply on the line that asked.
 
-        A call that is delivered again gets the first answer. A cancelled wait
-        does not stop a handler that has started, because it may have committed.
-
-        :param connection: The connection that asked.
-        :param call: The call.
+        - Asked twice, perhaps after a reconnect? It gets the first answer. Nothing runs
+          again.
+        - Part of your speech got lost? Nothing new is done. "Do not delete it" minus
+          the "do not" is a bad day.
+        - Cancelled? We stop waiting, but work that has started is left to finish,
+          because it may already have been saved. That is what ``shield`` is for.
         """
         # Ask the buffer directly: the sender may be stuck and not know yet.
         if self._microphone.take_loss():
@@ -384,10 +406,10 @@ class VoiceSession:
         self._touch()
 
     async def _perform(self, call: voice_provider.ToolCall) -> Mapping[str, Any]:
-        """Run the handler, turning any failure into a refusal.
+        """Run the handler. If it breaks or takes too long, answer with a plain refusal.
 
-        :param call: The call.
-        :returns: The handler's answer or an error.
+        The log gets only the type of error, since the message could hold something
+        private.
         """
         try:
             async with asyncio.timeout(self._limits.tool):
@@ -401,7 +423,9 @@ class VoiceSession:
     # ------------------------------------------------------------------
 
     def _start_microphone(self) -> None:
-        """Accept frames, then open the device that produces them."""
+        """Open the buffer, then the mic that fills it. If the mic fails, shut the
+        buffer again.
+        """
         self._microphone.open()
         try:
             self._audio.start_capture(self._microphone.push)
@@ -410,13 +434,14 @@ class VoiceSession:
             raise
 
     def _touch(self) -> None:
-        """Note that something happened in the conversation."""
+        """Note that something just happened, so the idle timer starts over."""
         self._last_activity = asyncio.get_running_loop().time()
 
     async def _watch_idle(self) -> None:
-        """Return once nothing has happened for the idle time.
+        """Finish once nothing has happened for a while.
 
-        Speech being played and tool calls in progress count as activity.
+        Voi talking and requests in progress both count as something happening. Hanging
+        up on someone mid-sentence is for exes.
         """
         loop = asyncio.get_running_loop()
         while True:
@@ -429,7 +454,7 @@ class VoiceSession:
 
 
 async def _completes_within(awaitable: Awaitable[Any], seconds: float) -> bool:
-    """Return whether ``awaitable`` completes within ``seconds``."""
+    """Whether ``awaitable`` finishes within ``seconds``. If not, it gets cancelled."""
     try:
         async with asyncio.timeout(seconds):
             await awaitable
