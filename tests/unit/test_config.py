@@ -1,38 +1,56 @@
 """Unit and property tests for :mod:`voi.config`.
 
-The tests pin the approved contract of the settings models, :class:`ConfigError`,
-:func:`default_config_path` and :func:`load_settings`. Every filesystem test
-uses pytest's ``tmp_path`` (or :class:`tempfile.TemporaryDirectory` inside
-Hypothesis tests), so the real ``~/Library`` is never touched. No test uses the
-network, sleeps, or depends on wall-clock timing.
+The tests pin the approved contract of the settings models,
+:data:`NonBlankStr`, :class:`ConfigError`, :func:`default_config_path`, the
+private loading helpers (:func:`_read_config_bytes`, :func:`_parse_toml`,
+:func:`_problems_from_validation_error`) and :func:`load_settings`. Every
+filesystem test uses pytest's ``tmp_path`` (or
+:class:`tempfile.TemporaryDirectory` inside Hypothesis tests), so the real
+``~/Library`` is never touched. The only path outside a temporary directory
+is ``/dev/null``, reached through a symbolic link and only opened for
+reading. No test uses the network, sleeps, or asserts on wall-clock timing.
 
 Requirement mapping:
 
+comp12 section 5 (invalid configuration rejects startup)
+    Directories, FIFOs, devices, broken symbolic links, paths under a
+    regular file, unreadable, oversized, non-UTF-8, malformed, out-of-range
+    and over-nested TOML, and schema-invalid files all raise
+    :class:`ConfigError`. Unknown keys, including security-like keys such as
+    ``allow_arbitrary_shell`` (R13.3), are rejected. Models are strict and
+    frozen, and blank strings are rejected. R12.4 (fail closed) supports
+    the same behaviour.
 ``R14.3`` (controlled startup and diagnostics)
-    Missing, empty and valid files load deterministically; every failure is a
-    :class:`ConfigError` naming the path and listing problems as
-    ``"field.location: message"``; :func:`default_config_path` is pure.
-``R12.4`` (fail closed on invalid configuration)
-    Directories, unreadable, oversized, non-UTF-8, malformed and
-    schema-invalid files all raise :class:`ConfigError`; unknown keys,
-    including security-like keys such as ``allow_arbitrary_shell``, are
-    rejected; models are strict and frozen.
+    Missing, empty and valid files (including through a symbolic link) load
+    deterministically; every failure is a :class:`ConfigError` naming the
+    path and listing fixed, diagnosable problems; schema validation reports
+    every problem; :func:`default_config_path` is pure; loading never writes.
 ``R13.4`` (no secret values in error output)
-    A canary secret placed anywhere in the file never appears in
-    ``ConfigError.problems`` or ``str(error)``, and cross-field messages never
-    repeat the offending numbers.
+    A canary secret placed in the file as a value, a key name, a table name
+    or a duplicated table name never appears in ``ConfigError.problems`` or
+    ``str(error)``. Unknown keys are reported by their parent table only,
+    TOML syntax errors by fixed text with line and column, and no
+    :class:`ConfigError` is chained to the original exception.
 ``R05`` (bounded concurrency and queue limits)
-    Concurrency, queue and time-budget bounds are enforced at their limits,
-    and Claude sessions and attempt timeouts cannot exceed the task capacity
-    and task budget.
+    Concurrency and queue ceilings (3 tasks, 50 queued, 3 Claude sessions)
+    are enforced at their limits. Relations between limits are runtime
+    orchestrator rules (D-013), so lowering one limit alone, or more Claude
+    sessions than task slots, still loads.
 
 .. note::
 
    :mod:`voi.config` is synchronous and holds no shared mutable state, so
-   there are no concurrency or cancellation tests. The private base class
-   ``_SettingsSection`` has no behaviour of its own; its ``frozen``,
-   ``extra="forbid"`` and ``strict`` options are verified through every
-   subclass.
+   there are no concurrency or cancellation tests. The FIFO tests run the
+   loader in a worker thread only as a hang guard: if the loader ever
+   blocks on the pipe, the test fails after :data:`_HANG_GUARD_SECONDS`
+   instead of hanging the suite, and the pipe is then opened for writing to
+   release the blocked thread. This is not a timing assertion.
+
+.. note::
+
+   The private base class ``_SettingsSection`` has no behaviour of its own;
+   its ``frozen``, ``extra="forbid"`` and ``strict`` options are verified
+   through every subclass.
 """
 
 import contextlib
@@ -42,14 +60,15 @@ import os
 import re
 import tempfile
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from voi.config import (
     MAX_CONFIG_BYTES,
@@ -58,10 +77,14 @@ from voi.config import (
     ClaudeAgentSettings,
     ConfigError,
     LoggingSettings,
+    NonBlankStr,
     NotificationSettings,
     OrchestrationSettings,
     VoiceSettings,
     VoiSettings,
+    _parse_toml,
+    _problems_from_validation_error,
+    _read_config_bytes,
     default_config_path,
     load_settings,
 )
@@ -117,21 +140,58 @@ _SECTION_MODELS: dict[str, type[BaseModel]] = {
 """Top-level TOML table name mapped to the model that validates it."""
 
 _CANARY = "sk-test-SECRET-1234567890"
-"""A distinctive fake credential used to prove that input values are never echoed."""
+"""A distinctive fake credential used to prove that file content is never echoed.
 
-# Distinctive cross-field values. They are long enough that their absence from
-# an error message is meaningful, and none of them is a substring of another.
-_TASKS = 4321
-_SESSIONS_OVER = 4322
-_BUDGET = 86401
-_ATTEMPT_OVER = 86402
+It is also a valid TOML bare key, so it can be pasted as a key or table name.
+"""
 
 _BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 """Characters allowed in a TOML bare key."""
 
+_HANG_GUARD_SECONDS = 5.0
+"""How long a FIFO test waits before declaring the loader hung."""
+
+# Fixed problem texts from the contract in ``voi.config``.
+_BROKEN_LINK = "configuration path is a broken symbolic link"
+_PARENT_NOT_DIRECTORY = "a parent of the configuration path is not a directory"
+_UNREADABLE = "configuration file could not be read"
+_NOT_REGULAR = "configuration path is not a regular file"
+_TOO_LARGE = "configuration file is larger than 65536 bytes"
+_NOT_UTF8 = "configuration is not valid UTF-8"
+_SYNTAX = "invalid TOML syntax"
+_BAD_VALUE = "invalid TOML value"
+_TOO_DEEP = "TOML nesting too deep"
+_UNKNOWN_KEY = "unknown key not allowed"
+_PATTERN_MESSAGE = "String should match pattern '\\S'"
+"""Pydantic 2.14.4's message for a blank string; it shows the pattern only."""
+
+_BIG_INTEGER = "1" * 5000
+"""Longer than Python's 4,300-digit int conversion limit; a plain ``ValueError``."""
+
+_DEEP_OPEN = b"x = " + b"[" * 60_000
+"""60,000 unclosed nested arrays: under 64 KiB, and ``tomllib`` raises
+``RecursionError`` before it notices the missing brackets (verified in .venv)."""
+
+_DEEP_CLOSED = b"x = " + b"[" * 60_000 + b"]" * 60_000
+"""60,000 closed nested arrays. Over 64 KiB, so used only with ``_parse_toml``."""
+
+_STRING_FIELDS = [
+    pytest.param(VoiceSettings, "model", id="voice-model"),
+    pytest.param(AudioSettings, "wake_word", id="wake-word"),
+    pytest.param(AudioSettings, "input_device", id="input-device"),
+    pytest.param(AudioSettings, "output_device", id="output-device"),
+]
+"""Every free-text field; each uses :data:`NonBlankStr`."""
+
+_WHITESPACE = [" ", "\t", "\n", "\r", "\x0b", "\x0c", "\u00a0", "\u2003", "\u3000"]
+"""Whitespace characters that ``NonBlankStr`` must not count as content."""
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+_Builder = Callable[[Path], Path]
+"""Creates a configuration case inside a directory and returns its path."""
 
 
 def _load_error(path: Path) -> ConfigError:
@@ -150,6 +210,20 @@ def _load_error(path: Path) -> ConfigError:
     return excinfo.value
 
 
+def _assert_not_chained(error: BaseException) -> None:
+    """Assert that ``error`` carries no reference to an earlier exception.
+
+    ``raise ... from None`` clears ``__cause__`` but still leaves
+    ``__context__`` set, and a traceback can print it, so both must be
+    ``None``.
+
+    :param error: The exception to inspect.
+    :type error: BaseException
+    """
+    assert error.__cause__ is None
+    assert error.__context__ is None
+
+
 def _text_without_path(error: ConfigError, path: Path) -> str:
     """Return ``str(error)`` with the configuration path removed.
 
@@ -166,20 +240,6 @@ def _text_without_path(error: ConfigError, path: Path) -> str:
     return str(error).replace(str(path), "")
 
 
-def _messages(exc: ValidationError) -> list[str]:
-    """Return the Pydantic error messages without their input values.
-
-    ``str(ValidationError)`` always echoes ``input_value``, so message-level
-    assertions use the structured ``msg`` field instead.
-
-    :param exc: The validation error.
-    :type exc: pydantic.ValidationError
-    :returns: One message per reported error.
-    :rtype: list[str]
-    """
-    return [error["msg"] for error in exc.errors(include_input=False)]
-
-
 def _locations(exc: ValidationError) -> list[tuple[int | str, ...]]:
     """Return the Pydantic location tuple of every reported error.
 
@@ -189,6 +249,19 @@ def _locations(exc: ValidationError) -> list[tuple[int | str, ...]]:
     :rtype: list[tuple[int | str, ...]]
     """
     return [error["loc"] for error in exc.errors()]
+
+
+def _validation_error(data: object) -> ValidationError:
+    """Return the :class:`ValidationError` that ``data`` raises for ``VoiSettings``.
+
+    :param data: Invalid settings input.
+    :type data: object
+    :returns: The raised error.
+    :rtype: pydantic.ValidationError
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        VoiSettings.model_validate(data)
+    return excinfo.value
 
 
 def _write(path: Path, text: str) -> Path:
@@ -244,6 +317,223 @@ def _padded_config(size: int) -> bytes:
     content = prefix + b"#" + b"x" * padding + b"\n"
     assert len(content) == size
     return content
+
+
+def _syntax_at(line: int, column: int) -> str:
+    """Return the fixed TOML syntax problem for a position.
+
+    :param line: 1-based line number reported by ``tomllib``.
+    :type line: int
+    :param column: 1-based column number reported by ``tomllib``.
+    :type column: int
+    :returns: ``"invalid TOML syntax at line L, column C"``.
+    :rtype: str
+    """
+    return f"{_SYNTAX} at line {line}, column {column}"
+
+
+def _content(data: bytes) -> _Builder:
+    """Return a builder that writes ``data`` to ``config.toml``.
+
+    :param data: File content.
+    :type data: bytes
+    :returns: A builder for :data:`_Builder` parametrisation.
+    :rtype: collections.abc.Callable[[pathlib.Path], pathlib.Path]
+    """
+
+    def build(directory: Path) -> Path:
+        """Write the captured content and return the file path.
+
+        :param directory: Directory to create the file in.
+        :type directory: pathlib.Path
+        :returns: The written file.
+        :rtype: pathlib.Path
+        """
+        path = directory / "config.toml"
+        path.write_bytes(data)
+        return path
+
+    return build
+
+
+def _make_directory(directory: Path) -> Path:
+    """Create a directory named ``config.toml``.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: The directory path.
+    :rtype: pathlib.Path
+    """
+    path = directory / "config.toml"
+    path.mkdir()
+    return path
+
+
+def _make_symlink_to_directory(directory: Path) -> Path:
+    """Create ``config.toml`` as a symbolic link to a directory.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: The link path.
+    :rtype: pathlib.Path
+    """
+    target = directory / "target-directory"
+    target.mkdir()
+    link = directory / "config.toml"
+    link.symlink_to(target)
+    return link
+
+
+def _make_symlink_to_device(directory: Path) -> Path:
+    """Create ``config.toml`` as a symbolic link to ``/dev/null``.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: The link path, which resolves to a character device.
+    :rtype: pathlib.Path
+    """
+    link = directory / "config.toml"
+    link.symlink_to(os.devnull)
+    return link
+
+
+def _make_broken_symlink(directory: Path) -> Path:
+    """Create ``config.toml`` as a symbolic link to a file that does not exist.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: The dangling link path.
+    :rtype: pathlib.Path
+    """
+    link = directory / "config.toml"
+    link.symlink_to(directory / "absent.toml")
+    return link
+
+
+def _make_path_under_file(directory: Path) -> Path:
+    """Return a path whose parent component is a regular file.
+
+    Opening it raises :class:`NotADirectoryError`, and
+    ``os.path.lexists`` returns ``False`` for it.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: ``<regular file>/config.toml``.
+    :rtype: pathlib.Path
+    """
+    parent = directory / "not-a-directory"
+    parent.write_text("x", encoding="utf-8")
+    return parent / "config.toml"
+
+
+def _make_fifo(directory: Path) -> Path:
+    """Create a named pipe called ``config.toml`` with no writer.
+
+    :param directory: Parent directory.
+    :type directory: pathlib.Path
+    :returns: The FIFO path.
+    :rtype: pathlib.Path
+    """
+    path = directory / "config.toml"
+    os.mkfifo(path)
+    return path
+
+
+def _release_fifo_reader(path: Path) -> None:
+    """Unblock a thread that is waiting to open or read the FIFO at ``path``.
+
+    Opening the write end lets a blocked reader's ``open`` return, and
+    closing it gives that reader end-of-file. Errors are ignored: if no
+    reader is waiting, a non-blocking write open fails with ``ENXIO``.
+
+    :param path: The FIFO path.
+    :type path: pathlib.Path
+    :side effects: Briefly opens and closes the FIFO for writing.
+    """
+    with contextlib.suppress(OSError):
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+
+
+def _config_error_with_hang_guard(
+    function: Callable[[Path], object], path: Path
+) -> ConfigError:
+    """Run ``function(path)`` in a worker thread and return its ``ConfigError``.
+
+    If the call does not finish within :data:`_HANG_GUARD_SECONDS`,
+    :class:`TimeoutError` propagates and fails the test; the FIFO is then
+    opened for writing so the blocked thread can finish and the executor can
+    shut down.
+
+    :param function: The loader under test.
+    :type function: collections.abc.Callable[[pathlib.Path], object]
+    :param path: A FIFO path.
+    :type path: pathlib.Path
+    :returns: The raised error.
+    :rtype: ConfigError
+    :raises TimeoutError: If the call blocks.
+    """
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(function, path)
+    try:
+        with pytest.raises(ConfigError) as excinfo:
+            future.result(timeout=_HANG_GUARD_SECONDS)
+    finally:
+        if not future.done():
+            _release_fifo_reader(path)
+        executor.shutdown(wait=True)
+    return excinfo.value
+
+
+@contextlib.contextmanager
+def _recording_os_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[list[tuple[int, int]]]:
+    """Record every successful ``os.open`` call as ``(descriptor, flags)``.
+
+    The real ``os.open`` still runs; only its results are observed.
+
+    :param monkeypatch: pytest's monkeypatch fixture, which restores
+        ``os.open`` afterwards.
+    :type monkeypatch: pytest.MonkeyPatch
+    :yields: The list that receives one entry per successful call.
+    :yieldtype: list[tuple[int, int]]
+    """
+    calls: list[tuple[int, int]] = []
+    real_open = os.open
+
+    def recording_open(
+        path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None
+    ) -> int:
+        """Call the real ``os.open`` and record the descriptor and flags.
+
+        :param path: Path to open.
+        :type path: Any
+        :param flags: ``os.O_*`` flags.
+        :type flags: int
+        :param mode: Creation mode.
+        :type mode: int
+        :param dir_fd: Optional directory descriptor.
+        :type dir_fd: int | None
+        :returns: The new descriptor.
+        :rtype: int
+        """
+        descriptor = real_open(path, flags, mode, dir_fd=dir_fd)
+        calls.append((descriptor, flags))
+        return descriptor
+
+    monkeypatch.setattr(os, "open", recording_open)
+    yield calls
+    monkeypatch.setattr(os, "open", real_open)
+
+
+def _assert_descriptor_closed(descriptor: int) -> None:
+    """Assert that ``descriptor`` is no longer open in this process.
+
+    :param descriptor: A descriptor returned earlier by ``os.open``.
+    :type descriptor: int
+    """
+    with pytest.raises(OSError, match=r"Bad file descriptor"):
+        os.fstat(descriptor)
 
 
 def _toml_string(value: str) -> str:
@@ -375,12 +665,28 @@ def _without_none(document: Mapping[str, Any]) -> dict[str, Any]:
 # Hypothesis strategies
 # ---------------------------------------------------------------------------
 
-_TEXT = st.text(
+_ANY_TEXT = st.text(
     alphabet=st.characters(exclude_categories=("Cs", "Cc")),
-    min_size=1,
-    max_size=20,
+    max_size=10,
 )
-"""Non-empty printable text without surrogates or control characters."""
+"""Printable text without surrogates or control characters; may be blank."""
+
+_NON_BLANK_TEXT = st.tuples(
+    _ANY_TEXT,
+    st.characters(categories=("L", "N", "P", "S")),
+    _ANY_TEXT,
+).map("".join)
+"""Text with at least one letter, digit, punctuation or symbol character.
+
+Those categories are never whitespace, so every value satisfies
+:data:`NonBlankStr`; the surrounding text may include whitespace.
+"""
+
+_BLANK_TEXT = st.text(alphabet=st.sampled_from(_WHITESPACE), min_size=1, max_size=10)
+"""Non-empty text made only of whitespace."""
+
+_SECRET_KEY = st.from_regex(r"[A-Z0-9]{12,20}", fullmatch=True)
+"""An unknown TOML key that cannot be a substring of any fixed problem text."""
 
 
 @st.composite
@@ -388,50 +694,49 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
     """Generate a complete settings document that satisfies every constraint.
 
     Every field is present, including ``voice.model`` (which may be
-    ``None``). Claude sessions never exceed the task capacity and the attempt
-    timeout never exceeds the task budget.
+    ``None``). Claude limits are drawn independently of the task limits,
+    because the relation between them is a runtime rule, not a configuration
+    constraint.
 
     :param draw: Hypothesis draw function.
     :type draw: hypothesis.strategies.DrawFn
     :returns: A document shaped like ``VoiSettings.model_dump()``.
     :rtype: dict[str, Any]
     """
-    max_tasks = draw(st.integers(min_value=1, max_value=64))
-    task_budget = draw(st.integers(min_value=1, max_value=86_400))
     return {
         "orchestration": {
-            "max_concurrent_tasks": max_tasks,
-            "max_queued_tasks": draw(st.integers(min_value=0, max_value=1000)),
-            "default_task_timeout_seconds": task_budget,
+            "max_concurrent_tasks": draw(st.integers(min_value=1, max_value=3)),
+            "max_queued_tasks": draw(st.integers(min_value=0, max_value=50)),
+            "default_task_timeout_seconds": draw(
+                st.integers(min_value=1, max_value=86_400)
+            ),
         },
         "agents": {
             "claude": {
                 "enabled": draw(st.booleans()),
-                "max_concurrent_sessions": draw(
-                    st.integers(min_value=1, max_value=max_tasks)
-                ),
+                "max_concurrent_sessions": draw(st.integers(min_value=1, max_value=3)),
                 "attempt_timeout_seconds": draw(
-                    st.integers(min_value=1, max_value=task_budget)
+                    st.integers(min_value=1, max_value=86_400)
                 ),
                 "max_turns": draw(st.integers(min_value=1, max_value=1000)),
             },
         },
         "voice": {
             "provider": "gemini",
-            "model": draw(st.none() | _TEXT),
+            "model": draw(st.none() | _NON_BLANK_TEXT),
             "inactivity_timeout_seconds": draw(
                 st.integers(min_value=1, max_value=3600)
             ),
         },
         "audio": {
-            "wake_word": draw(_TEXT),
+            "wake_word": draw(_NON_BLANK_TEXT),
             "wake_word_sensitivity": draw(
                 st.floats(
                     min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False
                 )
             ),
-            "input_device": draw(_TEXT),
-            "output_device": draw(_TEXT),
+            "input_device": draw(_NON_BLANK_TEXT),
+            "output_device": draw(_NON_BLANK_TEXT),
         },
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
@@ -505,21 +810,22 @@ def test_root_defaults_use_section_models() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Field bounds (R05, R12.4)
+# 2. Field bounds (R05, comp12 section 5)
 # ---------------------------------------------------------------------------
 
 _ACCEPTED_BOUNDS = [
     pytest.param(OrchestrationSettings, "max_concurrent_tasks", 1, id="tasks-min-1"),
-    pytest.param(OrchestrationSettings, "max_concurrent_tasks", 3, id="tasks-3"),
+    pytest.param(OrchestrationSettings, "max_concurrent_tasks", 3, id="tasks-max-3"),
     pytest.param(OrchestrationSettings, "max_queued_tasks", 0, id="queue-min-0"),
-    pytest.param(
-        OrchestrationSettings, "max_queued_tasks", 1_000_000, id="queue-large"
-    ),
+    pytest.param(OrchestrationSettings, "max_queued_tasks", 50, id="queue-max-50"),
     pytest.param(
         OrchestrationSettings, "default_task_timeout_seconds", 1, id="budget-min-1"
     ),
     pytest.param(
         ClaudeAgentSettings, "max_concurrent_sessions", 1, id="sessions-min-1"
+    ),
+    pytest.param(
+        ClaudeAgentSettings, "max_concurrent_sessions", 3, id="sessions-max-3"
     ),
     pytest.param(ClaudeAgentSettings, "attempt_timeout_seconds", 1, id="attempt-min-1"),
     pytest.param(ClaudeAgentSettings, "max_turns", 1, id="turns-min-1"),
@@ -544,7 +850,9 @@ _REJECTED_BOUNDS = [
     pytest.param(
         OrchestrationSettings, "max_concurrent_tasks", -1, id="tasks-negative"
     ),
+    pytest.param(OrchestrationSettings, "max_concurrent_tasks", 4, id="tasks-4"),
     pytest.param(OrchestrationSettings, "max_queued_tasks", -1, id="queue-negative"),
+    pytest.param(OrchestrationSettings, "max_queued_tasks", 51, id="queue-51"),
     pytest.param(
         OrchestrationSettings, "default_task_timeout_seconds", 0, id="budget-0"
     ),
@@ -552,6 +860,7 @@ _REJECTED_BOUNDS = [
         OrchestrationSettings, "default_task_timeout_seconds", -1, id="budget-negative"
     ),
     pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 0, id="sessions-0"),
+    pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 4, id="sessions-4"),
     pytest.param(ClaudeAgentSettings, "attempt_timeout_seconds", 0, id="attempt-0"),
     pytest.param(ClaudeAgentSettings, "max_turns", 0, id="turns-0"),
     pytest.param(VoiceSettings, "model", "", id="model-empty"),
@@ -618,8 +927,167 @@ def test_field_rejects_value_outside_bounds(
     assert _locations(excinfo.value) == [(field,)]
 
 
+@pytest.mark.parametrize(
+    ("model", "field"),
+    [
+        pytest.param(OrchestrationSettings, "max_concurrent_tasks", id="tasks"),
+        pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", id="sessions"),
+    ],
+)
+@given(value=st.integers(min_value=4, max_value=10**12))
+def test_concurrency_above_ceiling_is_rejected(
+    model: type[BaseModel], field: str, value: int
+) -> None:
+    """Every concurrency value above the MVP ceiling of 3 is rejected (R05).
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: The concurrency field.
+    :type field: str
+    :param value: A value above the ceiling.
+    :type value: int
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({field: value})
+
+    assert _locations(excinfo.value) == [(field,)]
+
+
+@given(value=st.integers(min_value=51, max_value=10**12))
+def test_queue_above_ceiling_is_rejected(value: int) -> None:
+    """Every queue length above the MVP ceiling of 50 is rejected (R05.2).
+
+    :param value: A queue length above the ceiling.
+    :type value: int
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        OrchestrationSettings.model_validate({"max_queued_tasks": value})
+
+    assert _locations(excinfo.value) == [("max_queued_tasks",)]
+
+
 # ---------------------------------------------------------------------------
-# 3. Strict typing (R12.4)
+# 3. Non-blank strings (comp12 section 5, D-021 item 6)
+# ---------------------------------------------------------------------------
+
+_BLANK_VALUES = [
+    pytest.param("", "string_too_short", id="empty"),
+    pytest.param(" ", "string_pattern_mismatch", id="space"),
+    pytest.param("   ", "string_pattern_mismatch", id="spaces"),
+    pytest.param("\t", "string_pattern_mismatch", id="tab"),
+    pytest.param("\n", "string_pattern_mismatch", id="newline"),
+    pytest.param(" \t\r\n ", "string_pattern_mismatch", id="mixed"),
+    pytest.param("\u00a0", "string_pattern_mismatch", id="no-break-space"),
+    pytest.param("\u3000", "string_pattern_mismatch", id="ideographic-space"),
+]
+
+_PADDED_VALUES = [
+    pytest.param(" Hey Voi", id="leading"),
+    pytest.param("Hey Voi ", id="trailing"),
+    pytest.param("\tx\n", id="tab-newline"),
+    pytest.param("\u3000x\u3000", id="ideographic"),
+]
+
+
+@pytest.mark.parametrize(("value", "error_type"), _BLANK_VALUES)
+def test_non_blank_str_rejects_blank_value(value: str, error_type: str) -> None:
+    """:data:`NonBlankStr` rejects empty and whitespace-only strings.
+
+    :param value: An empty or whitespace-only string.
+    :type value: str
+    :param error_type: The Pydantic error type expected for ``value``.
+    :type error_type: str
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        TypeAdapter(NonBlankStr).validate_python(value)
+
+    assert [error["type"] for error in excinfo.value.errors()] == [error_type]
+
+
+@pytest.mark.parametrize("value", _PADDED_VALUES)
+def test_non_blank_str_keeps_value_unchanged(value: str) -> None:
+    """:data:`NonBlankStr` accepts content with surrounding whitespace, untrimmed.
+
+    :param value: A string with content and surrounding whitespace.
+    :type value: str
+    """
+    assert TypeAdapter(NonBlankStr).validate_python(value) == value
+
+
+@pytest.mark.parametrize(("model", "field"), _STRING_FIELDS)
+@pytest.mark.parametrize(("value", "error_type"), _BLANK_VALUES)
+def test_string_field_rejects_blank_value(
+    model: type[BaseModel], field: str, value: str, error_type: str
+) -> None:
+    """Every free-text field rejects empty and whitespace-only strings.
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: The string field.
+    :type field: str
+    :param value: An empty or whitespace-only string.
+    :type value: str
+    :param error_type: The Pydantic error type expected for ``value``.
+    :type error_type: str
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({field: value})
+
+    errors = excinfo.value.errors()
+    assert [error["loc"] for error in errors] == [(field,)]
+    assert [error["type"] for error in errors] == [error_type]
+
+
+@pytest.mark.parametrize(("model", "field"), _STRING_FIELDS)
+@pytest.mark.parametrize("value", _PADDED_VALUES)
+def test_string_field_keeps_surrounding_whitespace(
+    model: type[BaseModel], field: str, value: str
+) -> None:
+    """Every free-text field stores a value with surrounding whitespace unchanged.
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: The string field.
+    :type field: str
+    :param value: A string with content and surrounding whitespace.
+    :type value: str
+    """
+    assert getattr(model.model_validate({field: value}), field) == value
+
+
+@pytest.mark.parametrize(("model", "field"), _STRING_FIELDS)
+@given(value=_BLANK_TEXT)
+def test_any_whitespace_only_string_is_rejected(
+    model: type[BaseModel], field: str, value: str
+) -> None:
+    """Any non-empty whitespace-only string is rejected by every free-text field.
+
+    :param model: The section model under test.
+    :type model: type[pydantic.BaseModel]
+    :param field: The string field.
+    :type field: str
+    :param value: Generated whitespace-only text.
+    :type value: str
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        model.model_validate({field: value})
+
+    assert [error["type"] for error in excinfo.value.errors()] == [
+        "string_pattern_mismatch"
+    ]
+
+
+def test_blank_string_message_shows_pattern_not_input() -> None:
+    """The Pydantic message for a blank string names the pattern, not the input."""
+    with pytest.raises(ValidationError) as excinfo:
+        AudioSettings.model_validate({"wake_word": "\u3000\u3000"})
+
+    messages = [error["msg"] for error in excinfo.value.errors()]
+    assert messages == [_PATTERN_MESSAGE]
+
+
+# ---------------------------------------------------------------------------
+# 4. Strict typing (comp12 section 5)
 # ---------------------------------------------------------------------------
 
 _WRONG_TYPES = [
@@ -716,7 +1184,7 @@ def test_load_settings_accepts_integer_sensitivity_from_toml(tmp_path: Path) -> 
 
 
 # ---------------------------------------------------------------------------
-# 4. Literal fields (R12.4)
+# 5. Literal fields (comp12 section 5)
 # ---------------------------------------------------------------------------
 
 _REJECTED_LITERALS = [
@@ -777,7 +1245,7 @@ def test_literal_field_accepts_listed_value(
 
 
 # ---------------------------------------------------------------------------
-# 5. Unknown keys (R12.4, R13.3)
+# 6. Unknown keys (comp12 section 5, R13.3, R13.4)
 # ---------------------------------------------------------------------------
 
 _UNKNOWN_KEYS = [
@@ -848,50 +1316,53 @@ def test_unknown_key_is_rejected(
 
 
 @pytest.mark.parametrize(
-    ("content", "expected_prefix"),
+    ("content", "expected_problem"),
     [
-        pytest.param('api_key = "x"\n', "api_key:", id="root-api-key"),
+        pytest.param('api_key = "x"\n', f"settings: {_UNKNOWN_KEY}", id="root-api-key"),
         pytest.param(
             "allow_privileged_operations = true\n",
-            "allow_privileged_operations:",
+            f"settings: {_UNKNOWN_KEY}",
             id="root-privileged",
         ),
         pytest.param(
-            '[application]\nenvironment = "production"\n', "application:", id="root-app"
+            '[application]\nenvironment = "production"\n',
+            f"settings: {_UNKNOWN_KEY}",
+            id="root-app",
         ),
         pytest.param(
             "[orchestration]\nmax_concurent_tasks = 3\n",
-            "orchestration.max_concurent_tasks:",
+            f"orchestration: {_UNKNOWN_KEY}",
             id="section-typo",
         ),
         pytest.param(
             "[agents.claude]\nallow_arbitrary_shell = true\n",
-            "agents.claude.allow_arbitrary_shell:",
+            f"agents.claude: {_UNKNOWN_KEY}",
             id="claude-shell",
         ),
+        pytest.param("[agents.codex]\n", f"agents: {_UNKNOWN_KEY}", id="agents-codex"),
     ],
 )
-def test_load_settings_reports_unknown_key_location(
-    tmp_path: Path, content: str, expected_prefix: str
+def test_load_settings_reports_unknown_key_by_parent_table(
+    tmp_path: Path, content: str, expected_problem: str
 ) -> None:
-    """:func:`load_settings` reports an unknown key by its dotted location.
+    """:func:`load_settings` names only the parent table of an unknown key.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
     :param content: TOML containing one unknown key.
     :type content: str
-    :param expected_prefix: The ``"field.location:"`` prefix of the problem.
-    :type expected_prefix: str
+    :param expected_problem: The exact sanitized problem.
+    :type expected_problem: str
     """
     path = _write(tmp_path / "config.toml", content)
 
     error = _load_error(path)
 
-    assert any(problem.startswith(expected_prefix) for problem in error.problems)
+    assert error.problems == (expected_problem,)
 
 
 # ---------------------------------------------------------------------------
-# 6. Immutability (R12.4)
+# 7. Immutability (comp12 section 5)
 # ---------------------------------------------------------------------------
 
 
@@ -899,7 +1370,7 @@ def test_load_settings_reports_unknown_key_location(
     ("model", "field", "value"),
     [
         pytest.param(
-            OrchestrationSettings, "max_concurrent_tasks", 99, id="orchestration"
+            OrchestrationSettings, "max_concurrent_tasks", 2, id="orchestration"
         ),
         pytest.param(ClaudeAgentSettings, "enabled", True, id="claude"),
         pytest.param(VoiceSettings, "model", "x", id="voice"),
@@ -978,228 +1449,115 @@ def test_equal_sections_hash_equally(model: type[BaseModel]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. Cross-field invariants (R05, R13.4)
+# 8. No cross-field validation (R05, D-013)
 # ---------------------------------------------------------------------------
 
-_SESSIONS_FIELDS = ("max_concurrent_sessions", "max_concurrent_tasks")
-_TIMEOUT_FIELDS = ("attempt_timeout_seconds", "default_task_timeout_seconds")
-
-
-def _sessions_data(tasks: int, sessions: int) -> dict[str, Any]:
-    """Build settings input with the given task capacity and Claude session limit.
-
-    :param tasks: ``orchestration.max_concurrent_tasks``.
-    :type tasks: int
-    :param sessions: ``agents.claude.max_concurrent_sessions``.
-    :type sessions: int
-    :returns: Settings input; every other field keeps its default.
-    :rtype: dict[str, Any]
-    """
-    return {
-        "orchestration": {"max_concurrent_tasks": tasks},
-        "agents": {"claude": {"max_concurrent_sessions": sessions}},
-    }
-
-
-def _timeout_data(budget: int, attempt: int) -> dict[str, Any]:
-    """Build settings input with the given task budget and Claude attempt timeout.
-
-    :param budget: ``orchestration.default_task_timeout_seconds``.
-    :type budget: int
-    :param attempt: ``agents.claude.attempt_timeout_seconds``.
-    :type attempt: int
-    :returns: Settings input; every other field keeps its default.
-    :rtype: dict[str, Any]
-    """
-    return {
-        "orchestration": {"default_task_timeout_seconds": budget},
-        "agents": {"claude": {"attempt_timeout_seconds": attempt}},
-    }
-
-
-@pytest.mark.parametrize("limit", [1, _TASKS])
-def test_sessions_equal_to_task_capacity_are_accepted(limit: int) -> None:
-    """Claude sessions exactly equal to the task capacity are accepted.
-
-    :param limit: The shared value for both fields.
-    :type limit: int
-    """
-    result = VoiSettings.model_validate(_sessions_data(limit, limit))
-
-    assert result.orchestration.max_concurrent_tasks == limit
-    assert result.agents.claude.max_concurrent_sessions == limit
-
-
-@pytest.mark.parametrize("limit", [1, _BUDGET])
-def test_attempt_timeout_equal_to_task_budget_is_accepted(limit: int) -> None:
-    """A Claude attempt timeout exactly equal to the task budget is accepted.
-
-    :param limit: The shared value for both fields.
-    :type limit: int
-    """
-    result = VoiSettings.model_validate(_timeout_data(limit, limit))
-
-    assert result.orchestration.default_task_timeout_seconds == limit
-    assert result.agents.claude.attempt_timeout_seconds == limit
-
 
 @pytest.mark.parametrize(
-    ("data", "fields"),
+    ("content", "overrides"),
     [
         pytest.param(
-            _sessions_data(_TASKS, _SESSIONS_OVER), _SESSIONS_FIELDS, id="sessions+1"
-        ),
-        pytest.param(
+            "[orchestration]\nmax_concurrent_tasks = 1\n",
             {"orchestration": {"max_concurrent_tasks": 1}},
-            _SESSIONS_FIELDS,
-            id="tasks-below-default-sessions",
+            id="tasks-1-alone",
         ),
         pytest.param(
-            _timeout_data(_BUDGET, _ATTEMPT_OVER), _TIMEOUT_FIELDS, id="attempt+1"
-        ),
-        pytest.param(
+            "[orchestration]\ndefault_task_timeout_seconds = 600\n",
             {"orchestration": {"default_task_timeout_seconds": 600}},
-            _TIMEOUT_FIELDS,
-            id="budget-below-default-attempt",
+            id="budget-600-alone",
         ),
     ],
 )
-def test_cross_field_violation_names_both_fields(
-    data: dict[str, Any], fields: tuple[str, str]
+def test_lowering_one_limit_alone_loads(
+    tmp_path: Path, content: str, overrides: dict[str, dict[str, Any]]
 ) -> None:
-    """Exceeding a cross-field limit by one raises an error naming both fields.
+    """Lowering a task limit below a related Claude default still loads.
 
-    :param data: Settings input that violates one cross-field invariant.
-    :type data: dict[str, Any]
-    :param fields: The two field names the message must contain.
-    :type fields: tuple[str, str]
-    """
-    with pytest.raises(ValidationError) as excinfo:
-        VoiSettings.model_validate(data)
-
-    assert any(
-        all(name in message for name in fields) for message in _messages(excinfo.value)
-    )
-
-
-@pytest.mark.parametrize(
-    ("data", "values"),
-    [
-        pytest.param(
-            _sessions_data(_TASKS, _SESSIONS_OVER),
-            (_TASKS, _SESSIONS_OVER),
-            id="sessions",
-        ),
-        pytest.param(
-            _timeout_data(_BUDGET, _ATTEMPT_OVER),
-            (_BUDGET, _ATTEMPT_OVER),
-            id="timeout",
-        ),
-    ],
-)
-def test_cross_field_message_omits_values(
-    data: dict[str, Any], values: tuple[int, int]
-) -> None:
-    """Cross-field messages never repeat the offending numbers (R13.4).
-
-    ``str(ValidationError)`` always echoes the input, so the check uses the
-    structured message, which is what :func:`load_settings` reports.
-
-    :param data: Settings input that violates one cross-field invariant.
-    :type data: dict[str, Any]
-    :param values: The distinctive numbers that must not appear.
-    :type values: tuple[int, int]
-    """
-    with pytest.raises(ValidationError) as excinfo:
-        VoiSettings.model_validate(data)
-
-    for message in _messages(excinfo.value):
-        for value in values:
-            assert str(value) not in message
-
-
-@pytest.mark.parametrize(
-    ("content", "fields", "values"),
-    [
-        pytest.param(
-            f"[orchestration]\nmax_concurrent_tasks = {_TASKS}\n\n"
-            f"[agents.claude]\nmax_concurrent_sessions = {_SESSIONS_OVER}\n",
-            _SESSIONS_FIELDS,
-            (_TASKS, _SESSIONS_OVER),
-            id="sessions",
-        ),
-        pytest.param(
-            f"[orchestration]\ndefault_task_timeout_seconds = {_BUDGET}\n\n"
-            f"[agents.claude]\nattempt_timeout_seconds = {_ATTEMPT_OVER}\n",
-            _TIMEOUT_FIELDS,
-            (_BUDGET, _ATTEMPT_OVER),
-            id="timeout",
-        ),
-    ],
-)
-def test_load_settings_reports_cross_field_violation(
-    tmp_path: Path, content: str, fields: tuple[str, str], values: tuple[int, int]
-) -> None:
-    """:func:`load_settings` turns a cross-field violation into a sanitized problem.
+    The default Claude session limit (2) exceeds one task slot, and the
+    default attempt ceiling (900 s) exceeds a 600 s task budget; both
+    relations are runtime rules, not configuration errors.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
-    :param content: TOML that violates one cross-field invariant by one.
+    :param content: TOML that lowers one limit.
     :type content: str
-    :param fields: The two field names a problem must contain.
-    :type fields: tuple[str, str]
-    :param values: The distinctive numbers that must not appear.
-    :type values: tuple[int, int]
+    :param overrides: The expected change from the defaults.
+    :type overrides: dict[str, dict[str, Any]]
     """
     path = _write(tmp_path / "config.toml", content)
 
-    error = _load_error(path)
+    assert load_settings(path).model_dump() == _with_overrides(overrides)
 
-    assert any(all(name in problem for name in fields) for problem in error.problems)
-    rendered = _text_without_path(error, path)
-    for value in values:
-        assert str(value) not in rendered
-        assert all(str(value) not in problem for problem in error.problems)
+
+def test_sessions_above_task_slots_are_accepted() -> None:
+    """More Claude sessions than task slots is accepted by configuration."""
+    result = VoiSettings.model_validate(
+        {
+            "orchestration": {"max_concurrent_tasks": 1},
+            "agents": {"claude": {"max_concurrent_sessions": 3}},
+        }
+    )
+
+    assert result.orchestration.max_concurrent_tasks == 1
+    assert result.agents.claude.max_concurrent_sessions == 3
+
+
+def test_attempt_timeout_above_task_budget_is_accepted() -> None:
+    """A Claude attempt ceiling longer than the task budget is accepted."""
+    result = VoiSettings.model_validate(
+        {
+            "orchestration": {"default_task_timeout_seconds": 60},
+            "agents": {"claude": {"attempt_timeout_seconds": 3600}},
+        }
+    )
+
+    assert result.orchestration.default_task_timeout_seconds == 60
+    assert result.agents.claude.attempt_timeout_seconds == 3600
 
 
 @given(
-    tasks=st.integers(min_value=1, max_value=10_000),
-    excess=st.integers(min_value=1, max_value=10_000),
-)
-def test_any_session_limit_above_task_capacity_is_rejected(
-    tasks: int, excess: int
-) -> None:
-    """Every Claude session limit above the task capacity is rejected.
-
-    :param tasks: Task capacity.
-    :type tasks: int
-    :param excess: How far the session limit exceeds the capacity.
-    :type excess: int
-    """
-    with pytest.raises(ValidationError):
-        VoiSettings.model_validate(_sessions_data(tasks, tasks + excess))
-
-
-@given(
+    tasks=st.integers(min_value=1, max_value=3),
+    sessions=st.integers(min_value=1, max_value=3),
     budget=st.integers(min_value=1, max_value=1_000_000),
-    excess=st.integers(min_value=1, max_value=1_000_000),
+    attempt=st.integers(min_value=1, max_value=1_000_000),
 )
-def test_any_attempt_timeout_above_task_budget_is_rejected(
-    budget: int, excess: int
+def test_any_in_bounds_limit_combination_is_accepted(
+    tasks: int, sessions: int, budget: int, attempt: int
 ) -> None:
-    """Every Claude attempt timeout above the task budget is rejected.
+    """Any combination of individually valid limits validates.
 
+    :param tasks: Task slots.
+    :type tasks: int
+    :param sessions: Claude session limit.
+    :type sessions: int
     :param budget: Task time budget in seconds.
     :type budget: int
-    :param excess: How far the attempt timeout exceeds the budget.
-    :type excess: int
+    :param attempt: Claude attempt ceiling in seconds.
+    :type attempt: int
     """
-    with pytest.raises(ValidationError):
-        VoiSettings.model_validate(_timeout_data(budget, budget + excess))
+    result = VoiSettings.model_validate(
+        {
+            "orchestration": {
+                "max_concurrent_tasks": tasks,
+                "default_task_timeout_seconds": budget,
+            },
+            "agents": {
+                "claude": {
+                    "max_concurrent_sessions": sessions,
+                    "attempt_timeout_seconds": attempt,
+                }
+            },
+        }
+    )
+
+    assert result.orchestration.max_concurrent_tasks == tasks
+    assert result.agents.claude.max_concurrent_sessions == sessions
+    assert result.orchestration.default_task_timeout_seconds == budget
+    assert result.agents.claude.attempt_timeout_seconds == attempt
 
 
 # ---------------------------------------------------------------------------
-# 8. ConfigError (R14.3, R13.4)
+# 9. ConfigError (R14.3, R13.4)
 # ---------------------------------------------------------------------------
 
 _ERROR_PATH = Path("/nonexistent/voi/config.toml")
@@ -1254,10 +1612,11 @@ def test_config_error_rejects_empty_problems(
 
 
 def test_config_error_str_names_path_and_every_problem() -> None:
-    """``str(error)`` includes the path and each problem."""
+    """``str(error)`` includes the path and each problem, in both problem forms."""
     problems = [
-        "orchestration.max_concurrent_tasks: Input should be greater than 0",
-        "logging.level: Input should be 'DEBUG', 'INFO', 'WARNING' or 'ERROR'",
+        "orchestration.max_concurrent_tasks: Input should be less than or equal to 3",
+        f"voice: {_UNKNOWN_KEY}",
+        _syntax_at(2, 9),
     ]
 
     rendered = str(ConfigError(_ERROR_PATH, problems))
@@ -1276,7 +1635,7 @@ def test_config_error_can_be_raised_and_caught() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 9. default_config_path (R14.3)
+# 10. default_config_path (R14.3)
 # ---------------------------------------------------------------------------
 
 
@@ -1327,8 +1686,493 @@ def test_default_config_path_does_not_resolve_relative_home() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 10. load_settings (R14.3, R12.4)
+# 11. _read_config_bytes (comp12 section 5, D-021 items 2 and 3)
 # ---------------------------------------------------------------------------
+
+_READ_FAILURE_CASES: list[tuple[str, _Builder, str]] = [
+    ("directory", _make_directory, _NOT_REGULAR),
+    ("symlink-to-directory", _make_symlink_to_directory, _NOT_REGULAR),
+    ("symlink-to-device", _make_symlink_to_device, _NOT_REGULAR),
+    ("broken-symlink", _make_broken_symlink, _BROKEN_LINK),
+    ("parent-is-file", _make_path_under_file, _PARENT_NOT_DIRECTORY),
+    ("max+1", _content(_padded_config(MAX_CONFIG_BYTES + 1)), _TOO_LARGE),
+    ("4x-max", _content(_padded_config(4 * MAX_CONFIG_BYTES)), _TOO_LARGE),
+]
+"""Entries that exist but are not a readable regular file within the limit."""
+
+_READ_FAILURES = [
+    pytest.param(builder, problem, id=case_id)
+    for case_id, builder, problem in _READ_FAILURE_CASES
+]
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        pytest.param(Path("config.toml"), id="missing-file"),
+        pytest.param(
+            Path("Library/Application Support/Voi/config.toml"), id="missing-parents"
+        ),
+    ],
+)
+def test_read_config_bytes_returns_none_without_directory_entry(
+    tmp_path: Path, relative: Path
+) -> None:
+    """No directory entry at the path, including missing parents, gives ``None``.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param relative: Path below ``tmp_path`` that does not exist.
+    :type relative: pathlib.Path
+    """
+    assert _read_config_bytes(tmp_path / relative) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b'[logging]\nlevel = "DEBUG"\n', id="small"),
+        pytest.param(b"\xff\xfe not utf-8", id="undecoded-bytes"),
+        pytest.param(_padded_config(MAX_CONFIG_BYTES), id="exactly-max"),
+    ],
+)
+def test_read_config_bytes_returns_exact_content(
+    tmp_path: Path, content: bytes
+) -> None:
+    """A regular file up to the limit is returned byte for byte, undecoded.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param content: File content no larger than :data:`MAX_CONFIG_BYTES`.
+    :type content: bytes
+    """
+    path = tmp_path / "config.toml"
+    path.write_bytes(content)
+
+    assert _read_config_bytes(path) == content
+
+
+def test_read_config_bytes_follows_symlink_to_regular_file(tmp_path: Path) -> None:
+    """A symbolic link to a regular file is read through (D-021 item 2).
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    """
+    target = tmp_path / "real.toml"
+    target.write_bytes(b"[logging]\nretention_days = 7\n")
+    link = tmp_path / "config.toml"
+    link.symlink_to(target)
+
+    assert _read_config_bytes(link) == b"[logging]\nretention_days = 7\n"
+
+
+@pytest.mark.parametrize(("builder", "problem"), _READ_FAILURES)
+def test_read_config_bytes_rejects_unusable_entry(
+    tmp_path: Path, builder: _Builder, problem: str
+) -> None:
+    """An entry that exists but is not a usable file raises one fixed problem.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param builder: Creates the case and returns its path.
+    :type builder: collections.abc.Callable[[pathlib.Path], pathlib.Path]
+    :param problem: The exact expected problem.
+    :type problem: str
+    """
+    path = builder(tmp_path)
+
+    with pytest.raises(ConfigError) as excinfo:
+        _read_config_bytes(path)
+
+    assert excinfo.value.path == path
+    assert excinfo.value.problems == (problem,)
+    _assert_not_chained(excinfo.value)
+
+
+def test_read_config_bytes_rejects_fifo_without_blocking(tmp_path: Path) -> None:
+    """A named pipe with no writer is rejected instead of blocking the open.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    """
+    path = _make_fifo(tmp_path)
+
+    error = _config_error_with_hang_guard(_read_config_bytes, path)
+
+    assert error.path == path
+    assert error.problems == (_NOT_REGULAR,)
+    _assert_not_chained(error)
+
+
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root can read files regardless of mode bits"
+)
+def test_read_config_bytes_rejects_unreadable_file(tmp_path: Path) -> None:
+    """A file without read permission raises the fixed unreadable problem.
+
+    The problem never includes the :class:`PermissionError` text, which
+    would repeat the path and system detail.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    """
+    path = _write(tmp_path / "config.toml", "[logging]\nlevel = 'DEBUG'\n")
+    path.chmod(0o000)
+    try:
+        with pytest.raises(ConfigError) as excinfo:
+            _read_config_bytes(path)
+    finally:
+        path.chmod(0o600)
+
+    assert excinfo.value.problems == (_UNREADABLE,)
+    _assert_not_chained(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "builder",
+    [
+        pytest.param(_content(b"[logging]\n"), id="regular"),
+        pytest.param(_content(_padded_config(MAX_CONFIG_BYTES + 1)), id="oversized"),
+        pytest.param(_make_directory, id="directory"),
+        pytest.param(_make_symlink_to_device, id="device"),
+    ],
+)
+def test_read_config_bytes_opens_non_blocking_and_always_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, builder: _Builder
+) -> None:
+    """The path is opened non-blocking and close-on-exec, and always closed.
+
+    ``os.open`` is observed, not replaced: the real call still runs. The
+    test checks that a descriptor was opened, that it carried
+    ``O_NONBLOCK`` and ``O_CLOEXEC``, and that it is closed afterwards,
+    whether the read succeeded or raised :class:`ConfigError`.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param monkeypatch: pytest's monkeypatch fixture.
+    :type monkeypatch: pytest.MonkeyPatch
+    :param builder: Creates the case and returns its path.
+    :type builder: collections.abc.Callable[[pathlib.Path], pathlib.Path]
+    """
+    path = builder(tmp_path)
+
+    with _recording_os_open(monkeypatch) as calls, contextlib.suppress(ConfigError):
+        _read_config_bytes(path)
+
+    assert calls, "expected the configuration path to be opened with os.open"
+    for descriptor, flags in calls:
+        assert flags & os.O_NONBLOCK
+        assert flags & os.O_CLOEXEC
+        _assert_descriptor_closed(descriptor)
+
+
+# ---------------------------------------------------------------------------
+# 12. _parse_toml (comp12 section 5, R13.4, D-015, D-021 item 5)
+# ---------------------------------------------------------------------------
+
+_PARSE_FAILURE_CASES: list[tuple[str, bytes, str]] = [
+    ("bare-invalid-bytes", b"\xff\xfe", _NOT_UTF8),
+    ("invalid-continuation", b'[audio]\nwake_word = "Hey \xc3\x28"\n', _NOT_UTF8),
+    ("encoded-surrogate", b'[audio]\nwake_word = "\xed\xa0\x80"\n', _NOT_UTF8),
+    (
+        "unclosed-header",
+        b"[orchestration\nmax_concurrent_tasks = 3\n",
+        _syntax_at(1, 15),
+    ),
+    ("missing-value", b"[orchestration]\nmax_concurrent_tasks =\n", _syntax_at(2, 23)),
+    ("unquoted-string", b"[logging]\nlevel = INFO\n", _syntax_at(2, 9)),
+    (
+        "duplicate-key",
+        b"[logging]\nlevel = 'INFO'\nlevel = 'DEBUG'\n",
+        _syntax_at(3, 16),
+    ),
+    ("duplicate-table", b"[logging]\n[logging]\n", _syntax_at(2, 9)),
+    ("unterminated-string", b'[voice]\nmodel = "unterminated\n', _syntax_at(2, 22)),
+    (
+        "duplicate-secret-table",
+        f"[{_CANARY}]\n[{_CANARY}]\n".encode(),
+        _syntax_at(2, 27),
+    ),
+    ("malformed-secret-value", f'api_key = "{_CANARY}\n'.encode(), _syntax_at(1, 37)),
+    ("no-position", b"x = ", _SYNTAX),
+    (
+        "5000-digit-integer",
+        f"[orchestration]\nmax_queued_tasks = {_BIG_INTEGER}\n".encode(),
+        _BAD_VALUE,
+    ),
+    ("deep-nesting", _DEEP_OPEN, _TOO_DEEP),
+]
+"""Content under 64 KiB that is not valid UTF-8 or cannot be parsed as TOML.
+
+The line and column numbers are those reported by ``tomllib`` on Python
+3.12.14 (verified in .venv).
+"""
+
+_PARSE_FAILURES = [
+    pytest.param(data, problem, id=case_id)
+    for case_id, data, problem in _PARSE_FAILURE_CASES
+]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        pytest.param(b"", {}, id="empty"),
+        pytest.param(b"\n# only a comment\n", {}, id="comment"),
+        pytest.param(
+            '[audio]\nwake_word = "Hé 漢字"\n'.encode(),
+            {"audio": {"wake_word": "Hé 漢字"}},
+            id="non-ascii",
+        ),
+        pytest.param(
+            b"[agents.claude]\nmax_turns = 5\nunknown = true\n",
+            {"agents": {"claude": {"max_turns": 5, "unknown": True}}},
+            id="schema-agnostic",
+        ),
+    ],
+)
+def test_parse_toml_returns_document(
+    data: bytes, expected: dict[str, Any], tmp_path: Path
+) -> None:
+    """Valid UTF-8 TOML parses to its document; the schema is not checked here.
+
+    :param data: Valid UTF-8 TOML.
+    :type data: bytes
+    :param expected: The parsed document.
+    :type expected: dict[str, Any]
+    :param tmp_path: Stand-in configuration path; nothing is written.
+    :type tmp_path: pathlib.Path
+    """
+    assert _parse_toml(data, tmp_path / "config.toml") == expected
+
+
+@pytest.mark.parametrize(("data", "problem"), _PARSE_FAILURES)
+def test_parse_toml_reports_one_fixed_problem(data: bytes, problem: str) -> None:
+    """Undecodable or unparsable content raises exactly one fixed problem.
+
+    :param data: Invalid content.
+    :type data: bytes
+    :param problem: The exact expected problem.
+    :type problem: str
+    """
+    with pytest.raises(ConfigError) as excinfo:
+        _parse_toml(data, _ERROR_PATH)
+
+    assert excinfo.value.path == _ERROR_PATH
+    assert excinfo.value.problems == (problem,)
+    _assert_not_chained(excinfo.value)
+
+
+def test_parse_toml_reports_closed_deep_nesting() -> None:
+    """Deep but well-formed nesting also becomes the fixed nesting problem."""
+    with pytest.raises(ConfigError) as excinfo:
+        _parse_toml(_DEEP_CLOSED, _ERROR_PATH)
+
+    assert excinfo.value.problems == (_TOO_DEEP,)
+    _assert_not_chained(excinfo.value)
+
+
+def test_parse_toml_reports_only_first_syntax_error() -> None:
+    """Two syntax errors produce one problem, for the first one."""
+    data = b"[logging]\nlevel = INFO\n[voice]\nmodel = \n"
+
+    with pytest.raises(ConfigError) as excinfo:
+        _parse_toml(data, _ERROR_PATH)
+
+    assert excinfo.value.problems == (_syntax_at(2, 9),)
+
+
+# ---------------------------------------------------------------------------
+# 13. _problems_from_validation_error (R13.4, D-021 item 4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        pytest.param(
+            {"api_key": "x"}, (f"settings: {_UNKNOWN_KEY}",), id="root-unknown"
+        ),
+        pytest.param(
+            {"voice": {"api_key": "x"}}, (f"voice: {_UNKNOWN_KEY}",), id="section"
+        ),
+        pytest.param(
+            {"agents": {"claude": {"api_key": "x"}}},
+            (f"agents.claude: {_UNKNOWN_KEY}",),
+            id="claude",
+        ),
+        pytest.param(
+            {"agents": {"codex": {}}}, (f"agents: {_UNKNOWN_KEY}",), id="agents"
+        ),
+        pytest.param(
+            {"orchestration": {"max_concurrent_tasks": 4}},
+            (
+                "orchestration.max_concurrent_tasks: "
+                "Input should be less than or equal to 3",
+            ),
+            id="upper-bound",
+        ),
+        pytest.param(
+            {"audio": {"wake_word": "   "}},
+            (f"audio.wake_word: {_PATTERN_MESSAGE}",),
+            id="blank-string",
+        ),
+        pytest.param(
+            3,
+            (
+                "settings: "
+                "Input should be a valid dictionary or instance of VoiSettings",
+            ),
+            id="empty-location",
+        ),
+    ],
+)
+def test_problems_from_validation_error_formats_each_error(
+    data: object, expected: tuple[str, ...]
+) -> None:
+    """Each Pydantic error becomes one problem in the documented form.
+
+    :param data: Invalid settings input.
+    :type data: object
+    :param expected: The exact problems.
+    :type expected: tuple[str, ...]
+    """
+    error = _validation_error(data)
+
+    assert _problems_from_validation_error(error) == expected
+
+
+def test_problems_from_validation_error_keeps_pydantic_order_and_count() -> None:
+    """One problem per Pydantic error, in Pydantic's order.
+
+    pydantic 2.14.4 reports these five errors in the order listed in
+    ``expected`` (verified in .venv): section fields first, then the root
+    extra key.
+    """
+    error = _validation_error(
+        {
+            "orchestration": {"max_concurrent_tasks": 0, "typo": 1},
+            "audio": {"wake_word": ""},
+            "logging": {"level": "TRACE"},
+            "extra": True,
+        }
+    )
+    expected = [
+        "orchestration.max_concurrent_tasks: ",
+        f"orchestration: {_UNKNOWN_KEY}",
+        "audio.wake_word: ",
+        "logging.level: ",
+        f"settings: {_UNKNOWN_KEY}",
+    ]
+
+    problems = _problems_from_validation_error(error)
+
+    assert isinstance(problems, tuple)
+    assert len(problems) == error.error_count() == len(expected)
+    for problem, prefix in zip(problems, expected, strict=True):
+        assert problem.startswith(prefix)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({_CANARY: 1}, id="root-key"),
+        pytest.param({"voice": {_CANARY: 1}}, id="section-key"),
+        pytest.param({"agents": {"claude": {_CANARY: 1}}}, id="claude-key"),
+        pytest.param({"agents": {_CANARY: {}}}, id="agents-table"),
+        pytest.param({"orchestration": {"max_concurrent_tasks": _CANARY}}, id="value"),
+        pytest.param({"voice": {"provider": _CANARY}}, id="literal"),
+        pytest.param({"logging": _CANARY}, id="section-value"),
+    ],
+)
+def test_problems_from_validation_error_omits_secret(data: dict[str, Any]) -> None:
+    """Neither an input value nor an unknown key name reaches any problem.
+
+    :param data: Invalid input containing the canary as a key or value.
+    :type data: dict[str, Any]
+    """
+    problems = _problems_from_validation_error(_validation_error(data))
+
+    assert problems
+    assert all(_CANARY not in problem for problem in problems)
+
+
+@pytest.mark.parametrize(
+    ("wrap", "parent"),
+    [
+        pytest.param(lambda key: {key: 1}, "settings", id="root"),
+        pytest.param(lambda key: {"voice": {key: 1}}, "voice", id="voice"),
+        pytest.param(
+            lambda key: {"agents": {"claude": {key: 1}}}, "agents.claude", id="claude"
+        ),
+    ],
+)
+@given(key=_SECRET_KEY)
+def test_any_unknown_key_is_reported_by_parent_only(
+    wrap: Callable[[str], dict[str, Any]], parent: str, key: str
+) -> None:
+    """For any unknown key, the problem names its parent table and never the key.
+
+    :param wrap: Places the key in a table.
+    :type wrap: collections.abc.Callable[[str], dict[str, Any]]
+    :param parent: The expected parent location.
+    :type parent: str
+    :param key: A generated unknown key.
+    :type key: str
+    """
+    problems = _problems_from_validation_error(_validation_error(wrap(key)))
+
+    assert problems == (f"{parent}: {_UNKNOWN_KEY}",)
+
+
+# ---------------------------------------------------------------------------
+# 14. load_settings (comp12 section 5, R14.3)
+# ---------------------------------------------------------------------------
+
+_SCHEMA_FAILURE_CASES: list[tuple[str, bytes, tuple[str, ...]]] = [
+    (
+        "schema-bound",
+        b"[logging]\nretention_days = 0\n",
+        ("logging.retention_days: Input should be greater than or equal to 1",),
+    ),
+    (
+        "schema-upper-bound",
+        b"[agents.claude]\nmax_concurrent_sessions = 4\n",
+        (
+            "agents.claude.max_concurrent_sessions: "
+            "Input should be less than or equal to 3",
+        ),
+    ),
+    (
+        "schema-blank-wake-word",
+        b'[audio]\nwake_word = " \\t "\n',
+        (f"audio.wake_word: {_PATTERN_MESSAGE}",),
+    ),
+    (
+        "schema-secret-key",
+        f"[voice]\n{_CANARY} = 1\n".encode(),
+        (f"voice: {_UNKNOWN_KEY}",),
+    ),
+]
+"""Well-formed TOML that fails schema validation."""
+
+_LOAD_FAILURES = (
+    [
+        pytest.param(builder, (problem,), id=case_id)
+        for case_id, builder, problem in _READ_FAILURE_CASES
+    ]
+    + [
+        pytest.param(_content(data), (problem,), id=case_id)
+        for case_id, data, problem in _PARSE_FAILURE_CASES
+    ]
+    + [
+        pytest.param(_content(data), problems, id=case_id)
+        for case_id, data, problems in _SCHEMA_FAILURE_CASES
+    ]
+)
+"""Every :func:`load_settings` failure that can be built without special setup."""
 
 
 def test_load_settings_missing_file_returns_defaults(tmp_path: Path) -> None:
@@ -1399,13 +2243,13 @@ def test_load_settings_partial_file_keeps_other_defaults(tmp_path: Path) -> None
 
 _FULL_CONFIG = """\
 [orchestration]
-max_concurrent_tasks = 4
+max_concurrent_tasks = 2
 max_queued_tasks = 0
-default_task_timeout_seconds = 3600
+default_task_timeout_seconds = 600
 
 [agents.claude]
 enabled = true
-max_concurrent_sessions = 4
+max_concurrent_sessions = 3
 attempt_timeout_seconds = 3600
 max_turns = 10
 
@@ -1415,7 +2259,7 @@ model = "example-realtime-model"
 inactivity_timeout_seconds = 45
 
 [audio]
-wake_word = "Hey Computer"
+wake_word = " Hey Computer "
 wake_word_sensitivity = 0.75
 input_device = "MacBook Pro Microphone"
 output_device = "External Headphones"
@@ -1428,7 +2272,12 @@ consolidation_window_seconds = 0
 level = "WARNING"
 retention_days = 7
 """
-"""A complete configuration; both cross-field limits sit exactly at equality."""
+"""A complete configuration.
+
+Claude sessions exceed task slots and the attempt ceiling exceeds the task
+budget, which configuration accepts (D-013); the wake word keeps its
+surrounding spaces.
+"""
 
 
 def test_load_settings_full_file(tmp_path: Path) -> None:
@@ -1443,14 +2292,14 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
 
     assert result.model_dump() == {
         "orchestration": {
-            "max_concurrent_tasks": 4,
+            "max_concurrent_tasks": 2,
             "max_queued_tasks": 0,
-            "default_task_timeout_seconds": 3600,
+            "default_task_timeout_seconds": 600,
         },
         "agents": {
             "claude": {
                 "enabled": True,
-                "max_concurrent_sessions": 4,
+                "max_concurrent_sessions": 3,
                 "attempt_timeout_seconds": 3600,
                 "max_turns": 10,
             },
@@ -1461,7 +2310,7 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
             "inactivity_timeout_seconds": 45,
         },
         "audio": {
-            "wake_word": "Hey Computer",
+            "wake_word": " Hey Computer ",
             "wake_word_sensitivity": 0.75,
             "input_device": "MacBook Pro Microphone",
             "output_device": "External Headphones",
@@ -1471,19 +2320,17 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
     }
 
 
-def test_load_settings_rejects_directory(tmp_path: Path) -> None:
-    """A directory at the configuration path fails closed.
+def test_load_settings_follows_symlink_to_valid_file(tmp_path: Path) -> None:
+    """A symbolic link to a valid configuration file loads normally.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
     """
-    path = tmp_path / "config.toml"
-    path.mkdir()
+    target = _write(tmp_path / "dotfiles-config.toml", '[logging]\nlevel = "DEBUG"\n')
+    link = tmp_path / "config.toml"
+    link.symlink_to(target)
 
-    error = _load_error(path)
-
-    assert error.path == path
-    assert error.problems
+    assert load_settings(link).logging.level == "DEBUG"
 
 
 def test_load_settings_accepts_file_of_exactly_max_size(tmp_path: Path) -> None:
@@ -1498,85 +2345,68 @@ def test_load_settings_accepts_file_of_exactly_max_size(tmp_path: Path) -> None:
     assert load_settings(path).logging.level == "DEBUG"
 
 
-@pytest.mark.parametrize(
-    "size", [MAX_CONFIG_BYTES + 1, 4 * MAX_CONFIG_BYTES], ids=["max+1", "4x-max"]
-)
-def test_load_settings_rejects_oversized_file(tmp_path: Path, size: int) -> None:
-    """A valid TOML file larger than :data:`MAX_CONFIG_BYTES` fails closed.
+@pytest.mark.parametrize(("builder", "problems"), _LOAD_FAILURES)
+def test_load_settings_reports_fixed_problems(
+    tmp_path: Path, builder: _Builder, problems: tuple[str, ...]
+) -> None:
+    """Every failure raises ``ConfigError`` for the path with the exact problems.
 
-    The content is valid TOML, so the only possible reason for rejection is
-    its size.
+    The cases cover a directory, a symbolic link to a directory or a device,
+    a broken symbolic link, a path under a regular file, oversized files,
+    invalid UTF-8, TOML syntax errors (with line and column), a 5,000-digit
+    integer, deep nesting and schema violations.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
-    :param size: File size in bytes, above the limit.
-    :type size: int
+    :param builder: Creates the case and returns its path.
+    :type builder: collections.abc.Callable[[pathlib.Path], pathlib.Path]
+    :param problems: The exact expected problems.
+    :type problems: tuple[str, ...]
     """
-    path = tmp_path / "config.toml"
-    path.write_bytes(_padded_config(size))
+    path = builder(tmp_path)
 
     error = _load_error(path)
 
     assert error.path == path
-    assert error.problems
+    assert error.problems == problems
 
 
-@pytest.mark.parametrize(
-    "content",
-    [
-        pytest.param(
-            "[orchestration\nmax_concurrent_tasks = 3\n", id="unclosed-header"
-        ),
-        pytest.param("[orchestration]\nmax_concurrent_tasks =\n", id="missing-value"),
-        pytest.param("[logging]\nlevel = INFO\n", id="unquoted-string"),
-        pytest.param(
-            "[logging]\nlevel = 'INFO'\nlevel = 'DEBUG'\n", id="duplicate-key"
-        ),
-        pytest.param("[logging]\n[logging]\n", id="duplicate-table"),
-        pytest.param('[voice]\nmodel = "unterminated\n', id="unterminated-string"),
-    ],
-)
-def test_load_settings_rejects_invalid_toml(tmp_path: Path, content: str) -> None:
-    """Content that is not valid TOML fails closed with ``ConfigError``.
+@pytest.mark.parametrize(("builder", "problems"), _LOAD_FAILURES)
+def test_load_settings_error_is_not_chained(
+    tmp_path: Path, builder: _Builder, problems: tuple[str, ...]
+) -> None:
+    """No ``ConfigError`` from :func:`load_settings` references the original error.
+
+    ``__cause__`` and ``__context__`` are both ``None`` for every failure,
+    so a traceback cannot print the parser or Pydantic exception, which may
+    contain file content.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
-    :param content: Malformed TOML.
-    :type content: str
+    :param builder: Creates the case and returns its path.
+    :type builder: collections.abc.Callable[[pathlib.Path], pathlib.Path]
+    :param problems: The expected problems (unused here).
+    :type problems: tuple[str, ...]
     """
-    path = _write(tmp_path / "config.toml", content)
+    del problems
+    path = builder(tmp_path)
 
-    error = _load_error(path)
-
-    assert error.path == path
-    assert error.problems
+    _assert_not_chained(_load_error(path))
 
 
-@pytest.mark.parametrize(
-    "content",
-    [
-        pytest.param(b"\xff\xfe", id="bare-invalid-bytes"),
-        pytest.param(
-            b'[audio]\nwake_word = "Hey \xc3\x28"\n', id="invalid-continuation"
-        ),
-        pytest.param(b'[audio]\nwake_word = "\xed\xa0\x80"\n', id="encoded-surrogate"),
-    ],
-)
-def test_load_settings_rejects_invalid_utf8(tmp_path: Path, content: bytes) -> None:
-    """Bytes that are not valid UTF-8 fail closed with ``ConfigError``.
+def test_load_settings_rejects_fifo_without_hanging(tmp_path: Path) -> None:
+    """A named pipe at the path raises ``ConfigError`` instead of blocking startup.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
-    :param content: Invalid UTF-8 bytes.
-    :type content: bytes
     """
-    path = tmp_path / "config.toml"
-    path.write_bytes(content)
+    path = _make_fifo(tmp_path)
 
-    error = _load_error(path)
+    error = _config_error_with_hang_guard(load_settings, path)
 
     assert error.path == path
-    assert error.problems
+    assert error.problems == (_NOT_REGULAR,)
+    _assert_not_chained(error)
 
 
 @pytest.mark.skipif(
@@ -1596,7 +2426,8 @@ def test_load_settings_rejects_unreadable_file(tmp_path: Path) -> None:
         path.chmod(0o600)
 
     assert error.path == path
-    assert error.problems
+    assert error.problems == (_UNREADABLE,)
+    _assert_not_chained(error)
 
 
 @pytest.mark.parametrize(
@@ -1608,6 +2439,11 @@ def test_load_settings_rejects_unreadable_file(tmp_path: Path) -> None:
             id="below-minimum",
         ),
         pytest.param(
+            "[orchestration]\nmax_queued_tasks = 51\n",
+            "orchestration.max_queued_tasks:",
+            id="above-maximum",
+        ),
+        pytest.param(
             "[agents.claude]\nmax_turns = 0\n", "agents.claude.max_turns:", id="nested"
         ),
         pytest.param('[logging]\nlevel = "TRACE"\n', "logging.level:", id="literal"),
@@ -1617,19 +2453,20 @@ def test_load_settings_rejects_unreadable_file(tmp_path: Path) -> None:
             id="wrong-type",
         ),
         pytest.param('[voice]\nmodel = ""\n', "voice.model:", id="empty-string"),
+        pytest.param('[voice]\nmodel = "  "\n', "voice.model:", id="blank-string"),
         pytest.param("orchestration = 3\n", "orchestration:", id="section-not-table"),
     ],
 )
 def test_load_settings_reports_schema_violation_location(
     tmp_path: Path, content: str, expected_prefix: str
 ) -> None:
-    """A schema violation becomes a problem prefixed with its dotted location.
+    """A schema violation becomes one problem prefixed with its dotted location.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
     :param content: TOML that parses but violates the schema.
     :type content: str
-    :param expected_prefix: The ``"field.location:"`` prefix of the problem.
+    :param expected_prefix: The ``"location:"`` prefix of the problem.
     :type expected_prefix: str
     """
     path = _write(tmp_path / "config.toml", content)
@@ -1637,11 +2474,12 @@ def test_load_settings_reports_schema_violation_location(
     error = _load_error(path)
 
     assert error.path == path
-    assert any(problem.startswith(expected_prefix) for problem in error.problems)
+    assert len(error.problems) == 1
+    assert error.problems[0].startswith(expected_prefix)
 
 
 def test_load_settings_reports_every_schema_violation(tmp_path: Path) -> None:
-    """All schema violations in one file are reported, not only the first.
+    """All schema violations in one file are reported, in schema order.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
@@ -1655,12 +2493,14 @@ def test_load_settings_reports_every_schema_violation(tmp_path: Path) -> None:
 
     error = _load_error(path)
 
-    for prefix in (
+    prefixes = (
         "orchestration.max_concurrent_tasks:",
         "audio.wake_word:",
         "logging.level:",
-    ):
-        assert any(problem.startswith(prefix) for problem in error.problems), prefix
+    )
+    assert len(error.problems) == len(prefixes)
+    for problem, prefix in zip(error.problems, prefixes, strict=True):
+        assert problem.startswith(prefix)
 
 
 @pytest.mark.parametrize(
@@ -1713,8 +2553,28 @@ def test_load_settings_never_modifies_files(tmp_path: Path, content: bytes) -> N
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_load_settings_opens_file_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid file is opened exactly once, and the descriptor is closed.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param monkeypatch: pytest's monkeypatch fixture.
+    :type monkeypatch: pytest.MonkeyPatch
+    """
+    path = _write(tmp_path / "config.toml", '[logging]\nlevel = "DEBUG"\n')
+
+    with _recording_os_open(monkeypatch) as calls:
+        result = load_settings(path)
+
+    assert result.logging.level == "DEBUG"
+    assert len(calls) == 1
+    _assert_descriptor_closed(calls[0][0])
+
+
 # ---------------------------------------------------------------------------
-# 11. Secret redaction (R13.4)
+# 15. Secret redaction (R13.4)
 # ---------------------------------------------------------------------------
 
 
@@ -1735,7 +2595,7 @@ def test_load_settings_never_modifies_files(tmp_path: Path, content: bytes) -> N
     ],
 )
 def test_load_settings_never_echoes_secret_values(tmp_path: Path, content: str) -> None:
-    """A secret pasted into the file never appears in the error output.
+    """A secret pasted into the file as a value never appears in the error output.
 
     :param tmp_path: Per-test temporary directory.
     :type tmp_path: pathlib.Path
@@ -1750,8 +2610,56 @@ def test_load_settings_never_echoes_secret_values(tmp_path: Path, content: str) 
     assert _CANARY not in str(error)
 
 
+@pytest.mark.parametrize(
+    ("content", "expected_problem"),
+    [
+        pytest.param(f"{_CANARY} = 1\n", f"settings: {_UNKNOWN_KEY}", id="root-key"),
+        pytest.param(
+            f"[voice]\n{_CANARY} = 1\n", f"voice: {_UNKNOWN_KEY}", id="section-key"
+        ),
+        pytest.param(
+            f"[agents.claude]\n{_CANARY} = 1\n",
+            f"agents.claude: {_UNKNOWN_KEY}",
+            id="claude-key",
+        ),
+        pytest.param(
+            f"[{_CANARY}]\nx = 1\n", f"settings: {_UNKNOWN_KEY}", id="root-table"
+        ),
+        pytest.param(
+            f"[agents.{_CANARY}]\n", f"agents: {_UNKNOWN_KEY}", id="agents-table"
+        ),
+        pytest.param(
+            f"[{_CANARY}]\n[{_CANARY}]\n", _syntax_at(2, 27), id="duplicate-table"
+        ),
+    ],
+)
+def test_load_settings_never_echoes_secret_key_names(
+    tmp_path: Path, content: str, expected_problem: str
+) -> None:
+    """A secret pasted as a key or table name never appears in the error output.
+
+    Unknown keys are reported by their parent table only, and a duplicated
+    secret table name is reported as fixed TOML syntax text with its line
+    and column.
+
+    :param tmp_path: Per-test temporary directory.
+    :type tmp_path: pathlib.Path
+    :param content: TOML using the canary secret as a key or table name.
+    :type content: str
+    :param expected_problem: The exact sanitized problem.
+    :type expected_problem: str
+    """
+    path = _write(tmp_path / "config.toml", content)
+
+    error = _load_error(path)
+
+    assert error.problems == (expected_problem,)
+    assert _CANARY not in _text_without_path(error, path)
+    assert _CANARY not in str(error)
+
+
 # ---------------------------------------------------------------------------
-# 12. Property-based round trip (R14.3, R05)
+# 16. Property-based round trip (R14.3, R05)
 # ---------------------------------------------------------------------------
 
 
