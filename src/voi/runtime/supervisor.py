@@ -182,7 +182,10 @@ def _check_executable(path: str) -> None:
         raise CommandError("the executable does not exist") from None
     if not stat.S_ISREG(status.st_mode) or not os.access(path, os.X_OK):
         raise CommandError("the executable is not a program")
-    if status.st_mode & stat.S_IWOTH or status.st_uid not in {0, os.getuid()}:
+    if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or status.st_uid not in {
+        0,
+        os.getuid(),
+    }:
         raise CommandError("the executable could be changed by another user")
     if Path(os.path.realpath(path)).name.casefold() in _FORBIDDEN:
         raise CommandError("the executable is a shell or privilege tool")
@@ -359,9 +362,15 @@ class ProcessSupervisor:
             asked.cancel()
             # Also after a normal exit: children may have been left behind.
             identity = record.start_identity if record else None
-            stop = asyncio.ensure_future(
-                self._finish(process.pid, identity, ended, streams)
-            )
+
+            async def finish() -> bool:
+                """Stop the group and file the paperwork as one shielded job."""
+                done = await self._finish(process.pid, identity, ended, streams)
+                if done and record is not None:
+                    await self._mark_ended(record)
+                return done
+
+            stop = asyncio.ensure_future(finish())
             interrupted = False
             while not stop.done():
                 try:
@@ -369,8 +378,6 @@ class ProcessSupervisor:
                 except asyncio.CancelledError:
                     interrupted = True
             verified = stop.result()
-            if verified and record is not None:
-                await self._mark_ended(record)
             if interrupted:
                 raise asyncio.CancelledError
         return ProcessOutcome(
@@ -408,6 +415,10 @@ class ProcessSupervisor:
         closed = all(stream.done() for stream in streams)
         for stream in streams:
             stream.cancel()
+        if empty:
+            # The kernel can empty the group a moment before asyncio hears that the
+            # leader exited. Give the news time to arrive.
+            await asyncio.wait({ended}, timeout=self._kill)
         return empty and closed and ended.done()
 
     async def _stop_group(
