@@ -98,6 +98,7 @@ class Job:
     async def begin(self, **fields: Any) -> None:
         """Store and start the task."""
         grant = self.permissions.new_grant(uuid4())
+        fields = {"folder": str(self.folder)} | fields
         task = make_task(id=grant.task_id, permission_grant_id=grant.id, **fields)
         self.attempt = make_attempt(task)
         async with self.store.transaction("test", CORRELATION) as tx:
@@ -112,7 +113,6 @@ class Job:
             self.permissions,
             config.ClaudeAgentSettings(**self.settings),
             SecretStr(KEY),
-            str(self.folder),
             self.program,
             self.reports,
             **self.options,
@@ -229,7 +229,7 @@ async def test_no_permission_no_job(
     if why == "emergency":
         await job.permissions.engage_emergency()
     elif why == "folder":
-        job.folder = job.folder.parent
+        await job.begin(folder=str(job.folder.parent))
     else:
         job.permissions = engine.PermissionEngine(job.store)
         await job.begin()
@@ -237,6 +237,26 @@ async def test_no_permission_no_job(
     with pytest.raises(engine.PermissionDeniedError):
         await job.run()
     assert copied == []
+
+
+@pytest.mark.asyncio
+async def test_task_without_a_folder(job: Job) -> None:
+    """Claude is not sent off to look at nothing in particular."""
+    await job.begin(folder=None)
+    assert "no folder" in ((await job.run()).error or "")
+    assert job.processes.workspace == ""
+
+
+@pytest.mark.asyncio
+async def test_folder_swapped_for_a_link(job: Job) -> None:
+    """If the folder becomes a link after the job was accepted, nothing is copied."""
+    secret = job.folder.parent / "secret"
+    secret.mkdir()
+    (secret / "s").write_text("SECRET")
+    job.folder.rename(job.folder.parent / "moved")
+    job.folder.symlink_to(secret)
+    assert "cannot be copied" in ((await job.run()).error or "")
+    assert job.processes.workspace == ""
 
 
 @pytest.mark.asyncio
