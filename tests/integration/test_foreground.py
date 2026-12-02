@@ -383,3 +383,15 @@ async def test_muting_and_emergency_stop_close_the_ears(
         d.app.wake()
         await d.saw("Emergency stop is active")
         assert d.provider.connections == []
+
+
+async def test_instruction_covers_asking_and_confirming() -> None:
+    """Both versions tell Voi to ask, then to confirm or say what it is doing.
+
+    This checks the text only. Whether Gemini follows it needs a real conversation.
+    """
+    for can_delegate in (False, True):
+        text = foreground.load_instruction(can_delegate=can_delegate)
+        assert "one short question at a time" in text
+        assert "wait for a yes" in text
+        assert "never replaces an approval" in text
