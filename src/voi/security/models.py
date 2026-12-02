@@ -1,0 +1,189 @@
+"""Records used to authorise protected operations.
+
+Only trusted application code builds these. No command payload or model output
+contains any of them (SEC-INV-02).
+
+:requirements: R07, R12, R13; properties P05 and P06.
+"""
+
+import hashlib
+import json
+from enum import IntEnum, StrEnum
+from pathlib import PurePosixPath
+from typing import Annotated, Self
+from uuid import UUID
+
+from pydantic import AfterValidator, Field, model_validator
+
+from voi.core.models import Record, Title, UtcDatetime
+
+__all__ = [
+    "Authorization",
+    "Channel",
+    "Confirmation",
+    "Decision",
+    "ExecutionContext",
+    "Grant",
+    "GrantTemplate",
+    "Operation",
+    "RiskLevel",
+]
+
+
+def _absolute(value: str) -> str:
+    """Return ``value`` if it is a plain absolute path.
+
+    :param value: A path.
+    :returns: ``value`` unchanged.
+    :raises ValueError: If it is relative, not in normal form, contains ``..``
+        or contains a NUL.
+    """
+    path = PurePosixPath(value)
+    if (
+        not value.startswith("/")
+        or value.startswith("//")
+        or "\0" in value
+        or ".." in path.parts
+        or str(path) != value
+    ):
+        raise ValueError("path must be absolute and in normal form")
+    return value
+
+
+AbsolutePath = Annotated[str, Field(max_length=4096), AfterValidator(_absolute)]
+"""An absolute path without ``..``, doubled slashes or a trailing slash."""
+
+Paths = Annotated[tuple[AbsolutePath, ...], Field(max_length=100)]
+"""A bounded list of absolute paths."""
+
+Names = Annotated[tuple[Title, ...], Field(max_length=100)]
+"""A bounded list of short names."""
+
+
+class RiskLevel(IntEnum):
+    """Actual consequence of an operation, in increasing order."""
+
+    READ_ONLY = 1
+    REVERSIBLE = 2
+    CONSEQUENTIAL = 3
+    PRIVILEGED = 4
+
+
+class GrantTemplate(Record):
+    """What a new task may do. Built from local configuration by Voi.
+
+    The default allows nothing.
+
+    :ivar maximum_risk: Never ``PRIVILEGED``, which the MVP always denies.
+    """
+
+    allowed_tools: Names = ()
+    readable_paths: Paths = ()
+    writable_paths: Paths = ()
+    allowed_domains: Names = ()
+    maximum_risk: RiskLevel = RiskLevel.READ_ONLY
+    lifetime_seconds: int = Field(default=86_400, ge=1, le=604_800)
+
+    @model_validator(mode="after")
+    def _check_risk(self) -> Self:
+        """Refuse a grant of privileged authority.
+
+        :returns: ``self``.
+        :raises ValueError: If ``maximum_risk`` is ``PRIVILEGED``.
+        """
+        if self.maximum_risk is RiskLevel.PRIVILEGED:
+            raise ValueError("privileged operations cannot be granted")
+        return self
+
+
+class Grant(GrantTemplate):
+    """Authority held by one task until it expires or is revoked."""
+
+    id: UUID
+    task_id: UUID
+    created_at: UtcDatetime
+    expires_at: UtcDatetime
+    revoked_at: UtcDatetime | None = None
+    policy_version: int = 1
+
+
+class ExecutionContext(Record):
+    """Identity of the execution asking for an operation, set by Voi."""
+
+    task_id: UUID
+    attempt_id: UUID
+    revision: int
+
+
+class Operation(Record):
+    """One exact action, described by the trusted tool that will perform it.
+
+    :ivar risk: Classified from the actual arguments, not only the tool.
+    :ivar sensitive: Whether confirmation must come from the local terminal.
+    :ivar arguments: Everything else that changes the effect, such as ``argv``
+        or a content hash. It is part of the hash and is never stored.
+    :ivar summary: A short description for the user, without secrets.
+    """
+
+    tool: Title
+    risk: RiskLevel
+    summary: Title
+    reads: Paths = ()
+    writes: Paths = ()
+    domains: Names = ()
+    arguments: Annotated[tuple[str, ...], Field(max_length=1000)] = ()
+    sensitive: bool = False
+
+    def digest(self, context: ExecutionContext) -> str:
+        """Return a hash that identifies this action by this execution.
+
+        :param context: The execution asking for it.
+        :returns: 64 lowercase hexadecimal characters.
+        """
+        content = [context.model_dump(mode="json"), self.model_dump(mode="json")]
+        encoded = json.dumps(content, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+class Channel(StrEnum):
+    """How the user answered a confirmation."""
+
+    VOICE = "voice"
+    TERMINAL = "terminal"
+
+
+class Confirmation(Record):
+    """A request for the user to approve one exact operation, once.
+
+    :ivar required_channel: ``TERMINAL`` refuses a spoken answer.
+    :ivar answered_at: When the user approved or declined.
+    :ivar consumed_at: When the approval was used. It cannot be used again.
+    """
+
+    id: UUID
+    task_id: UUID
+    operation_hash: str
+    summary: Title
+    risk: RiskLevel
+    required_channel: Channel
+    created_at: UtcDatetime
+    expires_at: UtcDatetime
+    approved: bool | None = None
+    answered_at: UtcDatetime | None = None
+    consumed_at: UtcDatetime | None = None
+
+
+class Decision(StrEnum):
+    """Outcome of an authorisation check."""
+
+    ALLOW = "allow"
+    DENY = "deny"
+    CONFIRM = "confirm"
+
+
+class Authorization(Record):
+    """The answer for one operation. It is not a reusable permission."""
+
+    decision: Decision
+    reason: str
+    confirmation_id: UUID | None = None
