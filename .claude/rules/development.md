@@ -15,7 +15,9 @@ Voi has two development modes. Fast mode is the current mode. Strict mode is the
 - Tests are written with each function, never deferred.
 - One project file per commit, with a conventional commit message (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`). Stage files by name. Hooks stay on. Never push.
 - Before each commit, on the working tree: `ruff check .`, `ruff format --check .`, `mypy src tests` and `pytest` with the coverage gate (`fail_under = 90`) all pass.
-- Docstrings are concise Sphinx reStructuredText (`:param:`, `:returns:`, `:raises:`, and `:requirements:`, `:side effects:` or `:thread safety:` where they say something meaningful).
+- Docstrings and comments are in plain language: easy to understand, and funny where it helps (D-043). Sphinx fields are not needed. Every module, class, method and function still has one.
+- A joke never replaces a fact. Security warnings, errors, side effects, limits and requirement IDs stay, in plain words. Text that users see, such as `--help` and error messages, stays straightforward.
+- Existing files keep their Sphinx docstrings until the walkthrough reaches them.
 - Every decision gets an entry in `docs/DECISIONS-LOG.md`.
 
 ### Rigor matches risk
@@ -32,7 +34,7 @@ External reviews (Gemini, run by the developer; Claude Code writes the code, so 
 
 These strict-mode sections still apply in fast mode:
 
-- Section 4 (Python Documentation Standard), with docstrings kept concise.
+- Section 4 (Python Documentation Standard), except its Sphinx format and fields, which D-043 replaces with plain language.
 - Section 5 (Testing Standards), in full.
 - Section 7 (Prohibited Development Behaviour), except "Proceeding beyond a developer approval checkpoint" and "Writing production logic before corresponding tests". Fast mode has no checkpoints inside an approved batch, and a function and its tests are written together without a separate stub or RED step. Approval of a batch counts as permission for the files that batch names.
 
