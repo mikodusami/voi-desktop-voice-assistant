@@ -52,6 +52,8 @@ markers = [
 ]
 # Strict mode: async tests and fixtures must be marked explicitly.
 asyncio_mode = "strict"
+# Async fixtures get a fresh event loop per test; setting it silences a warning.
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 python_version = "3.12"
