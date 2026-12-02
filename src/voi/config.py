@@ -12,7 +12,7 @@ Loading is split into three private steps, each testable on its own, which
 :func:`load_settings` composes:
 
 1. :func:`_read_config_bytes` opens the path without blocking, checks that it
-   is a regular file and reads a bounded number of bytes.
+   is a regular file and reads a bounded number of bytes in a loop.
 2. :func:`_parse_toml` decodes UTF-8 and parses TOML.
 3. Pydantic validates the document against :class:`VoiSettings`, and
    :func:`_problems_from_validation_error` turns any failure into sanitized
@@ -65,11 +65,16 @@ Loading is split into three private steps, each testable on its own, which
    ``docs/product-and-systemdesign-docs/LLD/comp9-state-store-memory.md``
       Section 13 (application data directory layout).
    ``docs/LLD.md``
-      Section 2 (3 active tasks, 2 Claude sessions, at most 50 queued).
+      Section 2 (3 active tasks, 2 Claude sessions, at most 50 queued) and
+      section 11 (notification deferral of about 60 seconds at most).
+   ``docs/DECISIONS.md``
+      ADR-17, ADR-18, ADR-20 and ADR-21 (configuration ceilings; ADR-21
+      supersedes ADR-19).
    ``docs/SECURITY.md``
       Why unverified executable capabilities default to disabled.
    ``docs/DECISIONS-LOG.md``
-      Entries D-009, D-013, D-014, D-015, D-016, D-017, D-019 and D-021.
+      Entries D-009, D-013, D-014, D-015, D-016, D-017, D-019, D-021 and
+      D-025.
 """
 
 from collections.abc import Sequence
@@ -128,7 +133,8 @@ class ConfigError(Exception):
     """The configuration file could not be loaded as valid Voi settings.
 
     Raised by :func:`load_settings` (through its helpers) when the path
-    exists but is not a usable regular file, cannot be read, is larger than
+    exists but is not a usable regular file, a parent of the path is a broken
+    symbolic link, the file cannot be read, is larger than
     :data:`MAX_CONFIG_BYTES`, is not valid UTF-8 or TOML, or fails schema
     validation. Startup must stop when this error is raised.
 
@@ -143,12 +149,21 @@ class ConfigError(Exception):
       ``"configuration path is not a regular file"`` or
       ``"invalid TOML syntax at line 2, column 8"``.
 
+    The error is picklable and copyable. ``args`` is ``(path, problems)``,
+    so the default :class:`BaseException` reduction rebuilds it through
+    :meth:`__init__`, and :meth:`__str__` formats the message from the
+    stored attributes rather than from ``args``.
+
     :ivar path: The configuration path that failed to load.
     :vartype path: pathlib.Path
     :ivar problems: One entry per problem found, in the forms above.
     :vartype problems: tuple[str, ...]
 
     :invariant: ``problems`` is a non-empty tuple of strings.
+    :invariant: ``args == (path, problems)``.
+    :invariant: ``pickle.loads(pickle.dumps(error))`` and
+        ``copy.copy(error)`` produce an error with equal ``path``,
+        ``problems`` and ``str()``.
     :invariant: Neither ``problems`` nor ``str(error)`` contains any input
         value or any key name taken from the configuration file. Only Voi's
         own schema field names, fixed text and line and column numbers
@@ -186,7 +201,32 @@ class ConfigError(Exception):
         :postcondition: ``self.path == path`` and ``self.problems`` is an
             immutable tuple copy of ``problems``, so later changes to the
             caller's sequence do not affect the error.
-        :postcondition: ``str(self)`` names the path and lists every problem.
+        :postcondition: ``self.args == (path, self.problems)``, set by
+            calling ``super().__init__(path, self.problems)``. This is what
+            makes the error picklable and copyable: unpickling calls
+            ``ConfigError(*args)``.
+        """
+        raise NotImplementedError
+
+    def __str__(self) -> str:
+        """Return a readable message naming the path and every problem.
+
+        The first line is ``"invalid configuration file <path>:"``. Each
+        problem follows on its own line, as ``"  - <problem>"``, in the
+        order stored in :attr:`problems`.
+
+        .. code-block:: text
+
+           invalid configuration file /path/to/config.toml:
+             - voice: unknown key not allowed
+             - logging.retention_days: Input should be less than or equal to 3650
+
+        :returns: The formatted message.
+        :rtype: str
+
+        :postcondition: The result is built only from :attr:`path` and
+            :attr:`problems`, so it carries the same no-secret guarantee as
+            the problems themselves.
         """
         raise NotImplementedError
 
@@ -242,18 +282,27 @@ class OrchestrationSettings(_SettingsSection):
 
     :invariant: ``1 <= max_concurrent_tasks <= 3``,
         ``0 <= max_queued_tasks <= 50`` and
-        ``default_task_timeout_seconds > 0``.
+        ``1 <= default_task_timeout_seconds <= 86400``.
 
     .. important::
 
-       The upper bounds are MVP ceilings taken from R05 and ``docs/LLD.md``
-       section 2 (3 active tasks, at most 50 queued). Users may lower them.
-       Raising a ceiling requires an ADR in ``docs/DECISIONS.md`` (D-021).
+       The concurrency and queue ceilings are MVP limits taken from R05 and
+       ``docs/LLD.md`` section 2 (3 active tasks, at most 50 queued). Users
+       may lower them. Raising one requires a superseding ADR in
+       ``docs/DECISIONS.md`` plus F4 concurrency-probe evidence
+       (``docs/FEASIBILITY.md``; ADR-21).
+
+    .. note::
+
+       The 86,400-second (one day) ceiling on
+       ``default_task_timeout_seconds`` does not tune behaviour. It keeps
+       the value finite and sane: without it, a 4,000-digit integer loads
+       and later overflows float conversion (ADR-21, D-025).
     """
 
     max_concurrent_tasks: int = Field(default=3, ge=1, le=3)
     max_queued_tasks: int = Field(default=50, ge=0, le=50)
-    default_task_timeout_seconds: int = Field(default=1800, gt=0)
+    default_task_timeout_seconds: int = Field(default=1800, gt=0, le=86_400)
 
 
 class ClaudeAgentSettings(_SettingsSection):
@@ -270,9 +319,9 @@ class ClaudeAgentSettings(_SettingsSection):
     :ivar max_turns: Maximum number of agent turns in one attempt.
     :vartype max_turns: int
 
-    :invariant: ``1 <= max_concurrent_sessions <= 3``, and
-        ``attempt_timeout_seconds`` and ``max_turns`` are both at least
-        ``1``.
+    :invariant: ``1 <= max_concurrent_sessions <= 2``,
+        ``1 <= attempt_timeout_seconds <= 86400`` and
+        ``1 <= max_turns <= 500``.
 
     .. important::
 
@@ -283,15 +332,25 @@ class ClaudeAgentSettings(_SettingsSection):
 
     .. important::
 
-       The ``max_concurrent_sessions`` ceiling of 3 matches the task-slot
-       ceiling (R05). Raising it requires an ADR in ``docs/DECISIONS.md``
-       (D-021).
+       The ``max_concurrent_sessions`` ceiling is 2, following
+       ``docs/LLD.md`` section 2 ("2 Claude sessions") and the roadmap,
+       which allows more only after capacity validation. Users may lower
+       it. Raising it requires a superseding ADR in ``docs/DECISIONS.md``
+       plus a passing F4 concurrency probe (``docs/FEASIBILITY.md``;
+       ADR-21, which supersedes ADR-19's ceiling of 3).
+
+    .. note::
+
+       The ceilings on ``attempt_timeout_seconds`` (86,400 seconds, one
+       day) and ``max_turns`` (500) do not tune behaviour. They keep the
+       values finite and sane so that no later arithmetic overflows
+       (ADR-21, D-025).
     """
 
     enabled: bool = False
-    max_concurrent_sessions: int = Field(default=2, ge=1, le=3)
-    attempt_timeout_seconds: int = Field(default=900, ge=1)
-    max_turns: int = Field(default=25, ge=1)
+    max_concurrent_sessions: int = Field(default=2, ge=1, le=2)
+    attempt_timeout_seconds: int = Field(default=900, ge=1, le=86_400)
+    max_turns: int = Field(default=25, ge=1, le=500)
 
 
 class AgentsSettings(_SettingsSection):
@@ -319,6 +378,9 @@ class VoiceSettings(_SettingsSection):
         session closes without cancelling independent tasks (R02.3).
     :vartype inactivity_timeout_seconds: int
 
+    :invariant: ``1 <= inactivity_timeout_seconds <= 3600``. The one-hour
+        ceiling only keeps the value finite and sane (ADR-21).
+
     .. note::
 
        ``model`` deliberately has no hardcoded default. ADR-06 forbids
@@ -328,7 +390,7 @@ class VoiceSettings(_SettingsSection):
 
     provider: Literal["gemini"] = "gemini"
     model: NonBlankStr | None = None
-    inactivity_timeout_seconds: int = Field(default=30, gt=0)
+    inactivity_timeout_seconds: int = Field(default=30, gt=0, le=3600)
 
 
 class AudioSettings(_SettingsSection):
@@ -373,10 +435,14 @@ class NotificationSettings(_SettingsSection):
         notifications can be combined into one utterance. ``0`` disables
         consolidation.
     :vartype consolidation_window_seconds: int
+
+    :invariant: ``0 <= consolidation_window_seconds <= 60``. The ceiling
+        follows ``docs/LLD.md`` section 11, where notification deferral is
+        about 60 seconds at most, and keeps the value finite (ADR-21).
     """
 
     mode: Literal["normal", "silent"] = "normal"
-    consolidation_window_seconds: int = Field(default=5, ge=0)
+    consolidation_window_seconds: int = Field(default=5, ge=0, le=60)
 
 
 class LoggingSettings(_SettingsSection):
@@ -386,10 +452,14 @@ class LoggingSettings(_SettingsSection):
     :vartype level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
     :ivar retention_days: Number of days log files are kept before deletion.
     :vartype retention_days: int
+
+    :invariant: ``1 <= retention_days <= 3650``. The ten-year ceiling only
+        keeps the value finite: ``retention_days = 999999999999`` would
+        overflow :class:`datetime.timedelta` (ADR-21, D-025).
     """
 
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
-    retention_days: int = Field(default=30, ge=1)
+    retention_days: int = Field(default=30, ge=1, le=3650)
 
 
 class VoiSettings(_SettingsSection):
@@ -477,33 +547,50 @@ def _read_config_bytes(path: Path) -> bytes | None:
     The path is opened with
     ``os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)``, so opening
     a named pipe returns at once instead of waiting for a writer. ``os.fstat``
-    on the open descriptor must then report a regular file, which rejects a
-    directory, FIFO or device by its type. Finally at most
-    ``MAX_CONFIG_BYTES + 1`` bytes are read, so a file one byte over the
-    limit is detected without reading the rest of it.
+    on the open descriptor must then report a regular file
+    (``stat.S_ISREG``), which rejects a directory, FIFO or device by its
+    type.
 
-    "Missing" means there is no directory entry at ``path``: ``os.open``
-    raises :class:`FileNotFoundError` and ``os.path.lexists(path)`` is
-    ``False``. A missing parent directory is therefore also "missing". If
-    ``os.open`` raises :class:`FileNotFoundError` but ``lexists`` is ``True``,
-    the entry is a broken symbolic link.
+    The content is then read with ``os.read`` in a loop, because one
+    ``os.read`` call may return fewer bytes than requested. The loop stops at
+    end of file (an empty read) or as soon as more than
+    :data:`MAX_CONFIG_BYTES` bytes have been read. Each call requests only
+    the bytes still missing from a budget of ``MAX_CONFIG_BYTES + 1``: the
+    bytes already read plus the bytes requested never exceed
+    ``MAX_CONFIG_BYTES + 1``. A file one byte over the limit is therefore
+    detected without reading the rest of it.
+
+    "Missing" means there is no directory entry at ``path`` and no ancestor
+    of ``path`` is a broken symbolic link. When ``os.open`` raises
+    :class:`FileNotFoundError`, the cases are distinguished in this order:
+
+    1. ``os.path.lexists(path)`` is ``True``: the entry itself is a broken
+       symbolic link.
+    2. Some element of ``path.parents`` is a symbolic link whose target
+       does not exist (``os.path.islink`` is ``True`` and
+       ``os.path.exists`` is ``False``), for example a ``Voi`` directory
+       linked to an unmounted drive: a parent is a broken symbolic link.
+    3. Otherwise the file is missing, including when ordinary parent
+       directories are missing, and ``None`` is returned.
 
     Symbolic links are followed: a link to a regular file is read normally.
 
     :param path: The configuration path.
     :type path: pathlib.Path
-    :returns: ``None`` when there is no directory entry at ``path``;
-        otherwise the file content, at most :data:`MAX_CONFIG_BYTES` bytes.
+    :returns: ``None`` when the file is missing as defined above; otherwise
+        the file content, at most :data:`MAX_CONFIG_BYTES` bytes.
     :rtype: bytes | None
     :raises ConfigError: With exactly one fixed problem:
 
         * ``"configuration path is a broken symbolic link"`` for a dangling
-          symbolic link;
+          symbolic link at ``path``;
+        * ``"a parent of the configuration path is a broken symbolic link"``
+          when an ancestor of ``path`` is a dangling symbolic link;
         * ``"a parent of the configuration path is not a directory"`` for
           :class:`NotADirectoryError`;
         * ``"configuration file could not be read"`` for any other
-          :class:`OSError` from opening, ``fstat`` or reading (for example
-          :class:`PermissionError`);
+          :class:`OSError` from opening, ``fstat`` or reading, for example
+          :class:`PermissionError` or a symbolic link loop (``ELOOP``);
         * ``"configuration path is not a regular file"`` when ``fstat``
           reports a directory, FIFO, device or other non-regular file;
         * ``"configuration file is larger than 65536 bytes"`` when more than
@@ -512,14 +599,19 @@ def _read_config_bytes(path: Path) -> bytes | None:
     :precondition: ``path`` contains no NUL character. (``os.open`` raises
         :class:`ValueError` for such a path; no file can exist there.)
     :postcondition: The file descriptor is closed on every return and every
-        raise.
+        raise, including when ``os.fstat`` or ``os.read`` raises.
+    :postcondition: The bytes already read plus the bytes requested from
+        ``os.read`` never exceed ``MAX_CONFIG_BYTES + 1``.
     :postcondition: The problem texts are fixed. They never include an
         :class:`OSError` message, which could contain the path or other
         system detail; the path is carried in :attr:`ConfigError.path`.
     :postcondition: :class:`ConfigError` is raised outside any ``except``
         block, so its ``__cause__`` and ``__context__`` are ``None``.
-    :side effects: Opens, reads and closes at most one file. Never creates,
-        modifies or deletes anything.
+    :side effects: Opens, reads and closes at most one file, and inspects
+        the ancestors of ``path`` only after a :class:`FileNotFoundError`.
+        Never creates, modifies or deletes anything.
+    :complexity: ``O(len(path.parents))`` metadata lookups on the missing
+        path; ``O(MAX_CONFIG_BYTES)`` bytes copied on the read path.
 
     .. note::
 
@@ -529,6 +621,13 @@ def _read_config_bytes(path: Path) -> bytes | None:
        returns ``False`` (observed on Python 3.12.14). Checking it first
        would turn that :class:`NotADirectoryError` case into "missing" and
        silently fall back to defaults.
+
+    .. note::
+
+       A dangling parent link must not fall back to defaults. A ``Voi``
+       directory linked to an unmounted drive is a misconfiguration, and
+       starting with defaults would silently ignore the user's settings
+       (D-025).
 
     .. warning::
 
@@ -556,9 +655,11 @@ def _parse_toml(data: bytes, path: Path) -> dict[str, Any]:
           :class:`UnicodeDecodeError`;
         * ``"invalid TOML syntax at line L, column C"`` for
           :class:`tomllib.TOMLDecodeError`, where ``L`` and ``C`` are the
-          numbers from the trailing ``"(at line L, column C)"`` of the
-          parser message, or ``"invalid TOML syntax"`` when the message has
-          no such suffix;
+          numbers from the ``"(at line L, column C)"`` suffix at the very
+          end of the parser message, matched with the anchored pattern
+          ``\\(at line (\\d+), column (\\d+)\\)\\Z``; or
+          ``"invalid TOML syntax"`` when the message does not end with such
+          a suffix;
         * ``"invalid TOML value"`` for any other :class:`ValueError`, such
           as an integer longer than Python's 4,300-digit conversion limit;
         * ``"TOML nesting too deep"`` for :class:`RecursionError`, such as
@@ -570,6 +671,9 @@ def _parse_toml(data: bytes, path: Path) -> dict[str, Any]:
     :postcondition: No part of the parser message other than the line and
         column numbers reaches the problem. ``tomllib`` messages quote key
         names, for example ``"Cannot declare ('SECRET',) twice"``.
+    :postcondition: The position comes only from the end of the message. A
+        quoted table name such as ``"(at line 77, column 88)"`` earlier in
+        the message cannot supply a false position.
     :postcondition: :class:`ConfigError` is raised outside any ``except``
         block, so its ``__cause__`` and ``__context__`` are ``None``.
     :side effects: None.
@@ -633,17 +737,18 @@ def load_settings(path: Path) -> VoiSettings:
     :param path: Location of the TOML configuration file, normally the
         result of :func:`default_config_path`.
     :type path: pathlib.Path
-    :returns: The validated settings, or ``VoiSettings()`` when there is no
-        directory entry at ``path``.
+    :returns: The validated settings, or ``VoiSettings()`` when the file is
+        missing (no directory entry at ``path`` and no broken symbolic link
+        among its ancestors).
     :rtype: VoiSettings
-    :raises ConfigError: If the entry at ``path`` is a broken symbolic link,
-        sits under a parent that is not a directory, cannot be opened or
-        read, is not a regular file, or is larger than
-        :data:`MAX_CONFIG_BYTES` (see :func:`_read_config_bytes`); if the
-        content is not valid UTF-8 or TOML, holds an out-of-range TOML value
-        or nests too deeply (see :func:`_parse_toml`); or if the document
-        fails schema validation, in which case every schema problem is
-        reported (see :func:`_problems_from_validation_error`).
+    :raises ConfigError: If the entry at ``path`` or one of its ancestors is
+        a broken symbolic link, the entry sits under a parent that is not a
+        directory, cannot be opened or read, is not a regular file, or is
+        larger than :data:`MAX_CONFIG_BYTES` (see :func:`_read_config_bytes`);
+        if the content is not valid UTF-8 or TOML, holds an out-of-range TOML
+        value or nests too deeply (see :func:`_parse_toml`); or if the
+        document fails schema validation, in which case every schema problem
+        is reported (see :func:`_problems_from_validation_error`).
 
     :precondition: Called synchronously, outside a running asyncio event
         loop. ``path`` contains no NUL character.
@@ -654,8 +759,8 @@ def load_settings(path: Path) -> VoiSettings:
     :postcondition: A raised :class:`ConfigError` has ``__cause__`` and
         ``__context__`` set to ``None``; it is raised outside any ``except``
         block.
-    :side effects: Opens and reads the file once, reading at most
-        ``MAX_CONFIG_BYTES + 1`` bytes. Never creates, modifies or deletes
+    :side effects: Opens and reads the file once; the bytes read never
+        exceed ``MAX_CONFIG_BYTES + 1``. Never creates, modifies or deletes
         files.
     :thread safety: Safe to call from any thread; it shares no mutable state.
     """
