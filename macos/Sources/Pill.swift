@@ -35,7 +35,7 @@ enum PillState: String, CaseIterable {
         switch self {
         case .connecting, .thinking: .orange
         case .listening: .green
-        case .speaking: .blue
+        case .speaking: Ink.hex(0x338CED)
         case .muted: .gray
         case .error: .red
         }
@@ -50,13 +50,15 @@ final class PillModel: ObservableObject {
 
 struct PillView: View {
     @ObservedObject var model: PillModel
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let ink = Ink.of(scheme)
         HStack(spacing: 10) {
             Image(systemName: model.state.symbol)
                 .foregroundStyle(model.state.color)
                 .frame(width: 20)
-            Text(model.state.label).font(.system(size: 13, weight: .semibold))
+            Text(model.state.label).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
             if model.state == .listening {
                 HStack(spacing: 3) {
                     ForEach(0..<5, id: \.self) { bar in
@@ -70,9 +72,9 @@ struct PillView: View {
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: 38)
-        .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
-        .overlay(Capsule().strokeBorder(model.state.color.opacity(0.5)))
+        .frame(height: 42)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ink.surface))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ink.line))
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Voi: \(model.state.label)")
@@ -106,6 +108,11 @@ final class Pill {
     init() {
         host = NSHostingView(rootView: PillView(model: model))
         panel = FloatingPanel(content: host)
+    }
+
+    /// Nil follows the Mac.
+    func setAppearance(_ name: NSAppearance.Name?) {
+        panel.appearance = name.flatMap(NSAppearance.init(named:))
     }
 
     /// Nil hides it.
