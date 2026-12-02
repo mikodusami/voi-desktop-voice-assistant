@@ -62,6 +62,7 @@ class Announcer:
         stopped: Callable[[], Awaitable[bool]],
         *,
         silent: bool = False,
+        wakes: Callable[[str], bool] = lambda _text: False,
         window_seconds: float = 5.0,
         gap_seconds: float = 15.0,
     ) -> None:
@@ -72,6 +73,7 @@ class Announcer:
         - ``show``: prints one line.
         - ``stopped``: whether the emergency stop is active.
         - ``silent``: print only, never speak.
+        - ``wakes``: whether a sentence would set off "Hey Voi". Those are never said.
         - ``window_seconds``: how long to wait for other jobs to finish too.
         - ``gap_seconds``: the least time between two announcements.
         """
@@ -81,6 +83,7 @@ class Announcer:
         self._show = show
         self._stopped = stopped
         self._silent = silent
+        self._wakes = wakes
         self._window = window_seconds
         self._gap = gap_seconds
         # A dict keeps the order and refuses doubles.
@@ -180,4 +183,6 @@ class Announcer:
         if len(ended) > _MOST:
             return f"{len(ended)} jobs have ended. Ask me about them."
         parts = [f"{task.title[:_TITLE]} {_WORDS[task.status]}." for task in ended]
-        return " ".join(["Voi here.", *parts])
+        text = " ".join(["Voi here.", *parts])
+        # A job called "Hey Voi bug" would have Voi waking itself up. Awkward.
+        return "A job has ended. Ask me about it." if self._wakes(text) else text
