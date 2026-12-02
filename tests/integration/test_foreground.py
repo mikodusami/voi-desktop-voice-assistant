@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import pytest
 from fake_voice import FakeAudio, FakeProvider, eventually
@@ -293,6 +294,18 @@ class PillBoard:
         """Start with nothing."""
         self.standby: bool | None = None
         self.states: list[str | None] = []
+        self.jobs: list[dict[str, Any]] = []
+        self.panel: list[bool] = []
+        self.there = True
+
+    def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
+        """Remember the newest job list."""
+        self.jobs = jobs
+
+    def show_panel(self, visible: bool) -> bool:
+        """Remember what the panel was told."""
+        self.panel.append(visible)
+        return self.there
 
     def set_standby(self, on: bool) -> None:
         """Remember whether the phrase is waited for."""
@@ -395,3 +408,58 @@ async def test_instruction_covers_asking_and_confirming() -> None:
         assert "one short question at a time" in text
         assert "wait for a yes" in text
         assert "never replaces an approval" in text
+
+
+async def test_panel_by_voice(store: state_store.StateStore) -> None:
+    """Gemini can open and close it, with exactly one clear answer, and nothing more."""
+    async with desk_with_pill(store) as (d, board):
+
+        async def ask(**arguments: Any) -> Any:
+            """Call the function."""
+            call = provider.ToolCall("1", "show_computer_panel", arguments)
+            return await d.app._handle_tool(call)
+
+        assert await ask(visible=True) == {"ok": True}
+        assert await ask(visible=False) == {"ok": True}
+        for wrong in ({}, {"visible": "yes"}, {"visible": True, "app": "Mail"}):
+            assert "error" in await ask(**wrong)
+        assert board.panel == [True, False]
+        board.there = False
+        assert "not running" in (await ask(visible=True))["error"]
+
+
+async def test_panel_shows_real_jobs(
+    store: state_store.StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Titles, states and times come from the database, and a hiccup is survived."""
+    task, _ = await start(store, title="Login bug")
+    async with desk_with_pill(store) as (d, board):
+        await eventually(lambda: len(board.jobs) == 1)
+        stored = await store.get_task(task.id)
+        assert board.jobs == [
+            {
+                "title": "Login bug",
+                "status": "running",
+                "since": stored.updated_at.timestamp(),
+            }
+        ]
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "list_tasks", None)
+            await d.app._send_jobs(board)  # type: ignore[arg-type]
+        assert len(board.jobs) == 1
+
+
+async def test_app_without_wake_listening(store: state_store.StateStore) -> None:
+    """The pill and panel work, but the app is never told to listen."""
+    d, board = Desk(store), PillBoard()
+    d.app._line = board  # type: ignore[assignment]
+    d.app._wake_enabled = False
+    running = asyncio.ensure_future(d.app.run(d.lines()))
+    await eventually(lambda: board.standby is False)
+    d.app.wake()
+    d.type("m")
+    await d.saw("already closed")
+    await asyncio.sleep(0.05)
+    assert (board.standby, d.provider.connections) == (False, [])
+    d.type("q")
+    await running
