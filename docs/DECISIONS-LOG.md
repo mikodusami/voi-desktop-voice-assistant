@@ -735,6 +735,65 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer approval message.
 
+### D-027: Config RED rerun after review 2
+
+- **Timestamp (UTC):** 2026-12-02T05:46:05Z (`date -u`, after the run)
+- **Task/step:** T01, `tests/unit/test_config.py` Phase 4 (RED), D-026
+  step 6
+- **Status:** Approved (part of the D-026 batch)
+- **Decision:** RED is confirmed for the tightened contract (commit
+  `9c375f7`) and the revised tests (commit `70fd17c`), with
+  `asyncio_default_fixture_loop_scope` set (commit `842d100`). GREEN
+  starts next.
+- **Evidence:**
+  - Command:
+    `.venv/bin/pytest tests/unit/test_config.py -q -rA -p no:cacheprovider`,
+    with `--junitxml` to classify each result by exception type.
+  - Environment: Python 3.12.14, pydantic 2.14.4, pytest 9.2.0,
+    hypothesis 6.170.27, macOS, effective UID 501 (not root).
+  - Result: 419 collected, **192 failed, 227 passed, 0 skipped, 0
+    errors**, exit code 1, 2.92 s. No hang. The pytest-asyncio
+    `PytestDeprecationWarning` from D-023 no longer appears.
+  - All 192 failures are `NotImplementedError` raised at a
+    `src/voi/config.py` stub line (checked in the JUnit XML; 4 of them are
+    Hypothesis tests whose report wraps the same `NotImplementedError`).
+    By the stub reached first:
+
+    | Stub | Failing tests |
+    |---|---|
+    | `ConfigError.__init__` | 17 |
+    | `ConfigError.__str__` | 0 (always preceded by `__init__`) |
+    | `default_config_path` | 4 |
+    | `_read_config_bytes` | 49 |
+    | `_parse_toml` | 21 |
+    | `_problems_from_validation_error` | 18 |
+    | `load_settings` | 83 |
+    | **Total** | **192** |
+
+  - The 227 passes are expected:
+
+    | Category | Passing tests |
+    |---|---|
+    | Declarative Pydantic constraints: defaults, bounds, every ceiling at, one above and far above its limit, 4,000-digit integers, `NonBlankStr`, strict typing, literals, unknown keys at model level, frozen models and hashing, no cross-field validation | 217 |
+    | Test-only TOML writer helpers (`_to_toml`, `_toml_string`) | 8 |
+    | `MAX_CONFIG_BYTES` value and `ConfigError` subclassing `Exception` | 2 |
+    | **Total** | **227** |
+
+  - Compared with D-023 (369 tests): the two duplicate `_LOAD_FAILURES`
+    tests were merged into one, and tests were added for the ceilings,
+    the broken parent link, the symlink loop, descriptor closing on
+    `os.fstat`/`os.read` failure, the read budget, short reads, the
+    anchored TOML position and `ConfigError` pickling and copying.
+  - Unexpected results: none. No assertion failure caused by anything
+    other than a stub, no import, collection or fixture error, no hang.
+- **Rationale:** Phase 4 requires showing that the tests fail only because
+  the behaviour is not implemented.
+- **Alternatives considered:** None.
+- **Affected files:** `docs/DECISIONS-LOG.md` (this entry only).
+- **Supersedes / Superseded by:** None (repeats D-023 for the revised
+  contract and tests) / None
+- **Source:** Test run in this session.
+
 ---
 
 ## Open items
