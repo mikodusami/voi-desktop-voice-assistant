@@ -17,6 +17,7 @@ from voi.events.bus import EventBus
 from voi.memory.state_store import StateStore
 from voi.orchestration.executor import ExecutorPolicy
 from voi.orchestration.orchestrator import Orchestrator
+from voi.security.engine import PermissionEngine
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,6 +40,7 @@ async def _demo(
         {"simulated": ExecutorPolicy(SimulatedExecutor(seconds))},
         "simulated",
         OrchestrationSettings(),
+        PermissionEngine(store),
         grace_seconds=0.2,
         force_seconds=0.2,
     )
