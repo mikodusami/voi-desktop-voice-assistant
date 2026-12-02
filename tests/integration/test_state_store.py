@@ -653,7 +653,7 @@ def test_process_crash_keeps_only_committed_state(tmp_path: Path) -> None:
     path = tmp_path / "voi.sqlite3"
     crashed = subprocess.run(  # noqa: S603 (fixed script, this interpreter)
         [sys.executable, "-c", _CRASH, str(path)],
-        env={"PYTHONPATH": str(Path(__file__).parent)},
+        env={"PYTHONPATH": str(Path(__file__).parents[1] / "support")},
         timeout=30,
         check=False,
     )
