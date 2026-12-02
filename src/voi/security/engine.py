@@ -98,15 +98,21 @@ class PermissionEngine:
     # Grants
     # ------------------------------------------------------------------
 
-    def new_grant(self, task_id: UUID) -> Grant:
+    def new_grant(self, task_id: UUID, folder: str | None = None) -> Grant:
         """Build the grant for a new task from the configured template.
 
-        :param task_id: The task's identity.
-        :returns: A grant to store with :meth:`add_grant`.
+        ``folder`` makes it smaller: the task may read that folder and nothing else. It
+        must already lie in what the template allows, so a grant can shrink here but
+        never grow. Raises ``ValueError`` if it does not.
         """
         now = self._clock()
+        authority = dict(self._template)
+        if folder is not None:
+            if not _within((folder,), self._template.readable_paths):
+                raise ValueError("the folder is outside the allowed places")
+            authority["readable_paths"] = (folder,)
         return Grant(
-            **dict(self._template),
+            **authority,
             id=uuid4(),
             task_id=task_id,
             created_at=now,
@@ -195,6 +201,32 @@ class PermissionEngine:
             return Authorization(
                 decision=Decision.DENY, reason="security enforcement is unavailable"
             )
+
+    async def may_look(
+        self, tool: str, paths: Sequence[str], places: Sequence[str]
+    ) -> bool:
+        """Decide whether a conversation may look at something itself, without a task.
+
+        Only for reading, only inside the places the user allowed, and never during an
+        emergency stop. The decision is recorded, the paths are not. Any internal
+        trouble means no.
+        """
+        try:
+            async with self._store.transaction("security", uuid4()) as tx:
+                allowed = False
+                if self._tripped or await self._latched(tx):
+                    reason = "emergency stop is active"
+                elif not _within(paths, places):
+                    reason = "a path is outside the allowed places"
+                else:
+                    reason = "within the allowed places"
+                    allowed = True
+                decision = Decision.ALLOW if allowed else Decision.DENY
+                await self._audit(tx, "look", decision, reason, tool=tool)
+            return allowed
+        except Exception as error:
+            _log.error("authorisation failed: %s", type(error).__name__)
+            return False
 
     async def require(self, context: ExecutionContext, operation: Operation) -> None:
         """Return only if an operation is authorised.
