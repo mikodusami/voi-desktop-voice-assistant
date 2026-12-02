@@ -13,6 +13,8 @@ import threading
 from collections import deque
 from typing import Final
 
+from voi.audio.mic_check import peak_of
+
 __all__ = [
     "INPUT_BYTES_PER_SECOND",
     "OUTPUT_BYTES_PER_SECOND",
@@ -47,6 +49,7 @@ class MicrophoneBuffer:
         self._frames: deque[bytes] = deque()
         self._size = 0
         self._lost = False
+        self._peak = 0
         self._open = False
         self._ready = asyncio.Event()
         self.set_capacity(capacity_seconds)
@@ -76,6 +79,7 @@ class MicrophoneBuffer:
         with self._lock:
             if not self._open:
                 return
+            self._peak = max(self._peak, peak_of(frame))
             if self._size + len(frame) > self._capacity:
                 self._lost = True
                 return
@@ -100,6 +104,12 @@ class MicrophoneBuffer:
             self._ready.clear()
             await self._ready.wait()
         return frame
+
+    def take_peak(self) -> int:
+        """Return the loudest sample (0 to 32,768) since the last call."""
+        with self._lock:
+            peak, self._peak = self._peak, 0
+            return peak
 
     def take_loss(self) -> bool:
         """Return whether audio was lost since the last call, and forget it."""
