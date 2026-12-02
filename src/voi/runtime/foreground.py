@@ -9,9 +9,10 @@ Your remote control:
 - ``m``: mute or unmute.
 - ``q``: go home.
 
-Pressing Enter is a stand-in. "Hey Voi" takes over the job in T08. Real work
-arrives in T07. Until then, besides chatting, Gemini can do exactly two things: look at
-the stored task list and end the conversation. Lovely voice, no hands.
+Pressing Enter is a stand-in. "Hey Voi" takes over the job in T08.
+
+Without Claude, Gemini can look at the stored task list and end the conversation, and
+that is it. With Claude switched on, it can also hand out read-only jobs.
 
 Requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
 """
@@ -23,6 +24,7 @@ from importlib import resources
 from typing import Any, Final
 
 from voi.audio import backend, mic_check
+from voi.conversation import tools
 from voi.memory import state_store
 from voi.security import engine
 from voi.voice import provider as voice_provider
@@ -45,13 +47,21 @@ TOOLS: Final[tuple[Mapping[str, Any], ...]] = (
 """Everything Gemini may ask for. Short list, on purpose. Neither changes a task."""
 
 
-def load_instruction() -> str:
+def load_instruction(*, can_delegate: bool = False) -> str:
     """Fetch the pep talk Gemini gets before every conversation.
+
+    ``can_delegate`` picks the honest ending: what Voi can do with Claude switched on,
+    or what it cannot do without.
 
     It lives in ``voice/instruction.md``, under version control, so nobody can quietly
     change Voi's personality on a Friday night.
     """
-    return (resources.files("voi.voice") / "instruction.md").read_text(encoding="utf-8")
+    folder = resources.files("voi.voice")
+    ending = "can_delegate.md" if can_delegate else "chat_only.md"
+    return "\n".join(
+        (folder / name).read_text(encoding="utf-8")
+        for name in ("instruction.md", ending)
+    )
 
 
 class Foreground:
@@ -68,6 +78,7 @@ class Foreground:
         limits: voice_session.SessionLimits | None = None,
         latch_seconds: float = 0.25,
         silence_seconds: float = 5.0,
+        tasks: tools.TaskTools | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -83,6 +94,7 @@ class Foreground:
         - ``limits``: how long Voi waits for things.
         - ``latch_seconds``: how often to look at the red button.
         - ``silence_seconds``: how long to hear nothing before saying something.
+        - ``tasks``: lets Gemini start and steer real jobs. ``None`` means chat only.
         """
         self._store = store
         self._provider = provider
@@ -92,6 +104,7 @@ class Foreground:
         self._limits = limits
         self._latch_seconds = latch_seconds
         self._silence_seconds = silence_seconds
+        self._tasks = tasks
         self._session: voice_session.VoiceSession | None = None
         self._running: asyncio.Task[None] | None = None
         self._said: list[str] = []
@@ -225,10 +238,13 @@ class Foreground:
     async def _handle_tool(self, call: voice_provider.ToolCall) -> Mapping[str, Any]:
         """Gemini asked for something. This is the bouncer.
 
-        Two names on the list: ``list_tasks`` (the 20 newest tasks, straight from the
+        Job requests go to ``conversation/tools.py``, if Claude is on. Here, two names
+        are on the list: ``list_tasks`` (the 20 newest tasks, straight from the
         database) and ``end_conversation``. Anything else, or any extra arguments, gets
         a polite error. The AI asking nicely does not make it allowed.
         """
+        if self._tasks is not None and call.name in self._tasks.names:
+            return await self._tasks.handle(call)
         if call.arguments:
             return {"error": "This function takes no arguments."}
         match call.name:
@@ -236,7 +252,11 @@ class Foreground:
                 tasks = await self._store.list_tasks(limit=20)
                 return {
                     "tasks": [
-                        {"title": task.title, "status": task.status.value}
+                        {
+                            "task_id": str(task.id),
+                            "title": task.title,
+                            "status": task.status.value,
+                        }
                         for task in tasks
                     ]
                 }
