@@ -70,7 +70,11 @@ VITALS_TOOL: Final[Mapping[str, Any]] = {
         "Measure how the user's computer is doing now: processor, memory, graphics,"
         " Wi-Fi, network speed, battery, heat level, disk and busiest apps. Call it"
         " only when the user asks about the computer. Missing values could not be"
-        " measured. Shares are from 0 to 1, sizes in bytes, speeds in bytes per second."
+        " measured. Shares are from 0 to 1, sizes in bytes. 'download' and 'upload' are"
+        " the traffic at this moment in bytes per second, NOT how fast the internet"
+        " connection is; nothing here measures that, so say so if asked. 'wifi_mbit' is"
+        " the link to the router, not the internet. 'heat' is macOS's level, not a"
+        " temperature."
     ),
     "parameters": {"type": "object", "properties": {}},
 }
@@ -150,6 +154,8 @@ class Foreground:
         self._trouble_until = 0.0
         self._session: voice_session.VoiceSession | None = None
         self._waking: asyncio.Task[None] | None = None
+        self._leaving: asyncio.Task[None] | None = None
+        self._goodbye_seconds = 2.0
         self._running: asyncio.Task[None] | None = None
         self._said: list[str] = []
 
@@ -412,11 +418,23 @@ class Foreground:
                 }
             case "end_conversation":
                 if self._session is not None:
-                    # Two seconds to say goodbye. We are not animals.
-                    asyncio.get_running_loop().call_later(2.0, self._session.end)
+                    self._leaving = asyncio.create_task(self._leave(self._session))
                 return {"ok": True}
             case _:
                 return {"error": "There is no such function."}
+
+    async def _leave(self, session: voice_session.VoiceSession) -> None:
+        """Hang up once the goodbye has been said. We are not animals.
+
+        Two seconds for it to start, then until Voi is quiet, but never more than ten.
+        """
+        await asyncio.sleep(self._goodbye_seconds)
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(self._goodbye_seconds * 4):
+                # The speaker gives no signal when it runs dry.
+                while session.is_speaking:  # noqa: ASYNC110
+                    await asyncio.sleep(0.05)
+        session.end()
 
     def _report(
         self, event: voice_provider.VoiceEvent | voice_session.SessionState
