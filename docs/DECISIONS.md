@@ -19,6 +19,10 @@
 | ADR-14 | Single speaker, local idle TTS | Voice consistency secondary to reliability |
 | ADR-15 | Private Unix IPC, foreground first | LaunchAgent optional after macOS tests |
 | ADR-16 | No exact monetary cap promise | Provider enforcement/reporting uncertain |
+| ADR-17 | Config departs from comp12 §12 sample: `agents.claude.enabled` defaults false; no `allow_arbitrary_shell`/`allow_privileged_operations` settings; no `[application] environment`; no default `voice.model`; `default_timeout_seconds` renamed `default_task_timeout_seconds` | Unverified executable capability stays off until containment passes (SECURITY.md, R13.2); shell/privilege limits are fixed invariants, not options (R13.3); model ID unverified (ADR-06); rename avoids confusion with Claude attempt timeout. Log D-009, D-021 |
+| ADR-18 | Cross-field limits are runtime orchestrator rules, not config validation: Claude sessions occupy task slots; attempt ceiling = min(attempt timeout, remaining task budget) | Load-time checks rejected valid single-limit changes (e.g. tasks = 1 alone) even with Claude disabled; "bounded by remaining task budget" is a runtime rule (R05). Log D-013 |
+| ADR-19 | MVP config ceilings: 3 concurrent tasks, 50 queued, 3 Claude sessions; lowering allowed | Matches R05 and LLD §2; raising a ceiling needs a superseding ADR plus F4 concurrency-probe evidence (FEASIBILITY.md). Log D-017, D-021 |
+| ADR-20 | Config errors never echo input values or file key names; unknown keys report parent table only; TOML syntax errors use fixed text with line/column; ConfigError not chained | Secrets pasted as values or keys must not reach terminal/logs (R13.4); only first TOML syntax error reported. Log D-014, D-021 |
 
 ## Resolved inconsistencies
 - Risk nomenclature: READ_ONLY, REVERSIBLE, CONSEQUENTIAL, PRIVILEGED; P0/P1/P2 refer only to delivery priority.
