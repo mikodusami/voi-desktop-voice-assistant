@@ -137,3 +137,4 @@ def test_failure_while_closing_is_contained(streams: type[_Stream]) -> None:
     backend.start_capture(lambda _frame: None)
     streams.fail_on = "abort"
     backend.stop_capture()
+    assert streams.opened[0].calls[-2:] == ["abort", "close"]
