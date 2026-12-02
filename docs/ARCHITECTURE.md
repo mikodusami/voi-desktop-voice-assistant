@@ -27,7 +27,7 @@ Voice and task lifecycles are independent. A provider tool call acknowledges dur
 | Runtime | Python 3.12, uv, asyncio, Pydantic, Typer |
 | Voice | Google Gen AI SDK, configurable compatible Gemini Live model |
 | Audio | sounddevice, NumPy, soxr; headset-first; optional AVAudioEngine helper |
-| Wake word | Picovoice Porcupine custom model and access key |
+| Wake word | On-device engine chosen by F2: Apple SpeechAnalyzer first, then sherpa-onnx or openWakeWord (ADR-22) |
 | Coding | Claude Agent SDK worker; CLI fallback after validation |
 | Research | Grounded model search or explicit search API, provider to be validated |
 | Context | PyObjC AppKit, Accessibility, ScreenCaptureKit; optional Swift helper |
@@ -44,5 +44,5 @@ Orchestrator owns task lifecycle; process supervisor owns live process handles; 
 - Gemini: https://ai.google.dev/gemini-api/docs/live and https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/live-api
 - Claude SDK: https://github.com/anthropics/claude-agent-sdk-python and https://code.claude.com/docs/en/agent-sdk/overview
 - Apple: https://developer.apple.com/documentation/screencapturekit and https://developer.apple.com/documentation/avfaudio/avaudioengine
-- Porcupine: https://picovoice.ai/docs/porcupine/
+- Wake: https://developer.apple.com/documentation/speech/speechanalyzer and https://k2-fsa.github.io/sherpa/onnx/kws/index.html
 Verify provider endpoint/model entitlement, SDK versions, licensing and exact APIs before pinning dependencies; these references do not prove access on the target Mac.
