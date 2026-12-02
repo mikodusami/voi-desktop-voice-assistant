@@ -57,6 +57,7 @@ Strict mode, when the developer requests it, additionally requires:
   - Swift floating indicator (R17.1, R17.2, R17.4, R17.5, R17.7; ADR-29): appears on "Hey Voi", shows connecting, listening, thinking, speaking, muted or error, and never takes focus. Pull forward from T12 only the private local socket it needs. Show the IPC design and obtain approval before coding. Test P15.
   - _Requirements: R01–R03, R15, R17_
 - [ ] 9. T09 — Native filesystem, approved test command and source-backed research report.
+  - Built (D-056): finding, listing and reading files by voice, one folder per Claude job, computer questions. Still open: the approved test command, web research with sources, writing the report, and F4.
   - Validate actual paths and command identity; bounded output; real sources; Markdown report, real test exit; three independent tasks with voice (F4).
   - _Requirements: R05, R07–R08, R12–R13_
 - [ ] 15. T15 — Companion panel and menu bar icon. (Numbered last to keep the existing IDs; do it after T09, once real tasks exist, and before T13.)
