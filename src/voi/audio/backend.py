@@ -11,7 +11,12 @@ import logging
 from collections.abc import Callable
 from typing import Any, Final, Protocol
 
-__all__ = ["AudioBackend", "AudioUnavailableError", "SoundDeviceBackend"]
+__all__ = [
+    "AudioBackend",
+    "AudioUnavailableError",
+    "SoundDeviceBackend",
+    "list_microphones",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -131,6 +136,26 @@ class SoundDeviceBackend:
             _log.error("%s failed: %s", name, type(error).__name__)
             raise AudioUnavailableError(f"the {name} cannot be used") from None
         return stream
+
+
+def list_microphones() -> tuple[tuple[str, bool], ...]:
+    """Return every microphone's name and whether it is the system default.
+
+    :returns: Names as the configuration accepts them. Nothing is opened.
+    :raises AudioUnavailableError: If the sound system cannot be read.
+    """
+    try:
+        import sounddevice
+
+        default = sounddevice.default.device[0]
+        return tuple(
+            (str(device["name"]), index == default)
+            for index, device in enumerate(sounddevice.query_devices())
+            if device["max_input_channels"] > 0
+        )
+    except Exception as error:
+        _log.error("listing microphones failed: %s", type(error).__name__)
+        raise AudioUnavailableError("the microphones cannot be listed") from None
 
 
 def _close(stream: Any) -> None:
