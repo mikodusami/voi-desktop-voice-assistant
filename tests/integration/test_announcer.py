@@ -119,6 +119,13 @@ async def test_many_jobs_get_a_count(store: state_store.StateStore) -> None:
         assert s.voice.said[0].startswith("4 jobs")
 
 
+async def test_never_wakes_itself(store: state_store.StateStore) -> None:
+    """A title with the wake phrase in it is not read out."""
+    async with scene(store, wakes=lambda text: "Hey Voi" in text) as s:
+        await s.finish("Hey Voi bug")
+        await eventually(lambda: s.voice.said == ["A job has ended. Ask me about it."])
+
+
 async def test_waits_for_the_end_of_a_conversation(
     store: state_store.StateStore,
 ) -> None:
