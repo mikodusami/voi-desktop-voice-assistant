@@ -247,6 +247,46 @@ async def test_instruction_with_lost_audio_is_not_executed() -> None:
         assert [call.id for call in t.handled] == ["2"]
 
 
+async def test_audio_lost_while_sending_is_stuck_blocks_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A jammed network hides the loss from the sender, but not from the bouncer."""
+    async with talk(live_audio=0.02) as t:
+        await t.connected()
+        jam = asyncio.Event()
+        stuck = asyncio.Event()
+
+        async def send(_frame: bytes) -> None:
+            """Get stuck until the jam clears."""
+            stuck.set()
+            await jam.wait()
+
+        monkeypatch.setattr(t.line, "send_audio", send)
+        t.audio.speak()
+        await stuck.wait()
+        t.audio.speak(5)  # Room for one frame only.
+        t.line.emit(ToolCall("1", "delete_everything"))
+        await eventually(lambda: len(t.line.responses) == 1)
+        jam.set()
+
+        assert "lost" in t.line.responses[0][1]["error"]
+        assert t.handled == []
+
+
+async def test_lost_audio_does_not_hide_an_earlier_answer() -> None:
+    """A call that already ran gets its real answer, not "nothing was done"."""
+    async with talk() as t:
+        await t.connected()
+        t.line.emit(ToolCall("1", "create"))
+        await eventually(lambda: len(t.line.responses) == 1)
+        t.session._input_incomplete = True
+        t.line.emit(ToolCall("1", "create"))
+        await eventually(lambda: len(t.line.responses) == 2)
+
+        assert t.line.responses == [("1", {"ok": "1"})] * 2
+        assert len(t.handled) == 1
+
+
 # ---------------------------------------------------------------------------
 # Tool calls
 # ---------------------------------------------------------------------------
