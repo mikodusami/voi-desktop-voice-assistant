@@ -254,8 +254,16 @@ class Foreground:
         """Print what is going on: ``[connected]``, what you said, what Voi said.
 
         Voi's words arrive in crumbs, so they are collected in ``_said`` and printed as
-        one line when the turn is over. This is for your eyes only. Nothing is stored.
+        one line when the turn is over. If you interrupt, or the conversation closes,
+        the unfinished bit is printed as "cut off", so it cannot haunt the next answer.
+        This is for your eyes only. Nothing is stored.
         """
+        if self._said and (
+            event is voice_session.SessionState.CLOSED
+            or isinstance(event, voice_provider.Interrupted)
+        ):
+            self._show(f"Voi (cut off): {''.join(self._said).strip()}")
+            self._said.clear()
         match event:
             case voice_session.SessionState():
                 self._show(f"[{event.value}]")
