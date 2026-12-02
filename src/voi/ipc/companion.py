@@ -19,6 +19,7 @@ Requirements: R01, R17; properties P08 and P15.
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import stat
 import struct
@@ -37,6 +38,21 @@ _HELLO_SECONDS: Final[float] = 5.0
 _PING_SECONDS: Final[float] = 2.0
 _MAX_UNSENT: Final[int] = 256 * 1024
 _MAX_PATH: Final[int] = 103
+_VITALS_SECONDS: Final[float] = 5.0
+_NUMBERS: Final[tuple[str, ...]] = (
+    "cpu",
+    "memory_used",
+    "memory_total",
+    "gpu",
+    "wifi_dbm",
+    "wifi_mbit",
+    "download",
+    "upload",
+    "battery",
+    "disk_free",
+    "disk_total",
+    "uptime",
+)
 
 
 class CompanionError(Exception):
@@ -51,6 +67,36 @@ def _is_same_user(writer: asyncio.StreamWriter) -> bool:
     except (OSError, struct.error):
         return False
     return bool(user == os.getuid())
+
+
+def _clean_vitals(raw: Any) -> dict[str, Any]:
+    """Keep only what we know: numbers by name, the heat word, and up to four apps."""
+    if not isinstance(raw, dict):
+        return {}
+
+    def number(value: Any) -> bool:
+        """Whether this is a real, finite number. ``True`` is not a number here."""
+        return (
+            isinstance(value, int | float)
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
+
+    clean: dict[str, Any] = {
+        name: round(raw[name], 3) for name in _NUMBERS if number(raw.get(name))
+    }
+    if raw.get("heat") in {"Normal", "Raised", "High", "Critical"}:
+        clean["heat"] = raw["heat"]
+    apps = raw.get("busiest")
+    clean["busiest"] = [
+        {
+            "name": "".join(c for c in str(app.get("name")) if c.isprintable())[:60],
+            "cores": round(app["share"], 2),
+        }
+        for app in (apps if isinstance(apps, list) else [])[:4]
+        if isinstance(app, dict) and number(app.get("share"))
+    ]
+    return clean
 
 
 class Companion:
@@ -87,6 +133,7 @@ class Companion:
         self._delivering = 0
         self._state: str | None = None
         self._jobs: list[dict[str, Any]] = []
+        self._vitals: asyncio.Future[Any] | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -185,6 +232,22 @@ class Companion:
         """Open or close the computer panel. ``False`` means the app is not there."""
         self._send({"type": "panel", "visible": visible})
         return self.is_connected
+
+    async def ask_vitals(self) -> dict[str, Any] | None:
+        """Ask the app how the computer is doing. ``None`` if it does not answer.
+
+        Only known numbers and a few short app names come back, whatever the app sends.
+        """
+        if self._writer is None:
+            return None
+        if self._vitals is None or self._vitals.done():
+            self._vitals = asyncio.get_running_loop().create_future()
+            self._send({"type": "vitals"})
+        try:
+            async with asyncio.timeout(_VITALS_SECONDS):
+                return _clean_vitals(await asyncio.shield(self._vitals))
+        except TimeoutError:
+            return None
 
     def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
         """Update the job list on the panel. Only changes are sent."""
@@ -286,6 +349,9 @@ class Companion:
                     self._on_wake()
             case "capturing":
                 self._delivering = content.get("id")
+            case "vitals":
+                if self._vitals is not None and not self._vitals.done():
+                    self._vitals.set_result(content.get("vitals"))
             case "problem":
                 text = "".join(c for c in str(content.get("text")) if c.isprintable())
                 self._show(f"Wake listening: {text[:200]}")
