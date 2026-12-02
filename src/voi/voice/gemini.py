@@ -61,7 +61,9 @@ def _safe_error(error: Exception) -> ProviderError:
     :returns: A provider error with a fixed message.
     """
     _log.warning("Gemini error: %s", type(error).__name__)
-    text = str(error).lower()
+    # An OSError is the network sulking, not Gemini saying no, whatever its text
+    # says. "Host not found" is not "model not found".
+    text = "" if isinstance(error, OSError) else str(error).lower()
     for words, message in _REFUSALS:
         if any(word in text for word in words):
             return ProviderError(message, retryable=False)
