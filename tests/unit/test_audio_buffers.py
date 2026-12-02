@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from array import array
 
 import pytest
 from hypothesis import given
@@ -57,6 +58,19 @@ async def test_closed_buffer_holds_nothing() -> None:
     buffer.push(b"after")
 
     assert buffer.take() is None
+
+
+@pytest.mark.asyncio
+async def test_peak_shows_how_loud_the_microphone_is() -> None:
+    """The loudest sample since the last look is reported, then forgotten."""
+    buffer = MicrophoneBuffer(asyncio.get_running_loop(), 1)
+    buffer.open()
+    assert buffer.take_peak() == 0
+    buffer.push(array("h", [3, -32768, 7]).tobytes())
+    buffer.push(array("h", [5]).tobytes())
+
+    assert buffer.take_peak() == 32768
+    assert buffer.take_peak() == 0
 
 
 def test_interrupt_discards_and_refuses_stale_speech() -> None:
