@@ -1,7 +1,8 @@
 """The ``voi`` command: Voi's administrative terminal interface.
 
 It provides ``voi doctor``, ``voi version`` (T01), ``voi emergency-stop``,
-``voi emergency-reset`` (T05) and ``voi start --foreground`` (T06). The other
+``voi emergency-reset`` (T05), ``voi start --foreground`` and ``voi mic-check``
+(T06). The other
 commands in comp12 section 10 are added by the tasks that implement their
 behaviour, so no command here is a placeholder.
 
@@ -29,6 +30,12 @@ from typing import Annotated
 
 import typer
 
+from voi.audio.backend import (
+    AudioUnavailableError,
+    SoundDeviceBackend,
+    list_microphones,
+)
+from voi.audio.mic_check import describe, measure
 from voi.cli.diagnostics import (
     default_environment,
     format_report,
@@ -41,7 +48,15 @@ from voi.memory.state_store import StateStore
 from voi.security.credentials import CredentialError, read_credential
 from voi.security.engine import PermissionEngine
 
-__all__ = ["app", "doctor", "emergency_reset", "emergency_stop", "start", "version"]
+__all__ = [
+    "app",
+    "doctor",
+    "emergency_reset",
+    "emergency_stop",
+    "mic_check",
+    "start",
+    "version",
+]
 
 app = typer.Typer(
     name="voi",
@@ -142,6 +157,38 @@ def emergency_reset() -> None:
     typer.echo("Emergency stop is off. Stopped work was not restarted.")
 
 
+@app.command("mic-check")
+def mic_check() -> None:
+    """Find out which microphone hears you. Keep talking while it runs.
+
+    \f
+
+    :raises typer.Exit: With code 1 if no microphone hears anything.
+
+    :side effects: Opens each microphone for three seconds. Nothing is stored or
+        sent.
+    """
+    typer.echo("Keep talking normally. Nothing is recorded or sent.")
+    levels = []
+    try:
+        for name, is_default in list_microphones():
+            label = f"{name} (system default)" if is_default else name
+            typer.echo(f"  {label}: ", nl=False)
+            levels.append(measure(name, SoundDeviceBackend(name, "default")))
+            typer.echo(describe(levels[-1]))
+    except AudioUnavailableError as error:
+        typer.echo(f"Cannot check: {error}")
+        raise typer.Exit(code=1) from None
+    heard = [level for level in levels if level.hears]
+    if not heard:
+        typer.echo("No microphone hears you. Allow your terminal app in System")
+        typer.echo("Settings > Privacy & Security > Microphone, then reopen it.")
+        raise typer.Exit(code=1)
+    best = max(heard, key=lambda level: level.peak or 0)
+    typer.echo(f"Loudest: {best.name}. To use it, put this in config.toml:")
+    typer.echo(f'[audio]\ninput_device = "{best.name}"')
+
+
 @app.command()
 def start(
     foreground: Annotated[
@@ -172,8 +219,7 @@ def start(
         typer.echo(f"Cannot start: {error}")
         raise typer.Exit(code=1) from None
 
-    # Imported here so that the other commands stay fast and need no audio.
-    from voi.audio.backend import SoundDeviceBackend
+    # Imported here so that the other commands stay fast.
     from voi.runtime.foreground import (
         TOOLS,
         Foreground,
