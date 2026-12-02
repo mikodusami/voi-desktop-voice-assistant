@@ -15,6 +15,7 @@ from importlib import resources
 from typing import Any, Final
 
 from voi.audio.backend import AudioBackend, AudioUnavailableError
+from voi.audio.mic_check import QUIET_PEAK
 from voi.memory.state_store import StateStore
 from voi.security.engine import PermissionEngine
 from voi.voice.provider import (
@@ -63,6 +64,7 @@ class Foreground:
         *,
         limits: SessionLimits | None = None,
         latch_seconds: float = 0.25,
+        silence_seconds: float = 5.0,
     ) -> None:
         """Connect the parts.
 
@@ -73,6 +75,8 @@ class Foreground:
         :param show: Prints one line for the user.
         :param limits: Conversation time limits.
         :param latch_seconds: How often the emergency latch is read.
+        :param silence_seconds: When to warn about a microphone that hears
+            nothing.
         """
         self._store = store
         self._provider = provider
@@ -81,6 +85,7 @@ class Foreground:
         self._show = show
         self._limits = limits
         self._latch_seconds = latch_seconds
+        self._silence_seconds = silence_seconds
         self._session: VoiceSession | None = None
         self._running: asyncio.Task[None] | None = None
         self._said: list[str] = []
@@ -127,6 +132,7 @@ class Foreground:
 
     async def _converse(self, session: VoiceSession) -> None:
         """Run one conversation and say how it ended."""
+        listener = asyncio.create_task(self._warn_if_silent(session))
         try:
             reason = await session.run()
             self._show(f"Conversation over ({reason.value}). Tasks are unaffected.")
@@ -135,7 +141,14 @@ class Foreground:
         except Exception as error:
             self._show(f"Conversation failed unexpectedly ({type(error).__name__}).")
         finally:
+            listener.cancel()
             self._session = None
+
+    async def _warn_if_silent(self, session: VoiceSession) -> None:
+        """Explain a microphone that has heard nothing since it was opened."""
+        await asyncio.sleep(self._silence_seconds)
+        if not session.is_muted and session.take_microphone_peak() <= QUIET_PEAK:
+            self._show("I cannot hear anything. Press q, then run: voi mic-check")
 
     async def _stop(self) -> None:
         """End the current conversation and wait until the microphone is closed."""
