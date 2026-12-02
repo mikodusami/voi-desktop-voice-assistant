@@ -78,7 +78,9 @@ Loading is split into three private steps, each testable on its own, which
 """
 
 import os
+import re
 import stat
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -690,6 +692,17 @@ def _read_config_bytes(path: Path) -> bytes | None:
     return b"".join(chunks)
 
 
+_TOML_POSITION: Final[re.Pattern[str]] = re.compile(
+    r"\(at line (\d+), column (\d+)\)\Z"
+)
+"""The position suffix that ends a :class:`tomllib.TOMLDecodeError` message.
+
+``\\Z`` anchors the match at the very end of the message, so a quoted key or
+table name earlier in the message that looks like a position, such as
+``"(at line 77, column 88)"``, can never be taken as the error position.
+"""
+
+
 def _parse_toml(data: bytes, path: Path) -> dict[str, Any]:
     """Decode configuration bytes as UTF-8 and parse them as TOML.
 
@@ -737,7 +750,21 @@ def _parse_toml(data: bytes, path: Path) -> dict[str, Any]:
        On Python 3.12 it has no ``lineno`` or ``colno`` attribute, which is
        why the position is taken from the message suffix.
     """
-    raise NotImplementedError
+    problem: str
+    try:
+        return tomllib.loads(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        problem = "configuration is not valid UTF-8"
+    except tomllib.TOMLDecodeError as error:
+        position = _TOML_POSITION.search(str(error))
+        problem = "invalid TOML syntax"
+        if position is not None:
+            problem += f" at line {position[1]}, column {position[2]}"
+    except ValueError:
+        problem = "invalid TOML value"
+    except RecursionError:
+        problem = "TOML nesting too deep"
+    raise ConfigError(path, (problem,))
 
 
 def _problems_from_validation_error(error: ValidationError) -> tuple[str, ...]:
