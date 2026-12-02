@@ -22,7 +22,7 @@ Voi is a voice-native macOS intelligence layer for concurrent human–AI work. S
 - [CLAUDE.md](CLAUDE.md): engineering instructions for Claude Code.
 
 ## Intended setup (partly implemented)
-Python 3.12, uv, Git, macOS 14+ provisional, supported microphone and headphones, runtime Gemini and Anthropic credentials, a local wake-word model and access key. `uv sync`, `uv run voi doctor`, `uv run voi version` and `uv run pytest` work today; `uv run voi start --foreground` is not implemented yet.
+Python 3.12, uv, Git, macOS 14+ provisional, supported microphone and headphones, runtime Gemini and Anthropic credentials, an on-device wake engine that needs no access key (ADR-22). `uv sync`, `uv run voi doctor`, `uv run voi version` and `uv run pytest` work today; `uv run voi start --foreground` is not implemented yet.
 
 ## Specification precedence
 Security policy and formal requirements govern enabled capabilities; the design defines implementation details; task list establishes sequence. Product docs explain intent. Resolve conflicts explicitly in docs/DECISIONS.md and update requirements/design/tests together. Prior conversation snippets are illustrative, not normative executable code. `.claude/` holds the authoritative rules and specifications; `.kiro/` is kept as the record of the original Kiro planning and is not updated.
