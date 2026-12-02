@@ -9,11 +9,12 @@ version = "0.1.0"
 description = "Voice-native macOS intelligence layer for concurrent human-AI work"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-# Runtime dependencies are limited to what T01 needs: typed models and the
-# administrative CLI. Persistence (aiosqlite) arrives with T03. Provider SDKs
+# Runtime dependencies are limited to what is implemented: typed models, the
+# administrative CLI (T01) and persistence (aiosqlite, T03). Provider SDKs
 # (realtime voice, coding agent, wake word) are deliberately absent until the
 # T02 feasibility probes validate real provider access (see docs/DECISIONS.md).
 dependencies = [
+    "aiosqlite>=0.22.1",
     "pydantic>=2",
     "typer",
 ]
