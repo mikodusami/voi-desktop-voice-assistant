@@ -1,5 +1,5 @@
 # Product requirements and scope
-Normative acceptance criteria: [Kiro requirements](../.kiro/specs/voi-mvp/requirements.md). P0 means required for the intended MVP; a failed gate means disclose the limitation or disable that capability, not silently lower the bar.
+Normative acceptance criteria: [Requirements](../.claude/specs/voi-mvp/requirements.md). P0 means required for the intended MVP; a failed gate means disclose the limitation or disable that capability, not silently lower the bar.
 
 | Domain | P0 scope | Requirement |
 |---|---|---|
