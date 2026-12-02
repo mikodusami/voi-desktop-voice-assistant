@@ -103,3 +103,13 @@ Task: delegated objective; attempt: one execution instance; revision: objective/
 2. WHEN Voi restarts, THE SYSTEM SHALL reconcile unfinished execution with actual process evidence; it SHALL NOT blindly replay consequential work.
 3. WHEN a duplicate committed command is delivered, THE SYSTEM SHALL return the recorded outcome without duplicating local side effects.
 4. WHEN Voi shuts down, THE SYSTEM SHALL preserve artifacts, release managed resources and record unresolved termination truthfully.
+
+## R17 — Visual companion
+
+1. WHEN a conversation is activated, THE SYSTEM SHALL show a small floating indicator of the reported state (connecting, listening, thinking, speaking, muted, error) and hide it when the conversation ends.
+2. THE SYSTEM SHALL NOT take keyboard focus, activate an application or change the foreground app when the companion appears or updates.
+3. WHEN the user opens the companion panel, THE SYSTEM SHALL show committed task states and only measured values; unavailable or stale values SHALL be shown as unavailable, never estimated or invented.
+4. WHEN the companion loses its connection to Voi, THE SYSTEM SHALL show that it is disconnected instead of the last known state.
+5. THE SYSTEM SHALL give the companion no authority beyond the local terminal commands, accept only local connections from the same user, and send it no credentials.
+6. WHEN the user presses the companion's STOP control, THE SYSTEM SHALL engage the emergency latch even if Voi does not respond, and SHALL NOT report work as stopped until that is verified.
+7. IF the companion is missing or fails, THEN THE SYSTEM SHALL keep voice, tasks and terminal administration working.
