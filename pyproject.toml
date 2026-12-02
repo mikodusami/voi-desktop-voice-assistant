@@ -1,0 +1,86 @@
+# Voi project metadata, dependencies and tool configuration (task T01).
+# Exact dependency versions are pinned by the committed uv.lock; this file only
+# declares lower bounds.
+
+[project]
+name = "voi"
+version = "0.1.0"
+description = "Voice-native macOS intelligence layer for concurrent human-AI work"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Runtime dependencies are limited to what T01 needs: typed models and the
+# administrative CLI. Persistence (aiosqlite) arrives with T03. Provider SDKs
+# (realtime voice, coding agent, wake word) are deliberately absent until the
+# T02 feasibility probes validate real provider access (see docs/DECISIONS.md).
+dependencies = [
+    "pydantic>=2",
+    "typer",
+]
+
+# [project.scripts] is intentionally omitted until src/voi/cli/app.py exists.
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "hypothesis",
+    "pytest-cov",
+    "ruff",
+    "mypy",
+]
+
+[build-system]
+# The upper bound follows uv's versioning policy so builds stay reproducible
+# when new uv_build releases appear.
+requires = ["uv_build>=0.13.12,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests that need real Mac hardware/permissions or real network credentials are
+# deselected by default so the standard suite stays deterministic and offline.
+# Run them explicitly, e.g. `uv run pytest -m macos`.
+addopts = [
+    "--strict-markers",
+    "-m",
+    "not macos and not real_provider",
+]
+markers = [
+    "macos: requires real macOS hardware, devices or TCC permissions",
+    "real_provider: calls a real external provider using network and credentials",
+]
+# Strict mode: async tests and fixtures must be marked explicitly.
+asyncio_mode = "strict"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors
+    "F",     # pyflakes
+    "W",     # pycodestyle warnings
+    "I",     # import sorting
+    "B",     # bugbear
+    "UP",    # pyupgrade
+    "S",     # bandit security checks
+    "SIM",   # simplifications
+    "ASYNC", # asyncio pitfalls
+    "RUF",   # ruff-specific rules
+]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest relies on plain assert statements.
+"tests/**/*.py" = ["S101"]
+
+[tool.coverage.run]
+branch = true
+source = ["voi"]
+
+[tool.coverage.report]
+fail_under = 90
