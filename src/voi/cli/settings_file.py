@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 from typing import Final
 
-from voi.config import VoiSettings, load_settings
+from voi.config import MAX_CONFIG_BYTES, VoiSettings, load_settings
 from voi.security.files import FileAccessError, content_hash, read_file, write_file
 
 __all__ = ["save_microphone"]
@@ -61,6 +61,8 @@ def save_microphone(path: Path, name: str) -> None:
         atomically.
     """
     load_settings(path)
+    # A linked config.toml is fine (D-021), so edit the file behind the link.
+    path = path.resolve()
     old = read_file(str(path)) if os.path.lexists(path) else None
     try:
         text = (old or b"").decode("utf-8")
@@ -73,6 +75,8 @@ def save_microphone(path: Path, name: str) -> None:
         safe = False
     if not safe:
         raise FileAccessError("config.toml has a layout that Voi cannot edit safely")
+    if len(new.encode("utf-8")) > MAX_CONFIG_BYTES:
+        raise FileAccessError("config.toml would become too large")
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError:
