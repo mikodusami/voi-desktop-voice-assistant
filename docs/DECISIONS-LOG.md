@@ -1768,6 +1768,39 @@ Verified time sources:
   D-054 / None
 - **Source:** Developer messages; test output.
 
+### D-056: T09 part 1: files by voice, one folder per job, and computer questions
+
+- **Timestamp (UTC):** recorded 2026-12-02T23:45:54Z (`date -u`)
+- **Task/step:** T09, branch `feat/t09-file-access`
+- **Status:** Approved (developer: "approve and yes to vitals, i want voi to do as much as
+  possible that what jarvis is like"), for the design in D-053 item 3 and for sending
+  computer measurements to Gemini on request. Final approval Pending.
+- **Decision:**
+  1. `execution/file_map.py` maps names and dates in the allowed places, in memory. It
+     forgives spelling and filler words and says when the map is incomplete.
+  2. `conversation/file_tools.py` offers `find_files`, `list_folder` and `read_file`.
+     Only tickets issued by Voi work, not paths.
+  3. `delegate_to_claude` takes a folder ticket. The task keeps that folder for good,
+     and its grant covers only that folder.
+  4. `voi start` asks once; `voi places` asks again. A later `voi claude-off` is kept.
+  5. `check_computer` returns cleaned measurements, only for a question.
+- **Evidence:** 1142 tests pass, 98% coverage, including invented tickets, links swapped in
+  after the search, the emergency stop, a broken database and nonsense from the app.
+  Eight tests with real programs pass. In the developer's Projects folder (8,526
+  things), this project was found first. Search times are in the batch report.
+- **Not verified:** whether Gemini uses the functions well (costs money), the macOS
+  questions for Documents and Desktop, and very large places.
+- **Not built in T09:** the approved test command, web research and F4.
+- **Alternatives considered:** Letting the model give paths (rejected: it can invent
+  them); Spotlight (rejected for now: it also indexes content and other places).
+- **Affected files:** `src/voi/execution/`, `src/voi/conversation/`, `src/voi/runtime/`,
+  `src/voi/security/engine.py`, `src/voi/core/`, `src/voi/orchestration/orchestrator.py`,
+  `src/voi/agents/`, `src/voi/ipc/companion.py`, `src/voi/cli/`, `src/voi/config.py`,
+  `src/voi/voice/`, `macos/Sources/main.swift`, `tests/`, `docs/`, `README.md`,
+  `.claude/specs/voi-mvp/tasks.md`.
+- **Supersedes / Superseded by:** the single chosen folder of D-049 / None
+- **Source:** Developer messages; test output.
+
 ---
 
 ## Open items
