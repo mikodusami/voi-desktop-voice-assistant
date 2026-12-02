@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import contextlib
 import sqlite3
 import subprocess
 import sys
@@ -628,6 +629,54 @@ async def test_commit_listener_runs_after_commit_only(store: StateStore) -> None
             raise RuntimeError("abandon")
     assert calls == []
     await start(store)
+    assert calls == ["commit"]
+
+
+@pytest.mark.asyncio
+async def test_commit_listener_ignores_a_refused_begin(store: StateStore) -> None:
+    """No transaction, no announcement: nobody cheers for a race never run."""
+    calls: list[str] = []
+    store.set_commit_listener(lambda: calls.append("commit"))
+    await store._writer.execute("PRAGMA busy_timeout = 0")
+    async with store.connection.execute("PRAGMA database_list") as cursor:
+        row = await cursor.fetchone()
+    assert row is not None
+
+    with contextlib.closing(sqlite3.connect(row[2], isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            async with store.transaction("test", CORRELATION):
+                pass
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_commit_listener_hears_a_commit_that_was_cancelled(
+    store: StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller was cancelled, but the data landed, so subscribers must know."""
+    calls: list[str] = []
+    store.set_commit_listener(lambda: calls.append("commit"))
+    real = store._writer.execute
+
+    def execute(sql: str, *args: Any) -> Any:
+        """Cancel the caller at the worst possible moment."""
+        if sql == "COMMIT":
+            writing.cancel()
+        return real(sql, *args)
+
+    async def write() -> None:
+        """Add one task."""
+        async with store.transaction("test", CORRELATION) as tx:
+            await tx.add_task(make_task())
+
+    monkeypatch.setattr(store._writer, "execute", execute)
+    writing = asyncio.ensure_future(write())
+    with pytest.raises(asyncio.CancelledError):
+        await writing
+
+    assert len(await store.list_tasks()) == 1
     assert calls == ["commit"]
 
 
