@@ -117,13 +117,16 @@ async def test_unsafe_executables_and_workspaces_are_refused(
     writable = tmp_path / "writable"
     writable.write_bytes(b"#!/bin/sh\n")
     writable.chmod(0o777)
+    shared = tmp_path / "shared"
+    shared.write_bytes(b"#!/usr/bin/true\n")
+    shared.chmod(0o775)
     plain = tmp_path / "plain"
     plain.touch()
     (tmp_path / "shell").symlink_to("/bin/zsh")
     unrunnable = tmp_path / "unrunnable"
     unrunnable.write_bytes(b"not a program")
     unrunnable.chmod(0o755)
-    for name in ("missing", "writable", "plain", "shell", "unrunnable"):
+    for name in ("missing", "writable", "shared", "plain", "shell", "unrunnable"):
         with pytest.raises(CommandError):
             await runner.run(CommandTemplate(name="x", executable=str(tmp_path / name)))
     (tmp_path / "real").mkdir()
@@ -320,6 +323,54 @@ async def test_cancellation_during_cleanup_is_not_lost(
     with pytest.raises(asyncio.CancelledError):
         await running
     assert finished == [True]
+    assert await runner.unended() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("arrives", "verified"), [(True, True), (False, False)])
+async def test_late_exit_notice_is_waited_for(
+    runner: Runner, arrives: bool, verified: bool
+) -> None:
+    """The process is gone but the paperwork is late: wait a moment, not forever."""
+    gone = await asyncio.create_subprocess_exec(
+        PYTHON, "-c", "", start_new_session=True
+    )
+    await gone.wait()
+    loop = asyncio.get_running_loop()
+    ended: asyncio.Future[int] = loop.create_future()
+    output: asyncio.Future[None] = loop.create_future()
+    output.set_result(None)
+    if arrives:
+        loop.call_later(0.05, ended.set_result, 0)
+
+    assert await runner.supervisor._finish(gone.pid, None, ended, [output]) is verified
+
+
+@pytest.mark.asyncio
+async def test_second_cancellation_cannot_skip_the_paperwork(
+    runner: Runner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling twice still leaves the stored record marked as ended."""
+    recording = asyncio.Event()
+    real = runner.supervisor._mark_ended
+
+    async def slow(record: ManagedProcess) -> None:
+        """Announce the recording and give the test time to interrupt it."""
+        recording.set()
+        await asyncio.sleep(0.05)
+        await real(record)
+
+    monkeypatch.setattr(runner.supervisor, "_mark_ended", slow)
+    running = asyncio.ensure_future(runner.run(python("import time; time.sleep(60)")))
+    async with asyncio.timeout(10):
+        while not await runner.unended():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    running.cancel()
+    await recording.wait()
+    running.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await running
     assert await runner.unended() == []
 
 
