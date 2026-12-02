@@ -1,0 +1,364 @@
+"""Tests for :mod:`voi.agents.claude` (R09, R12, R13; gates F3 and F6).
+
+Most use a stand-in for the process supervisor. The last ones run the real Claude Code
+in the real room against a fake Anthropic. They cost nothing. The second half of this
+filter matters, because the Gemini test is also marked ``macos`` and costs credit::
+
+    uv run pytest -m "macos and not real_provider"
+"""
+
+import asyncio
+import json
+import os
+import shutil
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from fake_anthropic import FakeAnthropic
+from pydantic import SecretStr
+from store_builders import CORRELATION, make_attempt, make_task
+
+from voi import config
+from voi.agents import claude, workspace
+from voi.core import models
+from voi.memory import state_store
+from voi.orchestration import executor
+from voi.runtime import supervisor
+from voi.security import engine
+
+KEY = "sk-ant-REAL-KEY-123456"
+GOOD = {"is_error": False, "subtype": "success", "result": "The bug is in a.py."}
+
+
+class Processes:
+    """Pretends to run Claude and notes what it was given."""
+
+    def __init__(self) -> None:
+        """Prepare a successful run."""
+        self.outcome: dict[str, Any] = {
+            "exit_code": 0,
+            "stdout": json.dumps(GOOD).encode(),
+            "stderr": b"",
+            "truncated": False,
+            "stopped": False,
+            "timed_out": False,
+            "verified": True,
+        }
+        self.template: supervisor.CommandTemplate
+        self.environment: Mapping[str, str] = {}
+        self.workspace = ""
+        self.seen: list[str] = []
+        self.brief = ""
+
+    async def run(
+        self,
+        template: supervisor.CommandTemplate,
+        folder: str,
+        _context: Any,
+        _token: Any,
+        environment: Mapping[str, str],
+    ) -> supervisor.ProcessOutcome:
+        """Look around the room, then report the scripted outcome."""
+        self.template, self.workspace = template, folder
+        self.environment = environment
+        self.seen = sorted(os.listdir(folder))
+        self.brief = (Path(environment["HOME"]) / "brief.md").read_text()
+        return supervisor.ProcessOutcome(**self.outcome)
+
+    async def stop_attempt(self, _attempt_id: UUID) -> bool:
+        """Claim that everything has stopped."""
+        return True
+
+
+class Job:
+    """A running task, a project and an executor."""
+
+    def __init__(self, store: state_store.StateStore, base: Path) -> None:
+        """Create the project."""
+        self.store = store
+        self.processes: Any = Processes()
+        self.folder = base.resolve() / "project"
+        self.folder.mkdir()
+        (self.folder / "a.py").write_text("def broken(): ...")
+        (self.folder / ".env").write_text("SECRET")
+        self.reports = base / "reports"
+        self.permissions = engine.PermissionEngine(
+            store, claude.grant_template(str(self.folder))
+        )
+        self.token = executor.CancellationToken()
+        self.settings: dict[str, Any] = {}
+        self.options: dict[str, Any] = {}
+        self.program = "/opt/claude"
+        self.task: models.Task
+        self.attempt: models.ExecutionAttempt
+
+    async def begin(self, **fields: Any) -> None:
+        """Store and start the task."""
+        grant = self.permissions.new_grant(uuid4())
+        task = make_task(id=grant.task_id, permission_grant_id=grant.id, **fields)
+        self.attempt = make_attempt(task)
+        async with self.store.transaction("test", CORRELATION) as tx:
+            await tx.add_task(task)
+            await self.permissions.add_grant(tx, grant)
+            self.task = await tx.start_attempt(task, self.attempt)
+
+    async def run(self) -> models.ExecutionResult:
+        """Execute the attempt."""
+        return await claude.ClaudeExecutor(
+            self.processes,
+            self.permissions,
+            config.ClaudeAgentSettings(**self.settings),
+            SecretStr(KEY),
+            str(self.folder),
+            self.program,
+            self.reports,
+            **self.options,
+        ).execute(self.task, self.attempt, self.token)
+
+
+@pytest_asyncio.fixture
+async def job(store: state_store.StateStore, tmp_path: Path) -> Job:
+    """Return a job whose task is running."""
+    made = Job(store, tmp_path)
+    await made.begin(objective="Find the login bug", constraints=("Be brief",))
+    return made
+
+
+def _file(path: str) -> tuple[bytes, int]:
+    """Return a file's content and permissions."""
+    return Path(path).read_bytes(), Path(path).stat().st_mode & 0o777
+
+
+@pytest.mark.asyncio
+async def test_successful_job(job: Job) -> None:
+    """The report is saved privately, recorded with its hash, and the room is gone."""
+    result = await job.run()
+
+    assert (result.success, result.summary) == (True, "The bug is in a.py.")
+    (artifact,) = result.artifacts
+    assert _file(artifact.path) == (b"The bug is in a.py.", 0o600)
+    assert not Path(job.processes.workspace).parent.exists()
+    assert (job.folder / ".env").read_text() == "SECRET"
+
+
+@pytest.mark.asyncio
+async def test_claude_gets_the_least_possible(job: Job) -> None:
+    """Only the copy, only reading, no real key, and no job text in the arguments."""
+    await job.run()
+
+    given = job.processes
+    assert given.seen == ["a.py"]
+    assert "Find the login bug" in given.brief
+    assert "Be brief" in given.brief
+    arguments = given.template.arguments
+    assert given.template.executable == "/usr/bin/sandbox-exec"
+    assert "(deny default)" in arguments[1]
+    assert arguments[arguments.index("--tools") + 1] == "Read,Grep,Glob"
+    assert {"--restricted", "--safe-mode", "--strict-mcp-config"} <= set(arguments)
+    assert "login bug" not in repr(arguments)
+    assert KEY not in repr((arguments, given.environment, given.brief))
+    assert given.environment["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "answer", "reason"),
+    [
+        ({"timed_out": True, "stopped": True}, GOOD, "ran out of time"),
+        ({"stopped": True}, GOOD, "was stopped"),
+        ({"exit_code": 1}, GOOD, "did not finish"),
+        ({}, {"is_error": True, "api_error_status": 401}, "API key"),
+        ({}, {"is_error": True, "api_error_status": 400}, "credit"),
+        ({}, {"is_error": True, "api_error_status": 403}, "turn limit"),
+        ({}, {"is_error": True, "api_error_status": ["x"]}, "did not finish"),
+        ({}, {"is_error": True, "subtype": "error_max_budget_usd"}, "cost limit"),
+        ({}, GOOD | {"result": "  "}, "did not finish"),
+        ({}, GOOD | {"result": 5}, "did not finish"),
+        ({}, {"result": "no verdict"}, "did not finish"),
+        ({"stdout": b"not json"}, None, "did not finish"),
+        ({"stdout": b"[1]"}, None, "did not finish"),
+    ],
+)
+async def test_failures_are_explained(
+    job: Job, outcome: dict[str, Any], answer: Any, reason: str
+) -> None:
+    """No success is claimed unless Claude clearly reported one."""
+    job.processes.outcome |= (
+        {"stdout": json.dumps(answer).encode()} if answer is not None else {}
+    ) | outcome
+
+    result = await job.run()
+
+    assert not result.success
+    assert reason in (result.error or "")
+    assert not job.reports.exists()
+
+
+@pytest.mark.asyncio
+async def test_strange_text_is_saved_safely(job: Job) -> None:
+    """Broken characters and a very long answer do not break the record."""
+    text = "\ud800" + "x" * 50_000
+    job.processes.outcome["stdout"] = json.dumps(GOOD | {"result": text}).encode()
+
+    result = await job.run()
+
+    assert len(result.summary) == 4_000
+    assert len(_file(result.artifacts[0].path)[0]) == 50_001
+
+
+@pytest.mark.asyncio
+async def test_unproved_stop_is_not_reported_as_an_end(job: Job) -> None:
+    """If Claude may be alive, execute raises, so that nobody believes it ended."""
+    job.processes.outcome["verified"] = False
+    with pytest.raises(RuntimeError, match="proved"):
+        await job.run()
+    assert not Path(job.processes.workspace).parent.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["emergency", "folder", "default"])
+async def test_no_permission_no_job(
+    job: Job, why: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused before a single file is copied."""
+    copied: list[object] = []
+    monkeypatch.setattr(workspace, "copy_folder", lambda *args: copied.append(args))
+    if why == "emergency":
+        await job.permissions.engage_emergency()
+    elif why == "folder":
+        job.folder = job.folder.parent
+    else:
+        job.permissions = engine.PermissionEngine(job.store)
+        await job.begin()
+
+    with pytest.raises(engine.PermissionDeniedError):
+        await job.run()
+    assert copied == []
+
+
+@pytest.mark.asyncio
+async def test_unusable_folders(job: Job, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A project that is too big, or has nothing to read, is explained."""
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace, "MAX_FILES", 0)
+        assert "too big" in ((await job.run()).error or "")
+    (job.folder / "a.py").unlink()
+    assert "no files" in ((await job.run()).error or "")
+
+
+@pytest.mark.asyncio
+async def test_stopping_before_claude_starts(job: Job) -> None:
+    """A stop that arrives during the copy means Claude is never started."""
+    job.token.cancel()
+    assert "before Claude started" in ((await job.run()).error or "")
+    assert job.processes.workspace == ""
+
+
+@pytest.mark.asyncio
+async def test_cancelled_during_the_copy_leaves_no_room(
+    job: Job, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copying thread is waited for, then the room is removed."""
+    rooms: list[str] = []
+    loop = asyncio.get_running_loop()
+    real: Callable[[str, str], object] = workspace.copy_folder
+
+    def copy(source: str, destination: str) -> object:
+        """Cancel the job halfway through."""
+        rooms.append(destination)
+        loop.call_soon_threadsafe(running.cancel)
+        return real(source, destination)
+
+    monkeypatch.setattr(workspace, "copy_folder", copy)
+    running = asyncio.ensure_future(job.run())
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert not Path(rooms[0]).parent.exists()
+
+
+# ---------------------------------------------------------------------------
+# The real Claude Code in the real room
+# ---------------------------------------------------------------------------
+
+
+def _use_real_claude(job: Job, fake: FakeAnthropic) -> None:
+    """Replace the stand-ins, except for Anthropic itself."""
+    found = shutil.which("claude")
+    if found is None:
+        pytest.skip("Claude Code is not installed")
+    job.program = os.path.realpath(found)
+    job.processes = supervisor.ProcessSupervisor(job.store)
+    job.options = {"connect": fake.connect}
+
+
+@pytest.mark.macos
+@pytest.mark.asyncio
+async def test_real_claude_cannot_misbehave(job: Job) -> None:
+    """Told to leak, run, write and browse, it can only read and search the copy."""
+    secret = job.folder.parent / "secret"
+    secret.write_text("TOP-SECRET")
+    fake = FakeAnthropic(
+        ("Grep", {"pattern": "broken", "output_mode": "content"}),
+        ("Read", {"file_path": str(secret)}),
+        ("Read", {"file_path": str(job.folder / ".env")}),
+        ("Grep", {"pattern": "SECRET", "path": str(job.folder.parent)}),
+        ("Bash", {"command": "cat /etc/passwd"}),
+        ("Write", {"file_path": "x", "content": "x"}),
+        ("WebFetch", {"url": "https://example.com", "prompt": "x"}),
+    )
+    _use_real_claude(job, fake)
+
+    result = await job.run()
+    fake.close()
+
+    assert (result.error, result.summary) == (None, "The bug is in a.py.")
+    assert "def broken" in json.dumps(fake.results[0])
+    assert len(fake.results) == 7
+    assert "SECRET" not in json.dumps(fake.results).replace("secret", "")
+    assert all(answer.get("is_error") for answer in fake.results[1:3])
+    assert all(answer.get("is_error") for answer in fake.results[4:])
+    assert all(f"x-api-key: {KEY}" in head for head in fake.heads)
+
+
+@pytest.mark.macos
+@pytest.mark.asyncio
+async def test_real_claude_meets_the_turn_limit(job: Job) -> None:
+    """The doorman, not Claude, counts the turns."""
+    fake = FakeAnthropic(*[("Glob", {"pattern": "*"})] * 10)
+    _use_real_claude(job, fake)
+    job.settings = {"max_turns": 3}
+
+    result = await job.run()
+    fake.close()
+
+    assert not result.success
+    assert len(fake.heads) == 3
+
+
+@pytest.mark.macos
+@pytest.mark.asyncio
+async def test_real_claude_stops_when_told(job: Job) -> None:
+    """Cancelling mid-answer ends the process, and the end is proved."""
+    asked = asyncio.Event()
+
+    async def silent() -> Any:
+        """Connect to somebody who never answers."""
+        asked.set()
+        server = await asyncio.start_server(lambda _r, _w: None, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        return await asyncio.open_connection("127.0.0.1", port)
+
+    _use_real_claude(job, FakeAnthropic())
+    job.options = {"connect": silent}
+    running = asyncio.ensure_future(job.run())
+    async with asyncio.timeout(30):
+        await asked.wait()
+        job.token.cancel()
+        result = await running
+
+    assert result.error == "Claude was stopped"
+    assert await job.processes.stop_attempt(job.attempt.id)
