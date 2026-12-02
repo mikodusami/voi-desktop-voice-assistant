@@ -1,0 +1,280 @@
+"""Python's end of the line to the Swift app, which is Voi's ears and face.
+
+The app may say "I heard the wake phrase", send microphone audio while we ask for it,
+and report a problem. That is all. It cannot start tasks, approve anything, touch the
+emergency stop or see a key, because there are no messages for that.
+
+Who may call: one program at a time, run by the same Mac user. The socket sits in Voi's
+private folder, and macOS tells us who is calling.
+
+.. warning::
+
+   Another program running as the same user could pretend to be the app. It could also
+   run ``voi`` itself, so this line gives it nothing new except a way to fake your
+   voice. ``docs/SECURITY.md`` puts malware that already runs as you out of scope.
+
+Requirements: R01, R17; properties P08 and P15.
+"""
+
+import asyncio
+import contextlib
+import logging
+import os
+import stat
+import struct
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+from voi.ipc import protocol
+
+__all__ = ["Companion", "CompanionError"]
+
+_log = logging.getLogger(__name__)
+
+_LOCAL_PEERCRED: Final[int] = 1
+_HELLO_SECONDS: Final[float] = 5.0
+_PING_SECONDS: Final[float] = 2.0
+_MAX_UNSENT: Final[int] = 256 * 1024
+_MAX_PATH: Final[int] = 103
+
+
+class CompanionError(Exception):
+    """The line cannot be opened. The message is safe to show."""
+
+
+def _is_same_user(writer: asyncio.StreamWriter) -> bool:
+    """Ask macOS which user is at the other end. Any doubt means no."""
+    try:
+        raw = writer.get_extra_info("socket").getsockopt(0, _LOCAL_PEERCRED, 76)
+        _version, user = struct.unpack_from("=II", raw)
+    except (OSError, struct.error):
+        return False
+    return bool(user == os.getuid())
+
+
+class Companion:
+    """The line to the app. Use it with ``async with``, from the event loop's thread."""
+
+    def __init__(
+        self,
+        path: Path,
+        words: Sequence[Sequence[str]],
+        device: str,
+        on_wake: Callable[[], None],
+        show: Callable[[str], None],
+    ) -> None:
+        """Prepare the line.
+
+        - ``path``: where the socket goes.
+        - ``words``: the wake phrase, word by word, with accepted mishearings.
+        - ``device``: the microphone's name, or ``"default"``.
+        - ``on_wake``: called when the phrase was heard. It must not dawdle.
+        - ``show``: prints one line.
+        """
+        self._path = path
+        self._words = [list(word) for word in words]
+        self._device = device
+        self._on_wake = on_wake
+        self._show = show
+        self._server: asyncio.Server | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        self._callers: set[asyncio.Task[Any]] = set()
+        self._standby = False
+        self._push: Callable[[bytes], None] | None = None
+        self._lost: Callable[[], None] = lambda: None
+        self._capture = 0
+        self._delivering = 0
+        self._state: str | None = None
+
+    @property
+    def is_connected(self) -> bool:
+        """Whether the app is there."""
+        return self._writer is not None
+
+    async def __aenter__(self) -> "Companion":
+        """Open the socket, for this user only.
+
+        Raises ``CompanionError`` if another Voi has it, or if the path will not do.
+        """
+        if len(os.fsencode(self._path)) > _MAX_PATH:
+            raise CompanionError("the path to Voi's folder is too long for a socket")
+        await self._clear_old_socket()
+        try:
+            self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._server = await asyncio.start_unix_server(self._answer, self._path)
+            self._path.chmod(0o600)
+        except OSError:
+            raise CompanionError("the private socket cannot be opened") from None
+        return self
+
+    async def __aexit__(self, *_error: object) -> None:
+        """Hang up. The app quits by itself when the line drops, and its mic with it."""
+        self._push = None
+        if self._server is None:
+            return
+        self._server.close()
+        for caller in self._callers:
+            caller.cancel()
+        await asyncio.gather(*self._callers, return_exceptions=True)
+        with contextlib.suppress(OSError):
+            self._path.unlink()
+
+    async def _clear_old_socket(self) -> None:
+        """Remove what a crashed Voi left, but never a socket in use or a file."""
+        try:
+            mode = self._path.lstat().st_mode
+        except FileNotFoundError:
+            return
+        except OSError:
+            raise CompanionError("the private socket cannot be checked") from None
+        if not stat.S_ISSOCK(mode):
+            raise CompanionError("something else is in the socket's place")
+        try:
+            _reader, writer = await asyncio.open_unix_connection(self._path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                self._path.unlink()
+            return
+        writer.close()
+        raise CompanionError("another Voi is already listening")
+
+    # ------------------------------------------------------------------
+    # What Python wants
+    # ------------------------------------------------------------------
+
+    def set_standby(self, on: bool) -> None:
+        """Wait for the wake phrase, or stop waiting. Repeating it changes nothing."""
+        if on != self._standby:
+            self._standby = on
+            self._send_standby()
+
+    def start_capture(
+        self, push: Callable[[bytes], None], lost: Callable[[], None]
+    ) -> bool:
+        """Ask for microphone audio, starting with what followed the wake phrase.
+
+        ``lost`` is called if the app disappears meanwhile. Returns ``False`` if it is
+        not there to begin with.
+
+        Order matters: first "send it", then "stop waiting for the phrase". The other
+        way round, the app would throw away the words it kept for us.
+        """
+        if self._writer is None:
+            return False
+        self._capture += 1
+        self._push, self._lost = push, lost
+        self._send({"type": "capture", "on": True, "id": self._capture})
+        self.set_standby(False)
+        return True
+
+    def stop_capture(self) -> None:
+        """No more audio. Anything still on its way is dropped."""
+        if self._push is not None:
+            self._push = None
+            self._send({"type": "capture", "on": False, "id": self._capture})
+
+    def show_state(self, name: str | None) -> None:
+        """Change the pill, or hide it with ``None``."""
+        if name != self._state:
+            self._state = name
+            self._send({"type": "state", "name": name})
+
+    # ------------------------------------------------------------------
+    # The line itself
+    # ------------------------------------------------------------------
+
+    def _send(self, message: dict[str, Any]) -> None:
+        """Send without waiting. An app that does not read its post is hung up on."""
+        writer = self._writer
+        if writer is None or writer.is_closing():
+            return
+        if writer.transport.get_write_buffer_size() > _MAX_UNSENT:
+            _log.warning("the companion does not read its messages")
+            writer.transport.abort()
+            return
+        writer.write(protocol.pack(message))
+
+    def _send_standby(self) -> None:
+        """Send the phrase to wait for, or none."""
+        self._send(
+            {
+                "type": "standby",
+                "words": self._words if self._standby else None,
+                "device": self._device,
+            }
+        )
+
+    async def _answer(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Deal with one caller from hello to goodbye."""
+        if (caller := asyncio.current_task()) is not None:
+            self._callers.add(caller)
+            caller.add_done_callback(self._callers.discard)
+        pinging: asyncio.Task[None] | None = None
+        try:
+            if not _is_same_user(writer):
+                _log.warning("a caller from another user was refused")
+                return
+            async with asyncio.timeout(_HELLO_SECONDS):
+                kind, hello = await protocol.read(reader)
+            if (
+                self._writer is not None
+                or kind != protocol.JSON
+                or hello.get("type") != "hello"
+                or hello.get("version") != protocol.VERSION
+            ):
+                _log.warning("a caller was refused")
+                return
+            self._writer = writer
+            self._delivering = 0
+            self._send_standby()
+            self._send({"type": "state", "name": self._state})
+            pinging = asyncio.create_task(self._ping())
+            while True:
+                self._receive(*await protocol.read(reader))
+        except (asyncio.IncompleteReadError, OSError, TimeoutError):
+            pass  # The line dropped, or nobody said hello.
+        except protocol.ProtocolError as error:
+            _log.warning("the companion sent nonsense: %s", error)
+        except asyncio.CancelledError:
+            pass  # Voi is closing.
+        finally:
+            if pinging is not None:
+                pinging.cancel()
+            writer.close()
+            if self._writer is writer:
+                self._hung_up()
+
+    def _hung_up(self) -> None:
+        """The app is gone. If it was our microphone, say so to whoever needs one."""
+        self._writer = None
+        if self._push is not None:
+            self._push = None
+            self._lost()
+
+    async def _ping(self) -> None:
+        """Prove that Python is alive. After ten silent seconds, the app quits."""
+        while True:
+            await asyncio.sleep(_PING_SECONDS)
+            self._send({"type": "ping"})
+
+    def _receive(self, kind: int, content: Any) -> None:
+        """Handle one message. Unknown ones are ignored, not obeyed."""
+        if kind == protocol.AUDIO:
+            # Audio that belongs to an earlier capture was spoken before a mute.
+            if self._push is not None and self._delivering == self._capture:
+                self._push(content)
+            return
+        match content.get("type"):
+            case "wake":
+                if self._standby:
+                    self._on_wake()
+            case "capturing":
+                self._delivering = content.get("id")
+            case "problem":
+                text = "".join(c for c in str(content.get("text")) if c.isprintable())
+                self._show(f"Wake listening: {text[:200]}")
+            case _:
+                pass
