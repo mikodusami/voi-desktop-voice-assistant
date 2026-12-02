@@ -82,6 +82,9 @@ func serve(_ path: String) {
                         since: Date(timeIntervalSince1970: $0["since"] as? Double ?? 0))
                 }
                 DispatchQueue.main.async { dashboard.model.jobs = jobs }
+            case "vitals":
+                // Only when somebody asked Voi about the computer.
+                DispatchQueue.global(qos: .utility).async { wire.send(["type": "vitals", "vitals": measure()]) }
             default:
                 break  // "ping" only proves that Python is alive.
             }
@@ -173,7 +176,8 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     }
 }
 
-func printVitals() -> Never {
+/// Two readings a second apart, because speeds need two.
+func measure() -> [String: Any] {
     let reader = VitalsReader()
     _ = reader.read()
     Thread.sleep(forTimeInterval: 1)
@@ -192,7 +196,11 @@ func printVitals() -> Never {
     facts["battery"] = v.battery
     facts["disk_free"] = v.diskFree
     facts["disk_total"] = v.diskTotal
-    print(String(decoding: try! JSONSerialization.data(withJSONObject: facts), as: UTF8.self))
+    return facts
+}
+
+func printVitals() -> Never {
+    print(String(decoding: try! JSONSerialization.data(withJSONObject: measure()), as: UTF8.self))
     exit(0)
 }
 
