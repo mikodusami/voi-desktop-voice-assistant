@@ -40,6 +40,16 @@ In strict mode, do not bypass approval checkpoints, batch multiple files or impl
 
 Developer comprehension is an explicit engineering objective.
 
+## Never Spend the Developer's Money by Accident
+
+**DO NOT RUN ANYTHING THAT COSTS MONEY UNLESS THE DEVELOPER HAS APPROVED THAT RUN (D-050).** This covers paid tests, live provider calls and experiments that use a real API key.
+
+- Say what would run, which service is billed and roughly what it costs. Then wait for a yes. One yes covers one run, not repeats.
+- Every test that can reach a paid service has the `real_provider` marker, whatever other markers it has.
+- `tests/conftest.py` skips those tests unless `VOI_SPEND_MONEY=yes` is set. Never set it without that approval, and never put it in a file, profile or script.
+- Before using `-m`, run the same command with `--collect-only` and read the list.
+- If money is spent by mistake, stop and tell the developer at once.
+
 ## Code Style
 
 Every agent that writes or reviews code here follows this section. It overrides older style rules, including the Sphinx rules in `.kiro/steering/development.md`, which is a frozen record.
