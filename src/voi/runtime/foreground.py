@@ -6,10 +6,9 @@ to shut up, and when the building is on fire.
 Your remote control:
 
 - Enter: start talking, or stop talking.
-- ``m``: mute or unmute.
+- ``m``: mute or unmute. Between conversations it also stops "Hey Voi".
 - ``q``: go home.
-
-Pressing Enter is a stand-in. "Hey Voi" takes over the job in T08.
+- "Hey Voi": same as Enter, if wake listening is on and the Swift app is there.
 
 Without Claude, Gemini can look at the stored task list and end the conversation, and
 that is it. With Claude switched on, it can also hand out read-only jobs.
@@ -25,6 +24,7 @@ from typing import Any, Final
 
 from voi.audio import backend, mic_check
 from voi.conversation import tools
+from voi.ipc import companion
 from voi.memory import state_store
 from voi.notifications import announcer as notifications
 from voi.security import engine
@@ -81,6 +81,7 @@ class Foreground:
         silence_seconds: float = 5.0,
         tasks: tools.TaskTools | None = None,
         announcer: notifications.Announcer | None = None,
+        line: companion.Companion | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -98,6 +99,7 @@ class Foreground:
         - ``silence_seconds``: how long to hear nothing before saying something.
         - ``tasks``: lets Gemini start and steer real jobs. ``None`` means chat only.
         - ``announcer``: says when jobs end, and is kept quiet during conversations.
+        - ``line``: the line to the Swift app, for "Hey Voi" and the pill.
         """
         self._store = store
         self._provider = provider
@@ -109,7 +111,12 @@ class Foreground:
         self._silence_seconds = silence_seconds
         self._tasks = tasks
         self._announcer = announcer
+        self._line = line
+        self._deaf = False
+        self._heard_at: float | None = None
+        self._trouble_until = 0.0
         self._session: voice_session.VoiceSession | None = None
+        self._waking: asyncio.Task[None] | None = None
         self._running: asyncio.Task[None] | None = None
         self._said: list[str] = []
 
@@ -121,6 +128,7 @@ class Foreground:
         """
         self._show("Enter: start or end talking.  m: mute.  q: quit.")
         watcher = asyncio.create_task(self._watch_latch())
+        painter = asyncio.create_task(self._keep_the_app_informed())
         try:
             async for line in commands:
                 match line.strip().lower():
@@ -134,8 +142,14 @@ class Foreground:
                         self._show("Unknown command. Use Enter, m or q.")
         finally:
             watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
+            painter.cancel()
+            await asyncio.gather(watcher, painter, return_exceptions=True)
             await self._stop()
+
+    def wake(self) -> None:
+        """The app heard the phrase. Start talking, unless we already are."""
+        if self._session is None and not self._deaf:
+            self._waking = asyncio.create_task(self._toggle_conversation())
 
     async def _toggle_conversation(self) -> None:
         """Enter was pressed. Talking? Stop. Not talking? Start.
@@ -151,6 +165,9 @@ class Foreground:
         if await self._permissions.emergency_engaged():
             self._show("Emergency stop is active. Run: voi emergency-reset")
             return
+        if self._session is not None:
+            return  # Enter and "Hey Voi" at the same moment. One conversation will do.
+        self._heard_at = None
         self._session = voice_session.VoiceSession(
             self._provider,
             self._audio,
@@ -175,8 +192,10 @@ class Foreground:
             self._show(f"Conversation over ({reason.value}). Tasks are unaffected.")
         except (backend.AudioUnavailableError, voice_provider.ProviderError) as error:
             self._show(f"Conversation failed: {error}.")
+            self._show_trouble()
         except Exception as error:
             self._show(f"Conversation failed unexpectedly ({type(error).__name__}).")
+            self._show_trouble()
         finally:
             listener.cancel()
             self._session = None
@@ -217,7 +236,7 @@ class Foreground:
         """
         session = self._session
         if session is None:
-            self._show("The microphone is already closed.")
+            self._toggle_standby()
         elif not session.is_muted:
             await session.mute()
             self._show("Muted. The microphone is closed.")
@@ -227,6 +246,54 @@ class Foreground:
                 self._show("Listening again.")
             except backend.AudioUnavailableError as error:
                 self._show(f"Still muted: {error}.")
+
+    def _toggle_standby(self) -> None:
+        """Mute or unmute "Hey Voi" itself, if it is in use at all."""
+        if self._line is None:
+            self._show("The microphone is already closed.")
+            return
+        self._deaf = not self._deaf
+        self._show(
+            "Not waiting for the wake phrase. The microphone closes."
+            if self._deaf
+            else "Waiting for the wake phrase again."
+        )
+
+    def _show_trouble(self) -> None:
+        """Let the pill show a problem for three seconds."""
+        self._trouble_until = asyncio.get_running_loop().time() + 3.0
+
+    async def _keep_the_app_informed(self) -> None:
+        """Tell the app whether to wait for the phrase, and what the pill should say.
+
+        Ten times a second, but the line sends only changes.
+        """
+        while self._line is not None:
+            blocked = self._deaf or await self._permissions.emergency_engaged()
+            if blocked:
+                self._line.set_standby(False)
+            elif self._session is None:
+                self._line.set_standby(True)
+            # With a conversation open, capturing has already switched standby off.
+            self._line.show_state(self._pill())
+            await asyncio.sleep(0.1)
+
+    def _pill(self) -> str | None:
+        """Return the pill's state, from facts only, or ``None`` to hide it."""
+        session = self._session
+        now = asyncio.get_running_loop().time()
+        if session is None:
+            return "error" if now < self._trouble_until else None
+        if session.is_muted:
+            return "muted"
+        if session.is_speaking:
+            return "speaking"
+        if not session.is_connected:
+            return "connecting"
+        # You said something, then paused, and no answer has started yet.
+        if self._heard_at is not None and now - self._heard_at > 0.7:
+            return "thinking"
+        return "listening"
 
     async def _watch_latch(self) -> None:
         """The guard who stares at the red button.
@@ -292,10 +359,18 @@ class Foreground:
         ):
             self._show(f"Voi (cut off): {''.join(self._said).strip()}")
             self._said.clear()
+        if isinstance(
+            event,
+            voice_provider.AudioOut
+            | voice_provider.Interrupted
+            | voice_provider.TurnComplete,
+        ):
+            self._heard_at = None
         match event:
             case voice_session.SessionState():
                 self._show(f"[{event.value}]")
             case voice_provider.InputText():
+                self._heard_at = asyncio.get_running_loop().time()
                 self._show(f"You: {event.text.strip()}")
             case voice_provider.OutputText():
                 self._said.append(event.text)
