@@ -1801,6 +1801,30 @@ Verified time sources:
 - **Supersedes / Superseded by:** the single chosen folder of D-049 / None
 - **Source:** Developer messages; test output.
 
+### D-057: First real use of file access and computer questions; two fixes
+
+- **Timestamp (UTC):** recorded 2026-12-02T23:55:09Z (`date -u`)
+- **Task/step:** T09 part 1 and T15 part 1, branch `feat/t09-file-access`
+- **Status:** Fixes made on observed faults. Final approval Pending.
+- **Evidence:** the developer pasted one real conversation ("Awesome works perfect"). The
+  first-run question, `check_computer`, opening and closing the panel, finding a project
+  and answering from files worked by voice. It was started with Enter. The content of the
+  files is not recorded here.
+- **Finding 1:** asked whether the download speed was fast, Voi gave the traffic of that
+  moment (about 5.6 KB/s) as the speed. It also called the heat level a temperature. The
+  function's description now says what these values are not.
+- **Finding 2:** the goodbye was cut off, because the session ended two seconds after
+  `end_conversation`. It now ends when the speech has been played, after at most about
+  ten seconds.
+- **Not tested in that conversation:** "Hey Voi", a Claude job, interrupting, and whether
+  Gemini follows the new description.
+- **Alternatives considered:** An internet speed test (left for later: it uses data and
+  an outside server).
+- **Affected files:** `src/voi/runtime/foreground.py`,
+  `tests/integration/test_foreground.py`, `docs/TESTING.md`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Pasted terminal output; developer message.
+
 ---
 
 ## Open items
