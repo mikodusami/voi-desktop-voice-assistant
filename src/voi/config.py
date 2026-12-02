@@ -329,6 +329,13 @@ class ClaudeAgentSettings(_SettingsSection):
     :vartype attempt_timeout_seconds: int
     :ivar max_turns: Maximum number of agent turns in one attempt.
     :vartype max_turns: int
+    :ivar max_budget_usd: Roughly how much one attempt may cost. Claude Code
+        stops itself at this amount; it is not a guarantee (ADR-16).
+    :vartype max_budget_usd: float
+    :ivar folder: The one folder Claude may get a copy of, or ``None``.
+    :vartype folder: str | None
+    :ivar model: Model name or alias passed to Claude Code.
+    :vartype model: str
 
     :invariant: ``1 <= max_concurrent_sessions <= 2``,
         ``1 <= attempt_timeout_seconds <= 86400`` and
@@ -362,6 +369,9 @@ class ClaudeAgentSettings(_SettingsSection):
     max_concurrent_sessions: int = Field(default=2, ge=1, le=2)
     attempt_timeout_seconds: int = Field(default=900, ge=1, le=86_400)
     max_turns: int = Field(default=25, ge=1, le=500)
+    max_budget_usd: float = Field(default=1.0, gt=0.0, le=100.0)
+    folder: NonBlankStr | None = None
+    model: NonBlankStr = "sonnet"
 
 
 class AgentsSettings(_SettingsSection):
