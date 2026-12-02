@@ -195,6 +195,44 @@ class _Reader:
         )
         return tuple(Task.model_validate_json(row) for row in rows)
 
+    async def list_queue(self) -> tuple[Task, ...]:
+        """Return every queued task in submission order, ignoring priority.
+
+        :returns: The stored tasks.
+        """
+        rows = await self._records(
+            "SELECT record_json FROM tasks WHERE status = 'queued'"
+            " ORDER BY created_at, rowid",
+            (),
+        )
+        return tuple(Task.model_validate_json(row) for row in rows)
+
+    async def list_live(self) -> tuple[Task, ...]:
+        """Return every task whose execution may be alive, oldest first.
+
+        :returns: The stored tasks that hold an active attempt.
+        """
+        rows = await self._records(
+            "SELECT record_json FROM tasks WHERE active_attempt_id IS NOT NULL"
+            " ORDER BY created_at, rowid",
+            (),
+        )
+        return tuple(Task.model_validate_json(row) for row in rows)
+
+    async def list_unfinished(self) -> tuple[Task, ...]:
+        """Return every queued, live or interrupted task, oldest first.
+
+        :returns: The stored tasks. Failed, completed and cancelled tasks are
+            excluded.
+        """
+        rows = await self._records(
+            "SELECT record_json FROM tasks"
+            " WHERE status NOT IN ('failed', 'completed', 'cancelled')"
+            " ORDER BY created_at, rowid",
+            (),
+        )
+        return tuple(Task.model_validate_json(row) for row in rows)
+
     async def get_attempt(self, attempt_id: UUID) -> ExecutionAttempt:
         """Return one execution attempt.
 
