@@ -6,6 +6,7 @@ test reads the real Keychain or configuration.
 :requirements: R14.3 (terminal administration), R13.4 (no secrets in output).
 """
 
+import asyncio
 from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
@@ -16,6 +17,9 @@ from typer.testing import CliRunner
 from voi.cli import app as app_module
 from voi.cli.diagnostics import DoctorEnvironment
 from voi.config import VoiSettings, load_settings
+from voi.memory.database import default_database_path
+from voi.memory.state_store import StateStore
+from voi.security.engine import PermissionEngine
 
 _CANARY = "sk-test-SECRET-1234567890"
 """A fake credential that must never appear in any output."""
@@ -124,10 +128,50 @@ def test_help_lists_only_implemented_commands() -> None:
 
     assert "doctor" in top.output
     assert "version" in top.output
-    assert "emergency-stop" not in top.output
+    assert "emergency-stop" in top.output
+    assert "cancel-all" not in top.output
     assert ":raises" not in doctor.output
 
 
 def test_unknown_command_is_a_usage_error() -> None:
     """An unimplemented command exits 2 instead of appearing to work."""
-    assert CliRunner().invoke(app_module.app, ["emergency-stop"]).exit_code == 2
+    assert CliRunner().invoke(app_module.app, ["cancel-all"]).exit_code == 2
+
+
+def _latch_is_engaged() -> bool:
+    """Read the stored latch under the test's home folder."""
+
+    async def read() -> bool:
+        """Open the database and ask the engine."""
+        store = await StateStore.open(default_database_path(Path.home()))
+        try:
+            return await PermissionEngine(store).emergency_engaged()
+        finally:
+            await store.close()
+
+    return asyncio.run(read())
+
+
+def test_emergency_stop_and_reset() -> None:
+    """The latch works with no running Voi, and only a confirmed reset clears it."""
+    runner = CliRunner()
+
+    stopped = runner.invoke(app_module.app, ["emergency-stop"])
+    assert (stopped.exit_code, _latch_is_engaged()) == (0, True)
+    declined = runner.invoke(app_module.app, ["emergency-reset"], input="n\n")
+    assert (declined.exit_code, _latch_is_engaged()) == (1, True)
+    accepted = runner.invoke(app_module.app, ["emergency-reset"], input="y\n")
+    assert (accepted.exit_code, _latch_is_engaged()) == (0, False)
+
+
+def test_emergency_stop_reports_failure() -> None:
+    """If the latch cannot be stored, the command must not claim success."""
+    path = default_database_path(Path.home())
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not a database" * 100)
+
+    result = CliRunner().invoke(app_module.app, ["emergency-stop"])
+
+    assert result.exit_code == 1
+    assert "FAILED" in result.output
+    assert "is active" not in result.output
