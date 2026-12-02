@@ -1,8 +1,7 @@
 """Tests for :mod:`voi.agents.claude` (R09, R12, R13; gates F3 and F6).
 
 Most use a stand-in for the process supervisor. The last ones run the real Claude Code
-in the real room against a fake Anthropic. They cost nothing. The second half of this
-filter matters, because the Gemini test is also marked ``macos`` and costs credit::
+in the real room against a fake Anthropic. They cost nothing::
 
     uv run pytest -m "macos and not real_provider"
 """
