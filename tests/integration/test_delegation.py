@@ -1,0 +1,227 @@
+"""From a spoken request to a finished job, with a fake worker (R04, R05, R06, P13)."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from fake_executor import FakeExecutor
+from fake_voice import eventually
+from pydantic import SecretStr
+
+from voi import config
+from voi.agents import claude
+from voi.conversation import tools
+from voi.core import models
+from voi.memory import state_store
+from voi.runtime import delegation
+from voi.security import credentials, engine
+from voi.voice import provider
+
+
+class Window:
+    """The order window with a fake worker behind it."""
+
+    def __init__(self, store: state_store.StateStore, made: tools.TaskTools) -> None:
+        """Remember both."""
+        self.store = store
+        self.tools = made
+
+    async def ask(self, name: str, _id: str = "", **arguments: Any) -> dict[str, Any]:
+        """Fill in one form."""
+        call = provider.ToolCall(_id or str(uuid4()), name, arguments)
+        return dict(await self.tools.handle(call))
+
+    async def reach(self, task_id: str, status: str) -> dict[str, Any]:
+        """Wait until a task has a status and return what ``check_task`` says."""
+        found: list[dict[str, Any]] = [{}]
+        while found[0].get("status") != status:
+            found[0] = await self.ask("check_task", task_id=task_id)
+        return found[0]
+
+
+@asynccontextmanager
+async def window(
+    store: state_store.StateStore, worker: FakeExecutor
+) -> AsyncIterator[Window]:
+    """Open the window, and close it properly afterwards."""
+    permissions = engine.PermissionEngine(store, claude.grant_template("/project"))
+    async with delegation.delegation(
+        store, permissions, config.VoiSettings(), worker
+    ) as made:
+        yield Window(store, made)
+
+
+@pytest.mark.asyncio
+async def test_job_from_request_to_result(store: state_store.StateStore) -> None:
+    """Accepted at once, reported honestly while running, and then with the result."""
+    worker = FakeExecutor()
+    async with window(store, worker) as w:
+        started = await w.ask("delegate_to_claude", title="work", objective="Find it")
+        assert (started["accepted"], started["status"]) == (True, "queued")
+        running = await w.reach(started["task_id"], "running")
+        assert "report_from_claude_unverified" not in running
+
+        worker.release("work")
+        done = await w.reach(started["task_id"], "completed")
+        assert done["report_from_claude_unverified"] == "Finished"
+        (task,) = await store.list_tasks()
+        assert (task.executor_id, task.objective) == ("claude", "Find it")
+
+
+@pytest.mark.asyncio
+async def test_cancel_and_change(store: state_store.StateStore) -> None:
+    """Only the job that was named is touched."""
+    worker = FakeExecutor()
+    async with window(store, worker) as w:
+        first = await w.ask("delegate_to_claude", title="work 1", objective="a")
+        second = await w.ask("delegate_to_claude", title="work 2", objective="b")
+        await eventually(lambda: len(worker.running) == 2)
+
+        reply = await w.ask("cancel_task", task_id=first["task_id"])
+        assert reply["status"] == "cancelling"
+        await w.reach(first["task_id"], "cancelled")
+        assert worker.running == ["work 2"]
+
+        changed = await w.ask(
+            "change_task", task_id=second["task_id"], instruction="Only the API"
+        )
+        assert changed["accepted"]
+        await eventually(lambda: len(worker.started) == 3)
+        assert worker.started[2].constraints == ("Only the API",)
+        # The old revision's result must not answer the new question.
+        assert "problem" not in await w.ask("check_task", task_id=second["task_id"])
+        again = await w.ask("cancel_task", task_id=first["task_id"])
+        assert again["accepted"] is False
+        assert "already cancelled" in again["reason"]
+
+
+@pytest.mark.asyncio
+async def test_same_call_twice_is_one_job(store: state_store.StateStore) -> None:
+    """A redelivered request does not start a second job (P04)."""
+    async with window(store, FakeExecutor()) as w:
+        job = {"title": "work", "objective": "x"}
+        first = await w.ask("delegate_to_claude", "call-1", **job)
+        assert await w.ask("delegate_to_claude", "call-1", **job) == first
+        assert len(await store.list_tasks()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "arguments", "words"),
+    [
+        ("delegate_to_claude", {}, "details"),
+        ("delegate_to_claude", {"title": " ", "objective": "x"}, "details"),
+        (
+            "delegate_to_claude",
+            {"title": "x", "objective": "x", "folder": "/"},
+            "details",
+        ),
+        ("delegate_to_claude", {"title": "x" * 201, "objective": "x"}, "details"),
+        ("check_task", {"task_id": "the last one"}, "details"),
+        ("cancel_task", {"task_id": str(UUID(int=5))}, "task"),
+        ("check_task", {"task_id": str(UUID(int=5))}, "no such task"),
+        ("change_task", {"task_id": str(UUID(int=5))}, "details"),
+        ("delete_everything", {}, "no such function"),
+    ],
+)
+async def test_bad_forms_do_nothing(
+    store: state_store.StateStore, name: str, arguments: dict[str, Any], words: str
+) -> None:
+    """Missing, invented or extra details are refused, and no task appears."""
+    async with window(store, FakeExecutor()) as w:
+        answer = await w.ask(name, **arguments)
+        assert words in str(answer).lower()
+        assert answer.get("accepted") is not True
+        assert await store.list_tasks() == ()
+
+
+@pytest.mark.asyncio
+async def test_failure_is_explained(store: state_store.StateStore) -> None:
+    """A result that failed gives its reason instead of a report."""
+    async with window(store, FakeExecutor()) as w:
+        job = await w.ask("delegate_to_claude", title="work", objective="x")
+        await w.reach(job["task_id"], "running")
+        task = await store.get_task(UUID(job["task_id"]))
+        (attempt,) = await store.list_attempts(task.id)
+        async with store.transaction("test", uuid4()) as tx:
+            await tx.record_result(
+                models.ExecutionResult(
+                    task_id=task.id,
+                    attempt_id=attempt.id,
+                    revision=1,
+                    success=False,
+                    summary="no",
+                    error="Claude ran out of time",
+                    finished_at=task.created_at,
+                )
+            )
+        answer = await w.ask("check_task", task_id=job["task_id"])
+        assert answer["problem"] == "Claude ran out of time"
+
+
+@pytest.mark.asyncio
+async def test_emergency_and_closing_stop_the_work(
+    store: state_store.StateStore,
+) -> None:
+    """The red button works from another process, and quitting leaves nothing behind."""
+    worker = FakeExecutor()
+    async with window(store, worker) as w:
+        job = await w.ask("delegate_to_claude", title="work", objective="x")
+        await w.reach(job["task_id"], "running")
+        button = engine.PermissionEngine(store)
+        await button.engage_emergency()
+        await w.reach(job["task_id"], "cancelled")
+        refused = await w.ask("delegate_to_claude", title="work", objective="x")
+        assert refused["accepted"] is False
+        await button.reset_emergency()
+        job = await w.ask("delegate_to_claude", title="work", objective="x")
+        await w.reach(job["task_id"], "running")
+    assert worker.running == []
+
+
+def test_folder_rules(tmp_path: Path) -> None:
+    """One ordinary project folder is fine. Home, its parents and secrets are not."""
+    project = Path.home() / "project"
+    project.mkdir()
+    (tmp_path / "link").symlink_to(project)
+    assert delegation.check_folder("~/project") == str(project.resolve())
+    assert delegation.check_folder(str(tmp_path / "link")) == str(project.resolve())
+    (Path.home() / ".ssh").mkdir()
+    for folder, words in (
+        ("~", "home"),
+        ("/", "home"),
+        (str(Path.home().parent), "home"),
+        ("~/gone", "not exist"),
+        ("~/.ssh", "protected"),
+    ):
+        with pytest.raises(delegation.DelegationError, match=words):
+            delegation.check_folder(folder)
+
+
+def test_preparation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Everything is checked before Voi claims that it can hand out work."""
+    project = tmp_path.resolve() / "project"
+    project.mkdir()
+    key = SecretStr("k")
+    monkeypatch.setattr(credentials, "read_credential", lambda _name: key)
+    monkeypatch.setattr(delegation, "find_claude", lambda: "/claude")
+    ready = delegation.prepare(config.ClaudeAgentSettings(folder=str(project)))
+    assert ready == delegation.Setup(str(project), "/claude", key)
+    with pytest.raises(delegation.DelegationError, match="claude-on"):
+        delegation.prepare(config.ClaudeAgentSettings())
+
+
+def test_finding_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Links are followed. No Claude Code or no sandbox means no Claude."""
+    real = tmp_path.resolve() / "real"
+    real.touch()
+    (tmp_path / "claude").symlink_to(real)
+    assert delegation.find_claude(lambda _n: str(tmp_path / "claude")) == str(real)
+    with pytest.raises(delegation.DelegationError, match="not installed"):
+        delegation.find_claude(lambda _n: None)
+    monkeypatch.setattr("voi.agents.sandbox.SANDBOX_EXEC", str(tmp_path / "gone"))
+    with pytest.raises(delegation.DelegationError, match="sandbox"):
+        delegation.find_claude(lambda _n: str(real))
