@@ -1165,6 +1165,38 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-037: Local voice demo with simulated work
+
+- **Timestamp (UTC):** recorded 2026-12-02T15:44:17Z (`date -u`)
+- **Task/step:** Experiment towards F2 and T08, branch `feat/voice-demo`
+- **Status:** Approved (the developer asked for something usable soon)
+- **Decision:**
+  1. `experiments/voice_demo` connects on-device Apple speech recognition to
+     the real orchestrator and database, with spoken replies. The work is
+     simulated and says so. Fixed patterns interpret commands; T06 and T07
+     replace them.
+  2. `src/voi/audio/wake.py` matches a configurable wake phrase
+     (`audio.wake_word`). "voy" and "boy" count as "Voi" (D-035).
+  3. The demo stores tasks in a temporary database that is deleted at the end.
+     The listener uses installed models only and is designed to exit when the
+     demo's pipe closes.
+  4. pytest and mypy can import `experiments/voice_demo` so it is tested.
+- **Evidence:** tests were written first and failed; 671 tests now pass, 99%
+  coverage. Generated audio went through Apple speech, the wake phrase and the
+  engine correctly. A typed run covered queueing, redirection, cancel-all and
+  another wake phrase.
+- **Not tested:** live microphone capture, pause detection, the listener's exit
+  when its pipe closes, and speech output. The agent did not turn on the
+  developer's microphone.
+- **Rationale:** It shows the engine working without keys and before T05, and
+  gathers F2 evidence with the developer's own voice.
+- **Alternatives considered:** Wiring in real work now (rejected: T05 first).
+- **Affected files:** `src/voi/audio/`, `experiments/voice_demo/`,
+  `tests/unit/test_wake.py`, `tests/integration/test_voice_demo.py`,
+  `pyproject.toml`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
