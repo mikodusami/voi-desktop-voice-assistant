@@ -481,6 +481,12 @@ class PermissionEngine:
                 " VALUES (1, ?, ?)",
                 (int(engaged), self._clock().isoformat()),
             )
+            if engaged:
+                # Tear up every approval, answered or not. A "yes" from before the
+                # panic is not a "yes" for after it.
+                await tx.connection.execute(
+                    "UPDATE confirmations SET open = 0 WHERE open = 1"
+                )
             await self._audit(
                 tx,
                 "emergency.engaged" if engaged else "emergency.reset",
