@@ -1245,6 +1245,49 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages.
 
+### D-039: T06 audio and realtime voice; F1 blocked by billing
+
+- **Timestamp (UTC):** recorded 2026-12-02T17:02:45Z (`date -u`)
+- **Task/step:** T06 and F1, branch `feat/t06-voice`
+- **Status:** Approved in advance (D-038). Built and tested with fakes; the real
+  provider and hardware checks are Pending.
+- **Decision:**
+  1. `VoiceSession` runs one conversation over a provider contract.
+     `GeminiProvider` is the only module that imports the Google SDK.
+  2. After microphone audio is lost, every tool call is refused until the next
+     completed turn, so a truncated instruction is never acted on (R03.2).
+  3. Playback holds up to 120 s instead of the 2 s in `docs/LLD.md` section 3,
+     because a model sends speech faster than it is spoken. An interruption
+     empties it and refuses late audio from the old answer.
+  4. Errors that reconnecting cannot fix (credit, key, model) end the
+     conversation at once with a fixed message.
+  5. PortAudio resamples to the device's rate, so NumPy and soxr are not added.
+     `google-genai>=3.6.1` and `sounddevice>=0.5.6` are.
+  6. `voi start --foreground` uses Enter as the development trigger. The model
+     may only list stored tasks and end the conversation until T07.
+  7. Credentials are read from the Keychain only; `.env` is not read by Voi.
+- **Evidence:** 888 tests pass, stable over three runs, 98% coverage. Of 36
+  deliberately broken copies, 32 were caught at first. Tests were added for
+  three; the fourth showed that a check was redundant, and it was removed.
+- **F1 result: BLOCKED.** The developer's key is valid and lists
+  `gemini-3.8-live` and `gemini-4-live`. Opening a session failed with error
+  1011 ("prepayment credits are depleted") on both, and on two older live
+  models. No audio was exchanged, so latency, interruption and tool calls are
+  unmeasured. `uv run pytest -m real_provider -s` repeats the check once credit
+  and the Keychain entry exist. The key was read from `.env` by throwaway
+  scripts and never printed.
+- **Not tested:** a real microphone, speaker, echo behaviour or barge-in time.
+- **Rationale:** Everything that does not need credit or the developer's
+  microphone is done and ready for the real check.
+- **Alternatives considered:** Reading the key from `.env` at runtime (rejected:
+  `docs/SECURITY.md` requires the Keychain).
+- **Affected files:** `src/voi/audio/`, `src/voi/voice/`,
+  `src/voi/runtime/foreground.py`, `src/voi/security/credentials.py`,
+  `src/voi/cli/`, `tests/`, `pyproject.toml`, `uv.lock`, `README.md`,
+  `docs/TESTING.md`, `docs/DECISIONS.md`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message; F1 probe output.
+
 ---
 
 ## Open items
