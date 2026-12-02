@@ -165,8 +165,9 @@ def _close(stream: Any) -> None:
     """
     if stream is None:
         return
-    try:
-        stream.abort()
-        stream.close()
-    except Exception as error:
-        _log.error("closing audio failed: %s", type(error).__name__)
+    # Two separate tries: a failed abort must not leave the device open.
+    for step in (stream.abort, stream.close):
+        try:
+            step()
+        except Exception as error:
+            _log.error("closing audio failed: %s", type(error).__name__)
