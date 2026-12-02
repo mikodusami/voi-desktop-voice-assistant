@@ -154,6 +154,14 @@ class _Reader:
         """Read through ``connection``."""
         self._connection = connection
 
+    @property
+    def connection(self) -> aiosqlite.Connection:
+        """The connection, for stores of other records in the same database.
+
+        In a transaction it can write; otherwise it is read-only.
+        """
+        return self._connection
+
     async def _records(self, sql: str, parameters: Sequence[Any]) -> list[str]:
         """Return the first column of every row.
 
