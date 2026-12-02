@@ -393,7 +393,10 @@ class Orchestrator:
         if not await self._has_room(tx):
             return _refuse("the task queue is full")
         now = self._clock()
-        grant = self._permissions.new_grant(uuid4())
+        try:
+            grant = self._permissions.new_grant(uuid4(), payload.folder)
+        except ValueError:
+            return _refuse("the folder is outside the allowed places")
         task = await tx.add_task(
             Task(
                 id=grant.task_id,
@@ -403,6 +406,7 @@ class Orchestrator:
                 constraints=payload.constraints,
                 priority=payload.priority,
                 executor_id=executor_id,
+                folder=payload.folder,
                 budget=ExecutionBudget(
                     max_duration_seconds=self._settings.default_task_timeout_seconds
                 ),
