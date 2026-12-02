@@ -284,3 +284,102 @@ async def test_announcer_is_quiet_during_a_conversation(
         d.type("")
         await d.saw("Conversation over")
         await eventually(lambda: calls[-1] == "release")
+
+
+class PillBoard:
+    """Pretends to be the line to the Swift app."""
+
+    def __init__(self) -> None:
+        """Start with nothing."""
+        self.standby: bool | None = None
+        self.states: list[str | None] = []
+
+    def set_standby(self, on: bool) -> None:
+        """Remember whether the phrase is waited for."""
+        self.standby = on
+
+    def show_state(self, name: str | None) -> None:
+        """Remember each change of the pill."""
+        if not self.states or self.states[-1] != name:
+            self.states.append(name)
+
+
+@asynccontextmanager
+async def desk_with_pill(
+    store: state_store.StateStore, *failures: provider.ProviderError
+) -> AsyncIterator[tuple[Desk, PillBoard]]:
+    """Run the app with a pretend pill."""
+    made, board = Desk(store, *failures), PillBoard()
+    made.app._line = board  # type: ignore[assignment]
+    running = asyncio.ensure_future(made.app.run(made.lines()))
+    try:
+        await eventually(lambda: board.standby is True)
+        yield made, board
+    finally:
+        made.type("q")
+        async with asyncio.timeout(5):
+            await running
+    assert made.audio.push is None
+
+
+async def test_wake_phrase_starts_one_conversation(
+    store: state_store.StateStore,
+) -> None:
+    """Two wakes and an Enter in the same breath still make one conversation."""
+    async with desk_with_pill(store) as (d, board):
+        d.app.wake()
+        d.app.wake()
+        await d.saw("[connected]")
+        d.app.wake()
+        await asyncio.sleep(0.05)
+        assert len(d.provider.connections) == 1
+        await eventually(lambda: board.states[-1] == "listening")
+
+
+async def test_pill_tells_the_truth(store: state_store.StateStore) -> None:
+    """Each state follows from a fact, and the pill goes away at the end."""
+    async with desk_with_pill(store) as (d, board):
+        d.provider.gate.clear()
+        d.type("")
+        await eventually(lambda: board.states[-1] == "connecting")
+        d.provider.gate.set()
+        await eventually(lambda: board.states[-1] == "listening")
+        line = d.provider.connections[-1]
+        line.emit(provider.InputText("What is running?"))
+        await eventually(lambda: board.states[-1] == "thinking")
+        line.emit(provider.AudioOut(bytes(4800)))
+        await eventually(lambda: board.states[-1] == "speaking")
+        assert d.audio.pull is not None
+        d.audio.pull(4800)
+        await eventually(lambda: board.states[-1] == "listening")
+        d.type("m")
+        await eventually(lambda: board.states[-1] == "muted")
+        d.type("")
+        await eventually(lambda: board.states[-1] is None)
+
+
+async def test_pill_shows_a_failure(store: state_store.StateStore) -> None:
+    """A refused connection is visible, not just printed."""
+    no = provider.ProviderError("no credit", retryable=False)
+    async with desk_with_pill(store, no) as (d, board):
+        d.type("")
+        await eventually(lambda: board.states[-1] == "error")
+
+
+async def test_muting_and_emergency_stop_close_the_ears(
+    store: state_store.StateStore,
+) -> None:
+    """Neither the phrase nor the app gets a say while they are in force."""
+    async with desk_with_pill(store) as (d, board):
+        d.type("m")
+        await eventually(lambda: board.standby is False)
+        d.app.wake()
+        await asyncio.sleep(0.05)
+        assert d.provider.connections == []
+        d.type("m")
+        await eventually(lambda: board.standby is True)
+        await d.permissions.engage_emergency()
+        await eventually(lambda: board.standby is False)
+        d.app.wake()
+        await d.saw("Emergency stop is active")
+        assert d.provider.connections == []
