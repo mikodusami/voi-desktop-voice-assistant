@@ -9,12 +9,14 @@ Requirements: R04, R05.3, R06, R12.1; property P13.
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 from typing import Any, Final
 from uuid import UUID, uuid4, uuid5
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from voi.core import models
+from voi.execution import file_map
 from voi.memory import state_store
 from voi.orchestration import orchestrator
 from voi.voice import provider
@@ -30,8 +32,8 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
     {
         "name": "delegate_to_claude",
         "description": (
-            "Start one background job in which Claude reads and searches a copy of the"
-            " user's chosen code folder and writes a report. It cannot change files,"
+            "Start one background job in which Claude reads and searches a copy of one"
+            " folder and writes a report. It cannot change files,"
             " run anything or browse the web. Call it only when the user clearly asks"
             " for the work to be done, once per separate job."
         ),
@@ -42,6 +44,13 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
                 "objective": {
                     "type": "string",
                     "description": "The whole job in the user's own terms.",
+                },
+                "folder_ticket": {
+                    "type": "string",
+                    "description": (
+                        "The folder's ticket from find_files. Leave it out only if the"
+                        " user has a usual folder and means that one."
+                    ),
                 },
             },
             "required": ["title", "objective"],
@@ -97,6 +106,7 @@ class _Delegate(_Form):
 
     title: models.Title
     objective: models.Text
+    folder_ticket: str | None = Field(default=None, max_length=50)
 
 
 class _Which(_Form):
@@ -115,11 +125,19 @@ class TaskTools:
     """Handles the forms. One per Voi process."""
 
     def __init__(
-        self, store: state_store.StateStore, engine: orchestrator.Orchestrator
+        self,
+        store: state_store.StateStore,
+        engine: orchestrator.Orchestrator,
+        places: file_map.FileMap,
+        usual_folder: str | None = None,
     ) -> None:
-        """Remember the database, for facts, and the orchestrator, for decisions."""
+        """Remember the database, for facts, the orchestrator, for decisions, and the
+        map.
+        """
         self._store = store
         self._engine = engine
+        self._places = places
+        self._usual = usual_folder
         self._run = uuid4()
         self.names = frozenset(tool["name"] for tool in DECLARATIONS)
 
@@ -129,10 +147,7 @@ class TaskTools:
             match call.name:
                 case "delegate_to_claude":
                     job = _Delegate.model_validate(call.arguments)
-                    return await self._send(
-                        call,
-                        models.CreateTask(title=job.title, objective=job.objective),
-                    )
+                    return await self._delegate(call, job)
                 case "check_task":
                     which = _Which.model_validate(call.arguments)
                     return await self._check(which.task_id)
@@ -155,6 +170,28 @@ class TaskTools:
             return {"error": "The details are missing or unusable. Nothing was done."}
         except state_store.RecordNotFoundError:
             return {"error": "There is no such task. Use list_tasks."}
+
+    async def _delegate(
+        self, call: provider.ToolCall, job: _Delegate
+    ) -> Mapping[str, Any]:
+        """Turn the ticket into a folder and ask for the job.
+
+        The answer names the folder, so that Voi can say which one it used.
+        """
+        folder = self._usual
+        if job.folder_ticket is not None:
+            entry = self._places.redeem(job.folder_ticket)
+            folder = entry.path if entry is not None and entry.is_folder else None
+        if folder is None:
+            return {
+                "error": "Nothing was started. Find the folder with find_files first,"
+                " and ask the user if it is not clear which one is meant."
+            }
+        answer = await self._send(
+            call,
+            models.CreateTask(title=job.title, objective=job.objective, folder=folder),
+        )
+        return {**answer, "folder": PurePosixPath(folder).name}
 
     async def _send(
         self, call: provider.ToolCall, payload: models.CommandPayload
