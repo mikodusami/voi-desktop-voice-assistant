@@ -206,7 +206,12 @@ class ConfigError(Exception):
             makes the error picklable and copyable: unpickling calls
             ``ConfigError(*args)``.
         """
-        raise NotImplementedError
+        problems_tuple = tuple(problems)
+        if not problems_tuple:
+            raise ValueError("ConfigError requires at least one problem")
+        super().__init__(path, problems_tuple)
+        self.path = path
+        self.problems = problems_tuple
 
     def __str__(self) -> str:
         """Return a readable message naming the path and every problem.
@@ -228,7 +233,9 @@ class ConfigError(Exception):
             :attr:`problems`, so it carries the same no-secret guarantee as
             the problems themselves.
         """
-        raise NotImplementedError
+        lines = [f"invalid configuration file {self.path}:"]
+        lines.extend(f"  - {problem}" for problem in self.problems)
+        return "\n".join(lines)
 
 
 class _SettingsSection(BaseModel):
