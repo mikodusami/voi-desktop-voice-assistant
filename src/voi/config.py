@@ -77,6 +77,8 @@ Loading is split into three private steps, each testable on its own, which
       D-025.
 """
 
+import os
+import stat
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
@@ -642,7 +644,50 @@ def _read_config_bytes(path: Path) -> bytes | None:
        without ``O_NONBLOCK`` waits until a writer appears, which would hang
        startup.
     """
-    raise NotImplementedError
+    problem: str | None = None
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            problem = "configuration path is a broken symbolic link"
+        elif any(
+            os.path.islink(parent) and not os.path.exists(parent)
+            for parent in path.parents
+        ):
+            problem = "a parent of the configuration path is a broken symbolic link"
+        else:
+            return None
+    except NotADirectoryError:
+        problem = "a parent of the configuration path is not a directory"
+    except OSError:
+        problem = "configuration file could not be read"
+    if problem is not None:
+        raise ConfigError(path, (problem,))
+
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                problem = "configuration path is not a regular file"
+            else:
+                while total <= MAX_CONFIG_BYTES:
+                    chunk = os.read(descriptor, MAX_CONFIG_BYTES + 1 - total)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                if total > MAX_CONFIG_BYTES:
+                    problem = (
+                        f"configuration file is larger than {MAX_CONFIG_BYTES} bytes"
+                    )
+        finally:
+            os.close(descriptor)
+    except OSError:
+        problem = "configuration file could not be read"
+    if problem is not None:
+        raise ConfigError(path, (problem,))
+    return b"".join(chunks)
 
 
 def _parse_toml(data: bytes, path: Path) -> dict[str, Any]:
