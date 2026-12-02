@@ -798,7 +798,18 @@ def _problems_from_validation_error(error: ValidationError) -> tuple[str, ...]:
         bound or the allowed literals.
     :side effects: None.
     """
-    raise NotImplementedError
+    problems: list[str] = []
+    for detail in error.errors(
+        include_url=False, include_context=False, include_input=False
+    ):
+        location = detail["loc"]
+        if detail["type"] == "extra_forbidden":
+            parent = ".".join(str(part) for part in location[:-1]) or "settings"
+            problems.append(f"{parent}: unknown key not allowed")
+        else:
+            dotted = ".".join(str(part) for part in location) or "settings"
+            problems.append(f"{dotted}: {detail['msg']}")
+    return tuple(problems)
 
 
 def load_settings(path: Path) -> VoiSettings:
