@@ -883,6 +883,80 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Test, coverage and mutation runs in this session.
 
+### D-029: Fast mode becomes the current development mode
+
+- **Timestamp (UTC):** recorded 2026-12-02T06:07:51Z (`date -u`); the
+  developer approved fast mode on or before 2026-12-02T06:06:59Z (the
+  `date -u` reading used in the steering heading, committed in `c05eb15`
+  at 2026-12-02T06:07:45Z).
+- **Task/step:** Process; applies from the first fast-mode batch (rest of
+  T01, T02 probes, T03/T04)
+- **Status:** Approved
+- **Decision:** `.kiro/steering/development.md` now names fast mode as
+  the current mode and keeps sections 1 to 7 verbatim under "Strict mode
+  (used when the developer requests it)", with headings moved down one
+  level. In fast mode:
+  - Per function: write it to the file, write its tests (thorough edge
+    cases, proper unit tests, integration tests where components meet),
+    run them and move on. No approval stops between files or functions
+    inside an approved batch; no separate stub, RED or approval phases.
+  - Kept: tests written with each function; one project file per commit
+    with conventional messages, staged by name, hooks on, no push; ruff
+    check, ruff format check, `mypy src tests` and pytest with the
+    coverage gate (90) passing before each commit; concise Sphinx reST
+    docstrings; a log entry for every decision.
+  - Rigor matches risk: full rigor with adversarial tests for permissions,
+    path validation, process supervision, IPC, emergency stop and secret
+    handling; focused tests for plumbing (CLI, doctor, models, wiring)
+    without re-testing library behaviour.
+  - External reviews (Claude Code and Gemini, run by the developer) at
+    milestones only: end of T01, end of T03/T04, and the T08 vertical
+    slice.
+  - Strict-mode sections 4 (concise docstrings) and 5 still apply, and
+    section 7 applies except "Proceeding beyond a developer approval
+    checkpoint" and "Writing production logic before corresponding
+    tests". Sections 1, 2, 3 and 6 are relaxed as listed in the steering
+    file (batch approval instead of per-step approval; Phase 7 gates kept
+    before each commit; explanations in the batch report).
+  - The developer can switch back to strict mode at any time by saying
+    so.
+- **Rationale:** The developer wants to move faster while keeping
+  thorough edge-case, unit and integration testing, without the per-file
+  and per-function approval overhead. Milestone reviews keep an outside
+  check.
+- **Alternatives considered:** Keep strict mode for everything (rejected
+  by the developer as too much overhead for now); drop the
+  one-file-per-commit rule (rejected: it keeps each commit small and
+  reviewable).
+- **Affected files:** `.kiro/steering/development.md` (`c05eb15`);
+  `docs/DECISIONS-LOG.md` (this entry and D-030).
+- **Supersedes / Superseded by:** None (the D-022 and D-026 batch
+  approvals are complete and stay as recorded) / None
+- **Source:** Developer message approving the fast-mode proposal.
+
+### D-030: Commit gates run on the working tree
+
+- **Timestamp (UTC):** 2026-12-02T06:07:51Z (`date -u`)
+- **Task/step:** Process; applies to every fast-mode commit
+- **Status:** Approved (interpretation of D-029)
+- **Decision:** One project file per commit means a source file and its
+  test file land in consecutive commits. The gates (ruff check, ruff
+  format check, `mypy src tests`, pytest with coverage >= 90) are
+  therefore run on the working tree, which contains both files, before
+  each commit. The source commit is immediately followed by its test
+  commit, so the source-only intermediate commit is not independently
+  coverage-gated.
+- **Rationale:** Gating the source-only commit on its own would either
+  fail the coverage gate or force the source and test into one commit,
+  which D-029 keeps separate.
+- **Alternatives considered:** Commit the test file first (rejected: the
+  test commit would fail its imports); commit source and test together
+  (rejected: breaks one file per commit).
+- **Affected files:** None beyond this log.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Orchestrator plan for the first fast-mode batch, applying
+  D-029.
+
 ---
 
 ## Open items
@@ -911,3 +985,8 @@ Resolved items stay listed with the entry that resolved them.
   concurrency probe passes (`docs/FEASIBILITY.md`).
 - Surviving mutant M6 (D-028): dropping `include_input=False` is not
   detected by any test. Decide in review whether a test is wanted.
+- D-029: `AGENTS.md` and the Definition of Done checklist in
+  `.kiro/specs/voi-mvp/tasks.md` still describe the strict lifecycle
+  (stubs, RED, approval after each step). They were left unchanged
+  because updating them was outside the approved scope. Open until the
+  developer decides whether to update them to match fast mode.
