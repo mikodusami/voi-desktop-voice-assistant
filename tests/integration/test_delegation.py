@@ -15,6 +15,7 @@ from voi import config
 from voi.agents import claude
 from voi.conversation import tools
 from voi.core import models
+from voi.execution import file_map
 from voi.memory import state_store
 from voi.runtime import delegation
 from voi.security import credentials, engine
@@ -44,12 +45,20 @@ class Window:
 
 @asynccontextmanager
 async def window(
-    store: state_store.StateStore, worker: FakeExecutor
+    store: state_store.StateStore,
+    worker: FakeExecutor,
+    places: file_map.FileMap | None = None,
+    usual: str | None = "/project",
 ) -> AsyncIterator[Window]:
     """Open the window, and close it properly afterwards."""
     permissions = engine.PermissionEngine(store, claude.grant_template("/project"))
     async with delegation.delegation(
-        store, permissions, config.VoiSettings(), worker
+        store,
+        permissions,
+        config.VoiSettings(),
+        worker,
+        places or file_map.FileMap(["/project"]),
+        usual,
     ) as made:
         yield Window(store, made)
 
@@ -106,6 +115,56 @@ async def test_same_call_twice_is_one_job(store: state_store.StateStore) -> None
         first = await w.ask("delegate_to_claude", "call-1", **job)
         assert await w.ask("delegate_to_claude", "call-1", **job) == first
         assert len(await store.list_tasks()) == 1
+
+
+@pytest.mark.asyncio
+async def test_each_job_gets_only_its_own_folder(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """A ticket becomes a folder, and the grant shrinks to it. Nothing else will do."""
+    base = _project_tree(tmp_path)
+    places = file_map.FileMap([base])
+    (shop,) = places.find("shop", "folder").matches
+    (code,) = places.find("app py", "file").matches
+    permissions = engine.PermissionEngine(store, claude.grant_template(base))
+    async with delegation.delegation(
+        store, permissions, config.VoiSettings(), FakeExecutor(), places
+    ) as made:
+        w = Window(store, made)
+        job = {"title": "work", "objective": "x"}
+        done = await w.ask("delegate_to_claude", folder_ticket=shop.ticket, **job)
+        assert (done["accepted"], done["folder"]) == (True, "shop")
+        (task,) = await store.list_tasks()
+        assert task.folder == f"{base}/shop"
+        async with store.transaction("test", uuid4()) as tx:
+            grant = await permissions._grant_of(tx, task)
+        assert grant is not None
+        assert grant.readable_paths == (f"{base}/shop",)
+
+        for ticket in (code.ticket, "t-00000000", "/diary", None):
+            no = await w.ask("delegate_to_claude", folder_ticket=ticket, **job)
+            assert "Nothing was started" in no["error"]
+        assert len(await store.list_tasks()) == 1
+
+
+def _project_tree(base: Path) -> str:
+    """Create two folders and return their real parent."""
+    for name in ("shop", "diary"):
+        (base / name).mkdir()
+    (base / "shop" / "app.py").touch()
+    return str(base.resolve())
+
+
+@pytest.mark.asyncio
+async def test_folder_outside_the_places_is_refused(
+    store: state_store.StateStore,
+) -> None:
+    """The last line of defence: the permission engine, not the conversation."""
+    async with window(store, FakeExecutor(), usual="/somewhere/else") as w:
+        answer = await w.ask("delegate_to_claude", title="work", objective="x")
+        assert answer["accepted"] is False
+        assert "outside" in answer["reason"]
+        assert await store.list_tasks() == ()
 
 
 @pytest.mark.asyncio
@@ -208,10 +267,9 @@ def test_preparation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     key = SecretStr("k")
     monkeypatch.setattr(credentials, "read_credential", lambda _name: key)
     monkeypatch.setattr(delegation, "find_claude", lambda: "/claude")
-    ready = delegation.prepare(config.ClaudeAgentSettings(folder=str(project)))
-    assert ready == delegation.Setup(str(project), "/claude", key)
-    with pytest.raises(delegation.DelegationError, match="claude-on"):
-        delegation.prepare(config.ClaudeAgentSettings())
+    assert delegation.prepare() == delegation.Setup("/claude", key)
+    wanted = [str(project), "~", str(tmp_path / "gone"), str(project)]
+    assert delegation.check_places(wanted) == (str(project),)
 
 
 def test_finding_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
