@@ -1,9 +1,9 @@
 """The ``voi`` command: Voi's administrative terminal interface.
 
-It provides ``voi doctor``, ``voi version`` (T01), ``voi emergency-stop`` and
-``voi emergency-reset`` (T05). The other commands in comp12
-section 10 are added by the tasks that implement their behaviour, so no
-command here is a placeholder.
+It provides ``voi doctor``, ``voi version`` (T01), ``voi emergency-stop``,
+``voi emergency-reset`` (T05) and ``voi start --foreground`` (T06). The other
+commands in comp12 section 10 are added by the tasks that implement their
+behaviour, so no command here is a placeholder.
 
 .. important::
 
@@ -21,9 +21,11 @@ command here is a placeholder.
 """
 
 import asyncio
+import sys
 from collections.abc import Awaitable, Callable
 from importlib import metadata
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -33,11 +35,13 @@ from voi.cli.diagnostics import (
     has_failures,
     run_diagnostics,
 )
-from voi.memory.database import default_database_path
+from voi.config import ConfigError, default_config_path, load_settings
+from voi.memory.database import DatabaseError, default_database_path
 from voi.memory.state_store import StateStore
+from voi.security.credentials import CredentialError, read_credential
 from voi.security.engine import PermissionEngine
 
-__all__ = ["app", "doctor", "emergency_reset", "emergency_stop", "version"]
+__all__ = ["app", "doctor", "emergency_reset", "emergency_stop", "start", "version"]
 
 app = typer.Typer(
     name="voi",
@@ -136,3 +140,73 @@ def emergency_reset() -> None:
     typer.confirm("Allow Voi to run work again?", abort=True)
     _change_latch(lambda engine: engine.reset_emergency())
     typer.echo("Emergency stop is off. Stopped work was not restarted.")
+
+
+@app.command()
+def start(
+    foreground: Annotated[
+        bool, typer.Option("--foreground", help="Run in this terminal.")
+    ] = False,
+) -> None:
+    """Talk to Voi. Press Enter to start and end a conversation.
+
+    \f
+
+    :param foreground: Required for now; background operation arrives with T12.
+    :raises typer.Exit: With code 1 if Voi cannot start, 2 without the option.
+
+    :side effects: Reads the Gemini key from the Keychain. During a conversation
+        it uses the microphone and sends that audio to Gemini.
+    """
+    if not foreground:
+        typer.echo("Background operation is not available yet. Use: --foreground")
+        raise typer.Exit(code=2)
+    try:
+        settings = load_settings(default_config_path(Path.home()))
+        if settings.voice.model is None:
+            typer.echo("No voice model is set. Add this to config.toml and try again:")
+            typer.echo('[voice]\nmodel = "gemini-3.8-live"')
+            raise typer.Exit(code=1)
+        key = read_credential("GEMINI_API_KEY")
+    except (ConfigError, CredentialError) as error:
+        typer.echo(f"Cannot start: {error}")
+        raise typer.Exit(code=1) from None
+
+    # Imported here so that the other commands stay fast and need no audio.
+    from voi.audio.backend import SoundDeviceBackend
+    from voi.runtime.foreground import (
+        TOOLS,
+        Foreground,
+        load_instruction,
+        typed_commands,
+    )
+    from voi.voice.gemini import GeminiProvider
+    from voi.voice.session import SessionLimits
+
+    model = settings.voice.model
+
+    async def run() -> None:
+        """Open the store and obey typed commands until the user quits."""
+        store = await StateStore.open(default_database_path(Path.home()))
+        try:
+            await Foreground(
+                store,
+                GeminiProvider(key, model, load_instruction(), TOOLS),
+                SoundDeviceBackend(
+                    settings.audio.input_device, settings.audio.output_device
+                ),
+                PermissionEngine(store),
+                typer.echo,
+                limits=SessionLimits(idle=settings.voice.inactivity_timeout_seconds),
+            ).run(typed_commands(sys.stdin.readline))
+        finally:
+            await store.close()
+
+    typer.echo("While a conversation is open, your speech is sent to Google Gemini.")
+    try:
+        asyncio.run(run())
+    except DatabaseError as error:
+        typer.echo(f"Cannot start: {error}")
+        raise typer.Exit(code=1) from None
+    except KeyboardInterrupt:
+        typer.echo("Stopped.")
