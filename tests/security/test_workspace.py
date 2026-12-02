@@ -1,0 +1,102 @@
+"""Attacks on the photocopier (:mod:`voi.agents.workspace`; R13.2, R13.3)."""
+
+import os
+from pathlib import Path
+
+import pytest
+
+from voi.agents import workspace
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """Return an empty project in a place without links."""
+    made = tmp_path.resolve() / "project"
+    made.mkdir()
+    return made
+
+
+@pytest.fixture
+def copy(project: Path) -> Path:
+    """Return the empty folder that receives the copy."""
+    made = project.parent / "copy"
+    made.mkdir()
+    return made
+
+
+def _names(folder: Path) -> list[str]:
+    """Return every file in a folder, relative to it."""
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+
+
+def test_code_is_copied_and_secrets_are_not(project: Path, copy: Path) -> None:
+    """Everything useful arrives. Nothing private, linked or downloaded does."""
+    (project / "src").mkdir()
+    (project / "src" / "a.py").write_text("print('hi')")
+    (project / "README.md").write_text("hello")
+    for name in (".git", "node_modules", ".ssh", "src/.aws"):
+        (project / name).mkdir()
+        (project / name / "file").write_text("SECRET")
+    for name in (".env", ".ENV.local", "server.pem", "src/id_rsa", "credentials.json"):
+        (project / name).write_text("SECRET")
+    outside = project.parent / "outside"
+    outside.mkdir()
+    (outside / "s").write_text("SECRET")
+    (project / "file-link").symlink_to(outside / "s")
+    (project / "folder-link").symlink_to(outside)
+    os.link(outside / "s", project / "hard-link")
+    os.mkfifo(project / "pipe")
+
+    report = workspace.copy_folder(str(project), str(copy))
+
+    assert _names(copy) == ["README.md", "src/a.py"]
+    assert (copy / "src" / "a.py").read_text() == "print('hi')"
+    assert (report.copied, report.left_out, report.size) == (2, 13, 16)
+
+
+def test_limits(project: Path, copy: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Too many files, too many bytes or too deep: refused, not half done."""
+    (project / "a").write_text("12345")
+    (project / "b").write_text("12345")
+    (project / "deep" / "er").mkdir(parents=True)
+    for name, value, words in (
+        ("MAX_FILES", 1, "too big"),
+        ("MAX_TOTAL_BYTES", 9, "too big"),
+        ("_MAX_DEPTH", 1, "deeply"),
+    ):
+        target = copy / name
+        target.mkdir()
+        with monkeypatch.context() as patch:
+            patch.setattr(workspace, name, value)
+            with pytest.raises(workspace.WorkspaceError, match=words):
+                workspace.copy_folder(str(project), str(target))
+
+
+def test_folder_swapped_for_a_link(
+    project: Path, copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that turns into a link after we looked at it leads nowhere."""
+    outside = project.parent / "outside"
+    outside.mkdir()
+    (outside / "s").write_text("SECRET")
+    (project / "sub").mkdir()
+    real = os.lstat
+
+    def swap(path: str) -> os.stat_result:
+        """Report a folder, then replace it."""
+        status = real(path)
+        if path.endswith("/sub"):
+            (project / "sub").rmdir()
+            (project / "sub").symlink_to(outside)
+        return status
+
+    monkeypatch.setattr("voi.agents.workspace.os.lstat", swap)
+    with pytest.raises(workspace.WorkspaceError):
+        workspace.copy_folder(str(project), str(copy))
+    assert _names(copy) == []
+
+
+def test_missing_folder(project: Path, copy: Path) -> None:
+    """A folder that is not there is explained, not a raw error."""
+    with pytest.raises(workspace.WorkspaceError, match="cannot be copied"):
+        workspace.copy_folder(str(project / "gone"), str(copy))
