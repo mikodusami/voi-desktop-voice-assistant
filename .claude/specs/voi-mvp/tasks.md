@@ -8,21 +8,28 @@ Every implementation task must comply with `.claude/rules/development.md`.
 
 A task cannot be marked complete until:
 
-- [ ] File design explained and approved.
-- [ ] Source file created with fully documented stubs.
-- [ ] Source contracts reviewed and approved.
+- [ ] Batch approved by the developer.
+- [ ] Design approved before coding, for permissions, process supervision, emergency stop and agent containment.
 - [ ] Corresponding test file created.
-- [ ] Every applicable method has meaningful tests.
-- [ ] RED phase verified.
-- [ ] Methods implemented incrementally.
-- [ ] GREEN phase verified.
+- [ ] Every applicable method has meaningful tests, written with the method.
 - [ ] Refactoring completed where appropriate.
-- [ ] All relevant tests pass.
+- [ ] All relevant tests pass, including the coverage gate.
 - [ ] Type checking passes.
 - [ ] Linting passes.
 - [ ] Documentation reviewed.
 - [ ] Requirement traceability verified.
+- [ ] Batch explained to the developer.
+- [ ] Milestone review completed, where the task ends a milestone.
 - [ ] Developer grants final approval.
+
+Strict mode, when the developer requests it, additionally requires:
+
+- [ ] File design explained and approved.
+- [ ] Source file created with fully documented stubs.
+- [ ] Source contracts reviewed and approved.
+- [ ] RED phase verified.
+- [ ] Methods implemented incrementally.
+- [ ] GREEN phase verified.
 
 - [ ] 1. T01 — Bootstrap Python 3.12/uv package, minimal CLI, test harness, config and gitignore.
   - Add pytest/pytest-asyncio/Hypothesis; fake providers; secrets excluded; `doctor` reports missing dependencies honestly. Review spec in Claude Code.
