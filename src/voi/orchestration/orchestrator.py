@@ -573,7 +573,15 @@ class Orchestrator:
                     started_at=self._clock(),
                 )
                 running = await tx.start_attempt(task, attempt)
-                break
+                if _remaining_seconds(task, previous) > 0:
+                    break
+                # Out of time before it began, which a redirect can cause. Failing is
+                # legal only for a running task, so it "runs" for zero seconds on
+                # paper and no executor is ever called.
+                await tx.finish_attempt(attempt.id, AttemptStatus.FAILED)
+                await tx.update_task(
+                    running, status=TaskStatus.FAILED, active_attempt_id=None
+                )
             else:
                 return None
         # No await since COMMIT: nobody can cancel the task before it is listed.
