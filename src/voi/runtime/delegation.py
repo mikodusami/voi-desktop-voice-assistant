@@ -9,7 +9,7 @@ Requirements: R05, R09, R13.2, R14.2, R16.
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from voi import config
 from voi.agents import claude, sandbox
 from voi.conversation import tools
+from voi.execution import file_map
 from voi.memory import state_store
 from voi.orchestration import executor, orchestrator
 from voi.runtime import supervisor
@@ -28,6 +29,7 @@ __all__ = [
     "DelegationError",
     "Setup",
     "check_folder",
+    "check_places",
     "delegation",
     "find_claude",
     "make_worker",
@@ -67,24 +69,33 @@ def find_claude(which: Callable[[str], str | None] = shutil.which) -> str:
 
 @dataclass(frozen=True)
 class Setup:
-    """Everything Claude needs, already checked: its folder, its program and the key."""
+    """Everything Claude needs, already checked: its program and the key."""
 
-    folder: str
     program: str
     key: SecretStr
 
 
-def prepare(settings: config.ClaudeAgentSettings) -> Setup:
+def check_places(places: Iterable[str]) -> tuple[str, ...]:
+    """Return the real paths of the places that may be looked in. Bad ones are dropped.
+
+    A place can vanish, such as an unplugged disk. That is no reason not to start.
+    """
+    found: dict[str, None] = {}
+    for place in places:
+        try:
+            found[check_folder(place)] = None
+        except DelegationError:
+            continue
+    return tuple(found)
+
+
+def prepare() -> Setup:
     """Check everything Claude needs before Voi promises anybody anything.
 
     Raises ``DelegationError`` or ``CredentialError``. Both messages are safe to show.
     """
-    if settings.folder is None:
-        raise DelegationError("no folder is chosen; run: voi claude-on FOLDER")
     return Setup(
-        folder=check_folder(settings.folder),
-        program=find_claude(),
-        key=credentials.read_credential("ANTHROPIC_API_KEY"),
+        program=find_claude(), key=credentials.read_credential("ANTHROPIC_API_KEY")
     )
 
 
@@ -94,11 +105,16 @@ async def delegation(
     permissions: engine.PermissionEngine,
     settings: config.VoiSettings,
     worker: executor.TaskExecutor,
+    places: file_map.FileMap,
+    usual_folder: str | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
     At the start, work left by an earlier Voi is checked and never simply run again. At
     the end, everything is stopped, and what could not be proved to stop is recorded.
+
+    ``places`` is the map that turns tickets into folders. ``usual_folder`` is used for
+    a job that names none, if ``voi claude-on`` chose one.
     """
     limits = settings.agents.claude
     made = orchestrator.Orchestrator(
@@ -117,7 +133,7 @@ async def delegation(
     await made.reconcile()
     guard = asyncio.create_task(made.watch_emergency())
     try:
-        yield tools.TaskTools(store, made)
+        yield tools.TaskTools(store, made, places, usual_folder)
     finally:
         guard.cancel()
         await asyncio.gather(guard, return_exceptions=True)
@@ -137,7 +153,6 @@ def make_worker(
         permissions,
         settings,
         setup.key,
-        setup.folder,
         setup.program,
         reports,
     )
