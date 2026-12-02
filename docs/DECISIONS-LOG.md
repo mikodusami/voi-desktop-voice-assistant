@@ -1708,6 +1708,39 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages.
 
+### D-054: A live computer panel in the Swift app
+
+- **Timestamp (UTC):** recorded 2026-12-02T23:22:54Z (`date -u`)
+- **Task/step:** T15, first part, branch `feat/t15-panel`
+- **Status:** Approved (developer: "I want the swif tapp to contain like a diagnosis of
+  the computer including the acitivyt occuring, wifi signal live, and more as long as
+  it doesnt take a lot of computer power and memoery"). Final approval Pending.
+- **Decision:**
+  1. The panel shows processor, cores, memory, graphics, Wi-Fi signal, network speed,
+     battery, heat, free disk, uptime, the busiest of the user's apps and Voi's newest
+     jobs. Unknown values read "n/a". Trouble has a word as well as a colour.
+  2. Nothing is measured while it is hidden. It lets clicks through and cannot take the
+     keyboard.
+  3. Gemini can only open or close it (`show_computer_panel`). It never gets the numbers.
+  4. The app now starts whenever it is built, and asks for the microphone only when wake
+     listening needs it. This widens D-052, where it started only with wake listening.
+- **Evidence:** 1097 tests pass, 98% coverage. A download limited to about 5 MB/s read as
+  5.6 MB/s. Disk size, memory size and core count agree with macOS. Measured cost: 0% of
+  one core hidden, 1.3% open, 62 MB. The focus test covers the pill and the panel.
+- **Test fixed:** `test_nonsense_is_hung_up_on` failed once, because the pretend app was
+  garbage-collected. A forced collection reproduced it; 15 more runs passed.
+- **Not verified:** the panel on a small screen (it is about 790 points high), on a Mac
+  with a battery, in full-screen apps, or opened by a real spoken request.
+- **Not built:** Mute and STOP controls, microphone name and level, and answer delay
+  (T15). The STOP design still needs approval.
+- **Alternatives considered:** Sending the numbers to Gemini so that it can talk about
+  them (left for the developer to decide, because they would go to Google).
+- **Affected files:** `macos/Sources/`, `src/voi/ipc/companion.py`, `src/voi/runtime/`,
+  `src/voi/cli/app.py`, `src/voi/voice/chat_only.md`, `tests/`, `docs/`,
+  `.claude/specs/voi-mvp/`, `README.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message; test output.
+
 ---
 
 ## Open items
