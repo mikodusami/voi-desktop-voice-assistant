@@ -120,6 +120,26 @@ async def test_working_or_muted_microphone_is_not_reported(
             assert not any("mic-check" in line for line in d.shown)
 
 
+async def test_interrupted_answer_does_not_leak_into_the_next(
+    store: state_store.StateStore,
+) -> None:
+    """A cut-off sentence gets its own line instead of haunting the next answer."""
+    async with desk(store) as d:
+        d.type("")
+        await d.saw("[connected]")
+        line = d.provider.connections[-1]
+        line.emit(provider.OutputText("Once upon"), provider.Interrupted())
+        line.emit(provider.OutputText("Sure."), provider.TurnComplete())
+        await d.saw("Voi: Sure.")
+        assert "Voi (cut off): Once upon" in d.shown
+
+        line.emit(provider.OutputText("Bye for"))
+        await eventually(lambda: d.app._said == ["Bye for"])
+        d.type("")
+        await d.saw("Voi (cut off): Bye for")
+        assert d.app._said == []
+
+
 async def test_mute_command(store: state_store.StateStore) -> None:
     """``m`` closes and reopens the microphone, and other input is harmless."""
     async with desk(store) as d:
