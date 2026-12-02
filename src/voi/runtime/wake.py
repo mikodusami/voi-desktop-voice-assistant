@@ -1,4 +1,4 @@
-"""Finds and starts the Swift app that listens for "Hey Voi".
+"""Finds and starts the Swift app: the pill, the panel and, if allowed, "Hey Voi".
 
 Requirements: R01, R17.2, R17.7.
 """
@@ -8,7 +8,7 @@ import platform
 from pathlib import Path
 from typing import Final
 
-__all__ = ["WakeError", "find_app", "socket_path", "start_app"]
+__all__ = ["WakeError", "find_app", "is_built", "socket_path", "start_app"]
 
 _OPEN: Final[str] = "/usr/bin/open"
 
@@ -33,6 +33,15 @@ def find_app(root: Path = Path(__file__).parents[3]) -> Path:
     if not (app / "Contents" / "MacOS" / "Voi").is_file():
         raise WakeError("the app is not built; run: scripts/build_companion.sh")
     return app
+
+
+def is_built() -> bool:
+    """Whether the app can be used on this Mac."""
+    try:
+        find_app()
+    except WakeError:
+        return False
+    return True
 
 
 async def start_app(app: Path, socket: Path, *extra: str) -> None:
