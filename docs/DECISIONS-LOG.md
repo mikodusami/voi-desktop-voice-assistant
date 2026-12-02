@@ -1041,6 +1041,53 @@ Verified time sources:
 - **Supersedes / Superseded by:** None (resolves the D-029 open item) / None
 - **Source:** Developer message.
 
+### D-034: T03 models, transitions, state store and event bus
+
+- **Timestamp (UTC):** recorded 2026-12-02T15:13:30Z (`date -u`)
+- **Task/step:** T03, branch `feat/t03-state-store`
+- **Status:** Approved as a batch; the design choices below await the Gemini
+  review. **ADR candidate** (items 1, 2 and 3).
+- **Decision:**
+  1. Tables store the full record as JSON plus the columns SQL needs for
+     constraints and lookups, not one column per field (comp9 section 6 is
+     preliminary).
+  2. The event bus only wakes subscribers, which read committed events from
+     the store by sequence. It has no per-subscriber `asyncio.Queue` (comp1
+     section 11), so a slow subscriber cannot lose events or grow memory.
+     Delivery is in order and at least once, as `docs/LLD.md` requires.
+  3. `permission_grant_id` and `context_id` are optional and have no foreign
+     key until T05 and T10 add their tables. T05 must make the grant
+     mandatory.
+  4. `BLOCKED -> QUEUED` is allowed (`docs/LLD.md` section 2; comp1 omits
+     it). `INTERRUPTED` can only go to `QUEUED`, so cancelling an interrupted
+     task takes two steps in T04.
+  5. A task releases its active attempt only once that attempt is recorded as
+     ended. An attempt that cannot be verified stays `RUNNING` and keeps its
+     capacity reservation.
+  6. Results are always kept with their attempt and change the task only if
+     the attempt, revision and status are current and no redirect is pending.
+  7. COMMIT, ROLLBACK and BEGIN finish even if the caller is cancelled. Reads
+     use a separate read-only connection and see committed state only.
+  8. Only commands that change tasks are modelled. Permission, mute and other
+     types arrive with their tasks. `aiosqlite>=0.22.1` was added.
+- **Evidence:** ruff, ruff format and `mypy src tests` clean; all tests pass.
+  Failure and cancellation were injected at every SQL statement of a task
+  completion, and a process was killed inside a transaction. Of 15 deliberately
+  broken copies, the tests first caught 13. "BEGIN not shielded" is now caught
+  by an added test. "No active-attempt fence" survives because the database
+  already allows one running attempt per task; the check stays as defence in
+  depth.
+- **Rationale:** Enforcing the rules in the only writer means no later
+  component can commit an illegal change.
+- **Alternatives considered:** One column per field (more mapping code, no
+  query needs it yet); bounded queues with replay on overflow (two delivery
+  paths instead of one).
+- **Affected files:** `src/voi/core/`, `src/voi/memory/`, `src/voi/events/`,
+  `tests/unit/test_core_models.py`, `tests/property/`, `tests/integration/`,
+  `pyproject.toml`, `uv.lock`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message ("start T03").
+
 ---
 
 ## Open items
