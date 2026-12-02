@@ -7,7 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from voi.cli.settings_file import _with_microphone, save_microphone
+from voi.cli.settings_file import _with_setting, save_microphone, save_setting
 from voi.config import MAX_CONFIG_BYTES, ConfigError, load_settings
 from voi.security.files import FileAccessError
 
@@ -138,6 +138,21 @@ def test_folder_that_cannot_be_created(
 @given(st.text(st.characters(exclude_characters="\x7f", exclude_categories=["Cs"])))
 def test_any_device_name_survives(name: str) -> None:
     """Quotes, backslashes and line breaks in a name cannot add settings."""
-    assert tomllib.loads(_with_microphone("", name)) == {
+    assert tomllib.loads(_with_setting("", "audio", "input_device", name)) == {
         "audio": {"input_device": name}
     }
+
+
+def test_nested_setting(tmp_path: Path) -> None:
+    """A setting two tables deep is added, then changed, without touching others."""
+    path = tmp_path / "config.toml"
+    path.write_text('[agents.claude] # mine\nmax_turns = 5\n\n[voice]\nmodel = "m"\n')
+
+    save_setting(path, "agents.claude", "enabled", True)
+    save_setting(path, "agents.claude", "enabled", False)
+    save_setting(path, "agents.claude", "folder", "/a")
+
+    saved = load_settings(path)
+    assert (saved.agents.claude.enabled, saved.agents.claude.folder) == (False, "/a")
+    assert (saved.agents.claude.max_turns, saved.voice.model) == (5, "m")
+    assert path.read_text().count("enabled") == 1
