@@ -86,6 +86,7 @@ class Companion:
         self._capture = 0
         self._delivering = 0
         self._state: str | None = None
+        self._jobs: list[dict[str, Any]] = []
 
     @property
     def is_connected(self) -> bool:
@@ -180,6 +181,17 @@ class Companion:
             self._state = name
             self._send({"type": "state", "name": name})
 
+    def show_panel(self, visible: bool) -> bool:
+        """Open or close the computer panel. ``False`` means the app is not there."""
+        self._send({"type": "panel", "visible": visible})
+        return self.is_connected
+
+    def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
+        """Update the job list on the panel. Only changes are sent."""
+        if jobs != self._jobs:
+            self._jobs = jobs
+            self._send({"type": "jobs", "jobs": jobs})
+
     # ------------------------------------------------------------------
     # The line itself
     # ------------------------------------------------------------------
@@ -231,6 +243,7 @@ class Companion:
             self._delivering = 0
             self._send_standby()
             self._send({"type": "state", "name": self._state})
+            self._send({"type": "jobs", "jobs": self._jobs})
             pinging = asyncio.create_task(self._ping())
             while True:
                 self._receive(*await protocol.read(reader))
