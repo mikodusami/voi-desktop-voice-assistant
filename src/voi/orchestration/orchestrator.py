@@ -61,6 +61,7 @@ from voi.memory.state_store import (
     Transaction,
 )
 from voi.orchestration.executor import CancellationToken, ExecutorPolicy
+from voi.security.engine import PermissionEngine
 
 __all__ = ["CommandResult", "Orchestrator"]
 
@@ -147,6 +148,7 @@ class Orchestrator:
         executors: Mapping[str, ExecutorPolicy],
         default_executor: str,
         settings: OrchestrationSettings,
+        permissions: PermissionEngine,
         *,
         grace_seconds: float = 5.0,
         force_seconds: float = 2.0,
@@ -158,6 +160,8 @@ class Orchestrator:
         :param executors: Executors by ID.
         :param default_executor: Used when a request names none.
         :param settings: Capacity, queue and time limits.
+        :param permissions: Issues each task's grant and holds the emergency
+            latch.
         :param grace_seconds: How long an execution may take to stop by itself.
         :param force_seconds: How long a forced, verified stop may take.
         :param clock: Returns the current aware time; replaced in tests.
@@ -169,6 +173,7 @@ class Orchestrator:
         self._executors = dict(executors)
         self._default_executor = default_executor
         self._settings = settings
+        self._permissions = permissions
         self._grace = grace_seconds
         self._force = force_seconds
         self._clock = clock
@@ -233,6 +238,63 @@ class Orchestrator:
                 _log.error("attempt not reconciled: %s", type(error).__name__)
         await self._pump()
 
+    async def revoke_permission(self, task_id: UUID) -> CommandResult:
+        """Withdraw a task's authority and cancel it (R12.3).
+
+        :param task_id: The task's identity.
+        :returns: The result of the cancellation. The grant is revoked even if
+            the task had already ended.
+        :raises voi.memory.state_store.RecordNotFoundError: If it is unknown.
+        """
+        return await asyncio.shield(self._spawn(self._revoke(task_id)))
+
+    async def _revoke(self, task_id: UUID) -> CommandResult:
+        """Revoke and cancel in one transaction, then signal the execution."""
+        async with self._store.transaction("orchestrator", uuid4()) as tx:
+            task = await tx.get_task(task_id)
+            await self._permissions.revoke_grant(tx, task)
+            result = await self._cancel(tx, task)
+        await self._signal_cancelling()
+        await self._pump()
+        return result
+
+    async def emergency_stop(self) -> None:
+        """Block all new work and stop every execution (R14.2).
+
+        Works without any network. Executions are told to stop even if the
+        database cannot be written. Only a local reset allows work again.
+        """
+        await asyncio.shield(self._spawn(self._emergency_stop()))
+
+    async def _emergency_stop(self) -> None:
+        """Engage the latch, cancel stored tasks and signal every execution."""
+        try:
+            await self._permissions.engage_emergency()
+            async with self._store.transaction("emergency", uuid4()) as tx:
+                await self._cancel_all(tx)
+        except Exception as error:
+            _log.error("emergency stop not recorded: %s", type(error).__name__)
+        finally:
+            for execution in self._executions.values():
+                execution.token.cancel()
+
+    async def watch_emergency(self, interval_seconds: float = 0.25) -> None:
+        """Stop everything whenever another process engages the latch.
+
+        ``voi emergency-stop`` writes the latch to the database, so it needs
+        neither the voice connection nor a reply from this process. Run this
+        until shutdown.
+
+        :param interval_seconds: How often the latch is read.
+        """
+        handled = False
+        while True:
+            engaged = await self._permissions.emergency_engaged()
+            if engaged and not handled:
+                await self.emergency_stop()
+            handled = engaged
+            await asyncio.sleep(interval_seconds)
+
     async def shutdown(self) -> None:
         """Refuse new work, stop every execution and record how each one ended.
 
@@ -263,6 +325,10 @@ class Orchestrator:
 
         async def apply(transaction: Transaction) -> dict[str, JsonValue]:
             """Dispatch on the payload type inside the command's transaction."""
+            if not isinstance(
+                payload, CancelTask | CancelAllTasks
+            ) and await self._permissions.emergency_engaged(transaction):
+                return _refuse("emergency stop is active").model_dump(mode="json")
             match payload:
                 case CreateTask():
                     result = await self._create(transaction, payload)
@@ -327,9 +393,11 @@ class Orchestrator:
         if not await self._has_room(tx):
             return _refuse("the task queue is full")
         now = self._clock()
+        grant = self._permissions.new_grant(uuid4())
         task = await tx.add_task(
             Task(
-                id=uuid4(),
+                id=grant.task_id,
+                permission_grant_id=grant.id,
                 title=payload.title,
                 objective=payload.objective,
                 constraints=payload.constraints,
@@ -342,6 +410,7 @@ class Orchestrator:
                 updated_at=now,
             )
         )
+        await self._permissions.add_grant(tx, grant)
         return _accept(task)
 
     async def _modify(
@@ -430,6 +499,8 @@ class Orchestrator:
             return _refuse(f"a {task.status} task cannot be retried", task)
         if task.active_attempt_id is not None:
             return _refuse("its execution has not been verified as stopped", task)
+        if await self._permissions.grant_seconds_left(tx, task) <= 0:
+            return _refuse("its permission has expired or was revoked", task)
         if _remaining_seconds(task, await tx.list_attempts(task.id)) <= 0:
             return _refuse("the task's time budget is used up", task)
         if not await self._has_room(tx):
@@ -476,6 +547,8 @@ class Orchestrator:
             live = await tx.list_live()
             if self._closing or len(live) >= self._settings.max_concurrent_tasks:
                 return None
+            if await self._permissions.emergency_engaged(tx):
+                return None
             in_use = Counter(task.executor_id for task in live)
             queue = sorted(
                 await tx.list_queue(), key=lambda task: _PRIORITY_ORDER[task.priority]
@@ -486,6 +559,9 @@ class Orchestrator:
                     policy.max_concurrent is not None
                     and in_use[task.executor_id] >= policy.max_concurrent
                 ):
+                    continue
+                authority = await self._permissions.grant_seconds_left(tx, task)
+                if authority <= 0:
                     continue
                 previous = await tx.list_attempts(task.id)
                 attempt = ExecutionAttempt(
@@ -503,7 +579,8 @@ class Orchestrator:
         # No await since COMMIT: nobody can cancel the task before it is listed.
         execution = _Execution(attempt, policy)
         self._executions[attempt.id] = execution
-        limit = _remaining_seconds(task, previous)
+        # An execution must not outlive the permission it runs under (R12.3).
+        limit = min(_remaining_seconds(task, previous), authority)
         if policy.attempt_timeout_seconds is not None:
             limit = min(limit, policy.attempt_timeout_seconds)
         return execution, running, max(limit, 0.0)
