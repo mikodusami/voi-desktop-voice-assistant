@@ -1,0 +1,120 @@
+// The little pill that shows what Voi is doing.
+//
+// It floats above everything, ignores clicks and never takes your keyboard. It shows what
+// Python reported and nothing it made up. The bars are your real microphone level.
+
+import AppKit
+import SwiftUI
+
+enum PillState: String, CaseIterable {
+    case connecting, listening, thinking, speaking, muted, error
+
+    var label: String {
+        switch self {
+        case .connecting: "Connecting"
+        case .listening: "Listening"
+        case .thinking: "Thinking"
+        case .speaking: "Speaking"
+        case .muted: "Muted"
+        case .error: "Problem"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .connecting: "dot.radiowaves.left.and.right"
+        case .listening: "waveform"
+        case .thinking: "ellipsis"
+        case .speaking: "speaker.wave.2.fill"
+        case .muted: "mic.slash.fill"
+        case .error: "exclamationmark.triangle.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .connecting, .thinking: .orange
+        case .listening: .green
+        case .speaking: .blue
+        case .muted: .gray
+        case .error: .red
+        }
+    }
+}
+
+@MainActor
+final class PillModel: ObservableObject {
+    @Published var state = PillState.connecting
+    @Published var level: CGFloat = 0
+}
+
+struct PillView: View {
+    @ObservedObject var model: PillModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: model.state.symbol)
+                .foregroundStyle(model.state.color)
+                .frame(width: 20)
+            Text(model.state.label).font(.system(size: 13, weight: .semibold))
+            if model.state == .listening {
+                HStack(spacing: 3) {
+                    ForEach(0..<5, id: \.self) { bar in
+                        let shape: CGFloat = [0.5, 0.8, 1, 0.8, 0.5][bar]
+                        Capsule().fill(model.state.color)
+                            .frame(width: 3, height: 4 + 14 * min(model.level * 3, 1) * shape)
+                    }
+                }
+                .frame(height: 18)
+                .animation(.easeOut(duration: 0.1), value: model.level)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 38)
+        .background(Capsule().fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay(Capsule().strokeBorder(model.state.color.opacity(0.5)))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Voi: \(model.state.label)")
+    }
+}
+
+@MainActor
+final class Pill {
+    let model = PillModel()
+    private let panel: NSPanel
+    private let host: NSHostingView<PillView>
+
+    init() {
+        host = NSHostingView(rootView: PillView(model: model))
+        panel = NSPanel(
+            contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.contentView = host
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    }
+
+    /// Nil hides it.
+    func show(_ state: PillState?) {
+        guard let state else {
+            panel.orderOut(nil)
+            return
+        }
+        model.state = state
+        let size = host.fittingSize
+        if let screen = NSScreen.main?.visibleFrame {
+            panel.setFrame(
+                NSRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 10, width: size.width, height: size.height),
+                display: true)
+        }
+        panel.orderFrontRegardless()  // Shows it without activating the app.
+    }
+
+    var isVisible: Bool { panel.isVisible }
+    var hasKeyboard: Bool { panel.isKeyWindow || NSApp.isActive }
+}
