@@ -1741,6 +1741,33 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message; test output.
 
+### D-055: Panel redesign, optional location, honest heat, and the live work map
+
+- **Timestamp (UTC):** recorded 2026-12-02T23:34:30Z (`date -u`)
+- **Task/step:** T15 (first part) and the new T16, branch `feat/t15-panel`
+- **Status:** Items 1 to 3 Approved (developer messages). Item 4 Approved as a goal, not
+  built. Final approval Pending.
+- **Decision:**
+  1. The panel is a wide, calm card in white or dark, inspired by finance apps. It uses no
+     other company's name, logo or text. It can be dragged and closed.
+  2. The heat reading is macOS's own thermal state. "Cool" claimed more than it says, so
+     the words are now Normal, Raised, High and Critical, with a note that they are not
+     degrees.
+  3. Location is optional and asked only from the menu, to show the Wi-Fi name.
+  4. The end goal is a live map of all background work (R17.9, T16).
+- **Evidence:** both blues pass the contrast check on their own surface. The panel was
+  drawn and inspected in light, dark and trouble states. Thermal pressure from
+  `notifyutil` was 0 when the app's level was nominal. Cost: 0% of one core hidden,
+  0.65% open, 65 MB. The focus, self and vitals tests pass.
+- **Not verified:** the location question and the Wi-Fi name after it, dragging, the
+  close button, the appearance menu, higher heat levels on a really hot Mac.
+- **Alternatives considered:** Private Apple interfaces for degrees (rejected: they can
+  change or vanish with any update).
+- **Affected files:** `macos/`, `.claude/specs/voi-mvp/`, `docs/`.
+- **Supersedes / Superseded by:** the click-through panel and the missing Wi-Fi name of
+  D-054 / None
+- **Source:** Developer messages; test output.
+
 ---
 
 ## Open items
