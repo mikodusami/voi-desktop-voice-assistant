@@ -1197,6 +1197,54 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-038: T05 permissions, files, processes and emergency stop
+
+- **Timestamp (UTC):** recorded 2026-12-02T16:50:26Z (`date -u`)
+- **Task/step:** T05, branch `feat/t05-security`
+- **Status:** Approved. The developer approved the T05 design, and approved all
+  T05 and T06 decisions in advance. T07 (agent containment) is not covered.
+- **Decision:**
+  1. Every task gets one grant, created in the same transaction from a local
+     template that allows nothing by default. Tasks without a usable grant do
+     not start, and an execution is stopped when its grant expires. This closes
+     the condition in ADR-25.
+  2. Each authorisation is decided and audited in one transaction. Any failure
+     is a denial. The audit log never stores paths, arguments or content.
+  3. Consequential or sensitive operations need a single-use approval for the
+     exact operation, valid for 60 s. Sensitive ones need the terminal. A
+     spoken approval is refused while several are pending.
+  4. File tools open paths with `O_NOFOLLOW_ANY`, refuse hard links and
+     credential locations (including `.git`), and write atomically against an
+     expected content hash.
+  5. Commands are fixed templates with no shell and a minimal environment.
+     Stops are verified by an empty process group and closed output. A recorded
+     process is signalled only if its PID and start time match.
+  6. `voi emergency-stop` stores a latch that a running Voi polls; it needs no
+     network or reply. `voi emergency-reset` asks for confirmation.
+  7. `PermissionScope` (comp10 section 4) is omitted: only task grants exist.
+- **Evidence:** 796 tests pass, stable over three runs, 99% coverage. They
+  include path swapping during 5,000 reads and real processes that ignore
+  SIGTERM, leave children or escape. The tests found two bugs: an escaped child
+  hid its parent's exit for a minute, and reading a folder raised a raw error.
+  Of 36 deliberately broken copies, 30 were caught at first and all 36 after
+  adding tests.
+- **Incident:** a test left over from before `emergency-stop` existed ran the
+  new command against the developer's real home folder. It created
+  `~/Library/Application Support/Voi/voi.sqlite3` with the latch engaged.
+  The folder did not exist before and the database held no tasks; both were
+  removed. `tests/conftest.py` now gives every test a temporary home.
+- **Limits:** a process that starts its own session and closes its output cannot
+  be seen. None of this contains a running external program (F6).
+- **Rationale:** Real work must not be possible without these checks.
+- **Alternatives considered:** psutil for process identity (rejected: one macOS
+  call is enough and adds no dependency).
+- **Affected files:** `src/voi/security/`, `src/voi/runtime/`,
+  `src/voi/memory/`, `src/voi/orchestration/orchestrator.py`,
+  `src/voi/cli/app.py`, `experiments/voice_demo/demo.py`, `tests/`,
+  `pyproject.toml`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages.
+
 ---
 
 ## Open items
