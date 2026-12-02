@@ -11,6 +11,7 @@ Who answers what:
 - ``mic-check`` and ``choose-mic``: "hello? is this thing on?"
 - ``claude-on`` and ``claude-off``: let Claude out of its box, or put it back.
 - ``wake-on`` and ``wake-off``: "Hey Voi", or a bit of peace.
+- ``places``: where Voi may look for your files.
 - ``start``: the actual talking.
 
 If a command is not finished, it is not here. No fake buttons.
@@ -53,6 +54,7 @@ __all__ = [
     "emergency_reset",
     "emergency_stop",
     "mic_check",
+    "places",
     "start",
     "version",
     "wake_off",
@@ -298,6 +300,67 @@ def claude_off() -> None:
     typer.echo("Claude is off. Restart Voi if it is running.")
 
 
+@app.command()
+def places() -> None:
+    """Choose where Voi may look for files.
+
+    \f
+
+    ``voi start`` asks the same question once. This is for changing your mind.
+    """
+    _ask_about_places()
+
+
+def _ask_about_places() -> tuple[str, ...]:
+    """Ask once where Voi may look, save the answer and return the places.
+
+    The first yes also switches Claude on, and the question says what that means. A no
+    is saved too, so Voi does not nag. If there is nobody to ask, or the answer cannot
+    be saved, the answer is "nowhere", for now.
+    """
+    from voi.runtime import delegation
+
+    usual = [f"~/{name}" for name in ("Projects", "Documents", "Desktop")]
+    chosen = [place for place in usual if Path(place).expanduser().is_dir()]
+    typer.echo("May Voi look for files in these places, when you ask it to?")
+    typer.echo(f"  {', '.join(chosen) or '(none found)'}")
+    typer.echo("It can look, not change. Matching names and files you ask about go to")
+    typer.echo("Google. If you ask for work on a project, Claude gets a copy of that")
+    typer.echo("one folder, which goes to Anthropic and is billed to your API key.")
+    typer.echo("Known secret files are left out.")
+    try:
+        answer = typer.prompt(
+            "Press Enter for yes, type n for no, or type folders with commas between",
+            default="yes",
+            show_default=False,
+        ).strip()
+    except typer.Abort:
+        typer.echo("")
+        return ()
+    if answer.casefold() in {"n", "no"}:
+        chosen = []
+    elif answer.casefold() not in {"y", "yes"}:
+        chosen = []
+        for place in filter(None, (part.strip() for part in answer.split(","))):
+            try:
+                delegation.check_folder(place)
+                chosen.append(place)
+            except delegation.DelegationError as error:
+                typer.echo(f"Left out {place}: {error}")
+    path = config.default_config_path(Path.home())
+    try:
+        first_time = config.load_settings(path).files.places is None
+        settings_file.save_setting(path, "files", "places", chosen)
+        # Only the first time: a later "voi claude-off" must stay off.
+        if chosen and first_time:
+            settings_file.save_setting(path, "agents.claude", "enabled", True)
+    except (config.ConfigError, files.FileAccessError) as error:
+        typer.echo(f"The answer was not saved: {error}")
+        return ()
+    typer.echo("Saved. Change it any time with: voi places")
+    return tuple(chosen)
+
+
 @app.command("wake-on")
 def wake_on() -> None:
     """Let "Hey Voi" start a conversation while Voi is running.
@@ -393,8 +456,9 @@ def start(
     from voi.agents import claude
     from voi.audio import companion as audio_companion
     from voi.audio import wake as audio_wake
-    from voi.conversation import tools
+    from voi.conversation import file_tools, tools
     from voi.events import bus as event_bus
+    from voi.execution import file_map
     from voi.ipc import companion
     from voi.notifications import announcer
     from voi.notifications import voice as local_voice
@@ -412,10 +476,22 @@ def start(
     model = settings.voice.model
     limits = settings.agents.claude
     helper: delegation.Setup | None = None
-    if limits.enabled:
+    if settings.files.places is None:
+        spots = delegation.check_places(_ask_about_places())
+        # Read again, because a yes may just have switched Claude on.
+        limits = config.load_settings(
+            config.default_config_path(Path.home())
+        ).agents.claude
+    else:
+        spots = delegation.check_places(settings.files.places)
+    usual = delegation.check_places([limits.folder] if limits.folder else [])
+    allowed = file_map.FileMap(tuple(dict.fromkeys(spots + usual)))
+    if allowed.places:
+        typer.echo(f"Voi may look in: {', '.join(allowed.places)}")
+    if allowed.places and limits.enabled:
         try:
-            helper = delegation.prepare(limits)
-            typer.echo(f"Claude is on. It may read a copy of: {helper.folder}")
+            helper = delegation.prepare()
+            typer.echo("Claude is on. Each job gets a copy of one folder only.")
         except (delegation.DelegationError, credentials.CredentialError) as error:
             typer.echo(f"Claude is unavailable, so this is chat only: {error}")
 
@@ -428,7 +504,7 @@ def start(
         location = database.default_database_path(Path.home())
         store = await state_store.StateStore.open(location)
         permissions = engine.PermissionEngine(
-            store, claude.grant_template(helper.folder) if helper else None
+            store, claude.grant_template(*allowed.places) if helper else None
         )
         tasks: tools.TaskTools | None = None
         try:
@@ -442,7 +518,14 @@ def start(
                         location.parent / "reports",
                     )
                     tasks = await running.enter_async_context(
-                        delegation.delegation(store, permissions, settings, worker)
+                        delegation.delegation(
+                            store,
+                            permissions,
+                            settings,
+                            worker,
+                            allowed,
+                            usual[0] if usual else None,
+                        )
                     )
                 bus = event_bus.EventBus(store.events_after)
                 store.set_commit_listener(bus.notify)
@@ -461,6 +544,10 @@ def start(
                 offered = runtime_foreground.TOOLS
                 if tasks:
                     offered += tools.DECLARATIONS
+                looking: file_tools.FileTools | None = None
+                if allowed.places:
+                    looking = file_tools.FileTools(allowed, permissions)
+                    offered += file_tools.DECLARATIONS
                 microphone: backend.AudioBackend = backend.SoundDeviceBackend(
                     settings.audio.input_device, settings.audio.output_device
                 )
@@ -481,7 +568,10 @@ def start(
                             )
                         )
                         await runtime_wake.start_app(bundle, socket)
-                        offered += (runtime_foreground.PANEL_TOOL,)
+                        offered += (
+                            runtime_foreground.PANEL_TOOL,
+                            runtime_foreground.VITALS_TOOL,
+                        )
                         if waking:
                             microphone = audio_companion.CompanionAudio(
                                 line, microphone
@@ -500,7 +590,8 @@ def start(
                         key,
                         model,
                         runtime_foreground.load_instruction(
-                            can_delegate=tasks is not None
+                            can_delegate=tasks is not None,
+                            can_look=looking is not None,
                         ),
                         offered,
                     ),
@@ -514,6 +605,7 @@ def start(
                     announcer=herald,
                     line=line,
                     wake_enabled=waking,
+                    looking=looking,
                 )
                 await stage.run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
