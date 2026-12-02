@@ -14,7 +14,7 @@ Voi is a voice-native macOS intelligence layer for concurrent human–AI work. S
 ## Documentation map
 - [Vision](docs/VISION.md): problem, target experience and non-goals.
 - [PRD](docs/PRD.md): scope, priorities and product metrics.
-- [Requirements](.claude/specs/voi-mvp/requirements.md): normative acceptance criteria (R01–R16).
+- [Requirements](.claude/specs/voi-mvp/requirements.md): normative acceptance criteria (R01–R17).
 - [Architecture](docs/ARCHITECTURE.md) and [LLD](docs/LLD.md): technical contracts.
 - [Design](.claude/specs/voi-mvp/design.md): correctness properties and traceability.
 - [Tasks](.claude/specs/voi-mvp/tasks.md): implementation sequence and gates.
