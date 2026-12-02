@@ -1,6 +1,10 @@
-"""The contract between the voice session and a realtime model provider.
+"""The wall socket. Any voice AI with the right plug fits.
 
-:requirements: R02, R03; ADR-06.
+This file does nothing. It only says what an AI must be able to do before ``session.py``
+will talk to it, and what it may say back. Gemini is today's plug. The tests use a fake
+one that costs nothing and never has an outage.
+
+Requirements: R02, R03; ADR-06.
 """
 
 from collections.abc import AsyncIterator, Mapping
@@ -25,53 +29,59 @@ __all__ = [
 
 
 class ProviderError(Exception):
-    """The provider failed.
+    """The AI's end went wrong.
 
-    The message is safe to show: it never contains a key or provider text.
-
-    :ivar retryable: Whether connecting again could help.
+    The message is safe to show: no keys and no text from the provider. ``retryable``
+    says whether dialling again could help. Bad Wi-Fi: yes. No credit left: no amount of
+    redialling prints money.
     """
 
     def __init__(self, message: str, *, retryable: bool) -> None:
-        """Store a safe message and whether to try again."""
+        """Keep a safe message and whether to try again."""
         super().__init__(message)
         self.retryable = retryable
 
 
 @dataclass(frozen=True)
 class AudioOut:
-    """Speech to play: 24 kHz, 16-bit, mono PCM."""
+    """A piece of Voi's voice: 24,000 samples a second, 16-bit, one channel, no
+    compression.
+    """
 
     data: bytes
 
 
 @dataclass(frozen=True)
 class Interrupted:
-    """The user started speaking; earlier speech is obsolete."""
+    """You started talking, so everything Voi was saying is old news."""
 
 
 @dataclass(frozen=True)
 class TurnComplete:
-    """The model has finished its turn."""
+    """The model is done with its turn. Over to you."""
 
 
 @dataclass(frozen=True)
 class InputText:
-    """Part of what the user said."""
+    """A piece of what you said, as text."""
 
     text: str
 
 
 @dataclass(frozen=True)
 class OutputText:
-    """Part of what the model said."""
+    """A piece of what Voi said, as text."""
 
     text: str
 
 
 @dataclass(frozen=True)
 class ToolCall:
-    """The model asks the application to do something. It may be refused."""
+    """The model would like something done. It is a request, not an order.
+
+    ``id`` tells two requests apart, ``name`` says what it wants and ``arguments`` holds
+    the details.
+    """
 
     id: str
     name: str
@@ -80,21 +90,21 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class ToolCallCancelled:
-    """The model no longer needs these answers. Committed work is unaffected."""
+    """Never mind those. The answers are not wanted, but saved work stays saved."""
 
     ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class ResumptionHandle:
-    """A handle that can continue this conversation, or ``None`` if none can."""
+    """A ticket for picking this conversation up again, or ``None`` if there is none."""
 
     handle: str | None
 
 
 @dataclass(frozen=True)
 class GoingAway:
-    """The provider is about to close the connection."""
+    """The provider is about to hang up. At least it said goodbye."""
 
 
 VoiceEvent = (
@@ -108,43 +118,44 @@ VoiceEvent = (
     | ResumptionHandle
     | GoingAway
 )
-"""Anything a connection can report."""
+"""Everything a line can tell us. If it is not on this list, it does not exist."""
 
 
 class VoiceConnection(Protocol):
-    """One open connection. Any method may raise :class:`ProviderError`."""
+    """One open line. Any of these methods may raise ``ProviderError``."""
 
     async def send_audio(self, frame: bytes) -> None:
-        """Send microphone audio: 16 kHz, 16-bit, mono PCM."""
+        """Send your voice: 16,000 samples a second, 16-bit, one channel, no
+        compression.
+        """
         ...
 
     async def end_audio(self) -> None:
-        """Say that the microphone has been closed for now."""
+        """Tell the model the mic is closed for now, so it stops waiting for more."""
         ...
 
     async def send_tool_response(
         self, call: ToolCall, response: Mapping[str, Any]
     ) -> None:
-        """Answer a tool call."""
+        """Answer one of the model's requests."""
         ...
 
     def events(self) -> AsyncIterator[VoiceEvent]:
-        """Yield events until the connection ends."""
+        """Hand over what the model says, one event at a time, until the line ends."""
         ...
 
     async def close(self) -> None:
-        """Close the connection. Repeated calls are harmless."""
+        """Hang up. Doing it twice is harmless, like pressing the lift button again."""
         ...
 
 
 class VoiceProvider(Protocol):
-    """Opens connections to a realtime model."""
+    """Something that can open a line to a voice AI."""
 
     async def connect(self, handle: str | None) -> VoiceConnection:
-        """Open a connection.
+        """Open a line.
 
-        :param handle: Continues an earlier conversation, if given.
-        :returns: The connection.
-        :raises ProviderError: If it cannot be opened.
+        ``handle`` is the ticket for continuing an earlier conversation, if there is
+        one. Raises ``ProviderError`` if the line cannot be opened.
         """
         ...
