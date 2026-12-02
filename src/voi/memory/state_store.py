@@ -672,15 +672,23 @@ class StateStore(_Reader):
         :param correlation_id: Links the events to the originating request.
         :yields: The transaction.
         """
+        committed = False
+
+        async def noting_success(commit: Awaitable[object]) -> None:
+            """Finish COMMIT and remember it, even if the caller was cancelled."""
+            nonlocal committed
+            await commit
+            committed = True
+
         async with self._write_lock:
             try:
                 await _run_to_completion(self._writer.execute("BEGIN IMMEDIATE"))
                 yield Transaction(self._writer, self._clock, source, correlation_id)
-                await _run_to_completion(self._writer.execute("COMMIT"))
+                await _run_to_completion(noting_success(self._writer.execute("COMMIT")))
             finally:
                 if self._writer.in_transaction:
                     await _run_to_completion(self._writer.rollback())
-                else:
+                elif committed:
                     self._on_commit()
 
     async def execute(
