@@ -11,52 +11,43 @@ from typing import Any
 import pytest
 from fake_voice import FRAME, FakeAudio, FakeConnection, FakeProvider, eventually
 
-from voi.audio.backend import AudioUnavailableError
-from voi.voice.provider import (
-    AudioOut,
-    GoingAway,
-    InputText,
-    Interrupted,
-    ProviderError,
-    ResumptionHandle,
-    ToolCall,
-    ToolCallCancelled,
-    TurnComplete,
-    VoiceEvent,
-)
-from voi.voice.session import EndReason, SessionLimits, SessionState, VoiceSession
+from voi.audio import backend
+from voi.voice import provider as voice_provider
+from voi.voice import session as voice_session
 
 pytestmark = pytest.mark.asyncio
 
-LOST = ProviderError("lost", retryable=True)
+LOST = voice_provider.ProviderError("lost", retryable=True)
 
 
 class Talk:
     """A running session with its fakes."""
 
-    def __init__(self, *failures: ProviderError | None, **limits: Any) -> None:
+    def __init__(
+        self, *failures: voice_provider.ProviderError | None, **limits: Any
+    ) -> None:
         """Create a session with short limits."""
         self.audio = FakeAudio()
         self.provider = FakeProvider(*failures)
-        self.handled: list[ToolCall] = []
+        self.handled: list[voice_provider.ToolCall] = []
         self.tool_gate = asyncio.Event()
         self.tool_gate.set()
-        self.events: list[VoiceEvent | SessionState] = []
+        self.events: list[voice_provider.VoiceEvent | voice_session.SessionState] = []
         defaults: dict[str, Any] = {
             "retry_delays": (0.01, 0.01, 0.01),
             "idle": 5.0,
             "tool": 1.0,
         }
-        self.session = VoiceSession(
+        self.session = voice_session.VoiceSession(
             self.provider,
             self.audio,
             self.handle,
-            limits=SessionLimits(**(defaults | limits)),
+            limits=voice_session.SessionLimits(**(defaults | limits)),
             on_event=self.events.append,
         )
-        self.running: asyncio.Task[EndReason]
+        self.running: asyncio.Task[voice_session.EndReason]
 
-    async def handle(self, call: ToolCall) -> Mapping[str, Any]:
+    async def handle(self, call: voice_provider.ToolCall) -> Mapping[str, Any]:
         """Record a tool call and answer once allowed."""
         self.handled.append(call)
         await self.tool_gate.wait()
@@ -73,14 +64,16 @@ class Talk:
         """Wait for the ``count``-th connection."""
         await eventually(lambda: len(self.provider.connections) == count)
 
-    async def result(self) -> EndReason:
+    async def result(self) -> voice_session.EndReason:
         """Wait for the session to end."""
         async with asyncio.timeout(5):
             return await self.running
 
 
 @asynccontextmanager
-async def talk(*failures: ProviderError | None, **limits: Any) -> AsyncIterator[Talk]:
+async def talk(
+    *failures: voice_provider.ProviderError | None, **limits: Any
+) -> AsyncIterator[Talk]:
     """Yield a running session and end it afterwards."""
     made = Talk(*failures, **limits)
     made.running = asyncio.ensure_future(made.session.run())
@@ -106,7 +99,11 @@ async def test_speech_goes_out_and_answers_come_back() -> None:
         await t.connected()
         for turn in (b"aaaa", b"bbbb"):
             t.audio.speak()
-            t.line.emit(InputText("hi"), AudioOut(turn), TurnComplete())
+            t.line.emit(
+                voice_provider.InputText("hi"),
+                voice_provider.AudioOut(turn),
+                voice_provider.TurnComplete(),
+            )
             await eventually(lambda: t.session._playback.is_playing)
             assert t.audio.pull is not None
             assert t.audio.pull(4) == turn
@@ -148,9 +145,9 @@ async def test_interruption_silences_at_once() -> None:
     """Old speech stops, and the new answer in the same batch is played."""
     async with talk() as t:
         await t.connected()
-        t.line.emit(AudioOut(b"old" * 1000))
+        t.line.emit(voice_provider.AudioOut(b"old" * 1000))
         await eventually(lambda: t.session._playback.is_playing)
-        t.line.emit(Interrupted(), AudioOut(b"new!"))
+        t.line.emit(voice_provider.Interrupted(), voice_provider.AudioOut(b"new!"))
         await eventually(lambda: len(t.session._playback._data) == 4)
 
         assert t.audio.pull is not None
@@ -205,7 +202,7 @@ async def test_mute_survives_reconnection() -> None:
     async with talk() as t:
         await t.connected()
         await t.session.mute()
-        t.line.emit(TurnComplete(), None)
+        t.line.emit(voice_provider.TurnComplete(), None)
         await t.connected(2)
         await asyncio.sleep(0.02)
 
@@ -219,7 +216,7 @@ async def test_unmute_failure_stays_muted() -> None:
         await t.connected()
         await t.session.mute()
         t.audio.broken = "microphone"
-        with pytest.raises(AudioUnavailableError):
+        with pytest.raises(backend.AudioUnavailableError):
             t.session.unmute()
         assert t.session.is_muted
 
@@ -237,12 +234,12 @@ async def test_instruction_with_lost_audio_is_not_executed() -> None:
         t.provider.gate.set()
         await t.connected()
         await eventually(lambda: len(t.line.audio) == 1)
-        t.line.emit(ToolCall("1", "delete_everything"))
+        t.line.emit(voice_provider.ToolCall("1", "delete_everything"))
         await eventually(lambda: len(t.line.responses) == 1)
         assert "lost" in t.line.responses[0][1]["error"]
         assert t.handled == []
 
-        t.line.emit(TurnComplete(), ToolCall("2", "list"))
+        t.line.emit(voice_provider.TurnComplete(), voice_provider.ToolCall("2", "list"))
         await eventually(lambda: len(t.line.responses) == 2)
         assert [call.id for call in t.handled] == ["2"]
 
@@ -265,7 +262,7 @@ async def test_audio_lost_while_sending_is_stuck_blocks_tools(
         t.audio.speak()
         await stuck.wait()
         t.audio.speak(5)  # Room for one frame only.
-        t.line.emit(ToolCall("1", "delete_everything"))
+        t.line.emit(voice_provider.ToolCall("1", "delete_everything"))
         await eventually(lambda: len(t.line.responses) == 1)
         jam.set()
 
@@ -277,10 +274,10 @@ async def test_lost_audio_does_not_hide_an_earlier_answer() -> None:
     """A call that already ran gets its real answer, not "nothing was done"."""
     async with talk() as t:
         await t.connected()
-        t.line.emit(ToolCall("1", "create"))
+        t.line.emit(voice_provider.ToolCall("1", "create"))
         await eventually(lambda: len(t.line.responses) == 1)
         t.session._input_incomplete = True
-        t.line.emit(ToolCall("1", "create"))
+        t.line.emit(voice_provider.ToolCall("1", "create"))
         await eventually(lambda: len(t.line.responses) == 2)
 
         assert t.line.responses == [("1", {"ok": "1"})] * 2
@@ -297,7 +294,9 @@ async def test_slow_tool_does_not_block_the_conversation() -> None:
     async with talk() as t:
         await t.connected()
         t.tool_gate.clear()
-        t.line.emit(ToolCall("1", "slow"), AudioOut(b"still here"))
+        t.line.emit(
+            voice_provider.ToolCall("1", "slow"), voice_provider.AudioOut(b"still here")
+        )
         await eventually(lambda: t.session._playback.is_playing)
         assert t.line.responses == []
         t.tool_gate.set()
@@ -308,11 +307,11 @@ async def test_redelivered_call_is_answered_without_repeating_it() -> None:
     """The same call after a reconnection gets the recorded answer."""
     async with talk() as t:
         await t.connected()
-        t.line.emit(ToolCall("1", "create"))
+        t.line.emit(voice_provider.ToolCall("1", "create"))
         await eventually(lambda: len(t.line.responses) == 1)
         t.line.emit(None)
         await t.connected(2)
-        t.line.emit(ToolCall("1", "create"))
+        t.line.emit(voice_provider.ToolCall("1", "create"))
         await eventually(lambda: t.line.responses == [("1", {"ok": "1"})])
 
         assert len(t.handled) == 1
@@ -323,7 +322,7 @@ async def test_answer_is_not_sent_to_another_connection() -> None:
     async with talk() as t:
         await t.connected()
         t.tool_gate.clear()
-        t.line.emit(ToolCall("1", "create"))
+        t.line.emit(voice_provider.ToolCall("1", "create"))
         await eventually(lambda: len(t.handled) == 1)
         t.line.emit(None)
         await t.connected(2)
@@ -338,9 +337,9 @@ async def test_cancelled_call_is_not_answered_but_not_undone() -> None:
     async with talk() as t:
         await t.connected()
         t.tool_gate.clear()
-        t.line.emit(ToolCall("1", "create"))
+        t.line.emit(voice_provider.ToolCall("1", "create"))
         await eventually(lambda: len(t.handled) == 1)
-        t.line.emit(ToolCallCancelled(("1", "unknown")))
+        t.line.emit(voice_provider.ToolCallCancelled(("1", "unknown")))
         await eventually(lambda: t.session._calls == {})
         t.tool_gate.set()
         await eventually(lambda: t.session._answers["1"].done())
@@ -358,7 +357,7 @@ async def test_failing_tool_is_an_error_answer(
         await t.connected()
         if name == "stuck":
             t.tool_gate.clear()
-        t.line.emit(ToolCall("1", name))
+        t.line.emit(voice_provider.ToolCall("1", name))
         await eventually(lambda: len(t.line.responses) == 1)
 
         assert "failed" in t.line.responses[0][1]["error"]
@@ -370,9 +369,11 @@ async def test_flood_of_calls_is_bounded() -> None:
     async with talk() as t:
         await t.connected()
         t.tool_gate.clear()
-        t.line.emit(*(ToolCall(str(number), "x") for number in range(50)))
-        t.line.emit(TurnComplete())
-        await eventually(lambda: TurnComplete() in t.events)
+        t.line.emit(
+            *(voice_provider.ToolCall(str(number), "x") for number in range(50))
+        )
+        t.line.emit(voice_provider.TurnComplete())
+        await eventually(lambda: voice_provider.TurnComplete() in t.events)
 
         assert len(t.session._calls) == 8
         t.tool_gate.set()
@@ -384,11 +385,18 @@ async def test_flood_of_calls_is_bounded() -> None:
 
 
 @pytest.mark.parametrize("loss", [None, LOST], ids=["closed", "error"])
-async def test_reconnects_with_the_latest_handle(loss: ProviderError | None) -> None:
+async def test_reconnects_with_the_latest_handle(
+    loss: voice_provider.ProviderError | None,
+) -> None:
     """The conversation is resumed, and speech in between is kept."""
     async with talk() as t:
         await t.connected()
-        t.line.emit(ResumptionHandle("a"), ResumptionHandle("b"), GoingAway(), loss)
+        t.line.emit(
+            voice_provider.ResumptionHandle("a"),
+            voice_provider.ResumptionHandle("b"),
+            voice_provider.GoingAway(),
+            loss,
+        )
         await eventually(lambda: t.provider.connections[0].closed)
         t.audio.speak()
         await t.connected(2)
@@ -401,7 +409,7 @@ async def test_bad_handle_falls_back_to_a_fresh_session() -> None:
     """A handle that fails once is not tried again."""
     async with talk(None, LOST) as t:
         await t.connected()
-        t.line.emit(ResumptionHandle("a"), None)
+        t.line.emit(voice_provider.ResumptionHandle("a"), None)
         await t.connected(2)
 
         assert t.provider.handles == [None, "a", None]
@@ -410,7 +418,7 @@ async def test_bad_handle_falls_back_to_a_fresh_session() -> None:
 async def test_gives_up_after_three_retries() -> None:
     """Recovery is bounded, and the result says what happened."""
     async with talk(LOST, LOST, LOST, LOST, LOST) as t:
-        assert await t.result() is EndReason.CONNECTION_LOST
+        assert await t.result() is voice_session.EndReason.CONNECTION_LOST
         assert len(t.provider.handles) == 4
 
 
@@ -419,7 +427,7 @@ async def test_successful_connection_resets_the_retry_count() -> None:
     async with talk() as t:
         for number in range(1, 8):
             await t.connected(number)
-            t.line.emit(TurnComplete(), None)
+            t.line.emit(voice_provider.TurnComplete(), None)
         await t.connected(8)
         assert not t.running.done()
 
@@ -430,25 +438,25 @@ async def test_connection_that_never_delivers_counts_as_failure() -> None:
         for number in range(1, 5):
             await t.connected(number)
             t.line.emit(None)
-        assert await t.result() is EndReason.CONNECTION_LOST
+        assert await t.result() is voice_session.EndReason.CONNECTION_LOST
 
 
 async def test_connecting_has_a_time_limit() -> None:
     """A provider that never answers is given up on."""
     async with talk(connect=0.01) as t:
         t.provider.gate.clear()
-        assert await t.result() is EndReason.CONNECTION_LOST
+        assert await t.result() is voice_session.EndReason.CONNECTION_LOST
 
 
 @pytest.mark.parametrize("when", ["connecting", "connected"])
 async def test_permanent_refusal_is_reported_immediately(when: str) -> None:
     """Retrying cannot fix an empty account, so the reason is raised at once."""
-    refusal = ProviderError("no credit", retryable=False)
+    refusal = voice_provider.ProviderError("no credit", retryable=False)
     async with talk(*([refusal] if when == "connecting" else [])) as t:
         if when == "connected":
             await t.connected()
             t.line.emit(refusal)
-        with pytest.raises(ProviderError, match="no credit"):
+        with pytest.raises(voice_provider.ProviderError, match="no credit"):
             await t.result()
         assert len(t.provider.handles) == 1
 
@@ -457,7 +465,7 @@ async def test_lost_connection_discards_old_speech() -> None:
     """The rest of an answer is dropped at once, not after reconnecting."""
     async with talk(retry_delays=(60.0,)) as t:
         await t.connected()
-        t.line.emit(AudioOut(b"x" * 10_000))
+        t.line.emit(voice_provider.AudioOut(b"x" * 10_000))
         await eventually(lambda: t.session._playback.is_playing)
         t.line.emit(None)
         await eventually(lambda: t.line.closed)
@@ -472,22 +480,22 @@ async def test_lost_connection_discards_old_speech() -> None:
 async def test_idle_session_closes() -> None:
     """Silence ends the session."""
     async with talk(idle=0.03) as t:
-        assert await t.result() is EndReason.IDLE
+        assert await t.result() is voice_session.EndReason.IDLE
 
 
 async def test_activity_postpones_the_idle_limit() -> None:
     """Speech being played and running tools keep the session open."""
     async with talk(idle=0.05) as t:
         await t.connected()
-        t.line.emit(AudioOut(b"x" * 100))
+        t.line.emit(voice_provider.AudioOut(b"x" * 100))
         await asyncio.sleep(0.15)
         assert not t.running.done()
         t.tool_gate.clear()
-        t.line.emit(ToolCall("1", "slow"), Interrupted())
+        t.line.emit(voice_provider.ToolCall("1", "slow"), voice_provider.Interrupted())
         await asyncio.sleep(0.15)
         assert not t.running.done()
         t.tool_gate.set()
-        assert await t.result() is EndReason.IDLE
+        assert await t.result() is voice_session.EndReason.IDLE
 
 
 async def test_ending_while_connecting_or_waiting() -> None:
@@ -495,12 +503,12 @@ async def test_ending_while_connecting_or_waiting() -> None:
     async with talk() as t:
         t.provider.gate.clear()
         t.session.end()
-        assert await t.result() is EndReason.REQUESTED
+        assert await t.result() is voice_session.EndReason.REQUESTED
     async with talk(LOST, retry_delays=(60.0,)) as t:
-        await eventually(lambda: SessionState.CONNECTING in t.events)
+        await eventually(lambda: voice_session.SessionState.CONNECTING in t.events)
         await asyncio.sleep(0.01)
         t.session.end()
-        assert await t.result() is EndReason.REQUESTED
+        assert await t.result() is voice_session.EndReason.REQUESTED
 
 
 @pytest.mark.parametrize("broken", ["microphone", "speaker"])
@@ -508,8 +516,8 @@ async def test_missing_hardware_is_reported_and_released(broken: str) -> None:
     """Nothing is connected, and whatever did open is closed."""
     audio, provider = FakeAudio(broken=broken), FakeProvider()
     handler = Talk().handle
-    with pytest.raises(AudioUnavailableError, match=broken):
-        await VoiceSession(provider, audio, handler).run()
+    with pytest.raises(backend.AudioUnavailableError, match=broken):
+        await voice_session.VoiceSession(provider, audio, handler).run()
 
     assert (audio.push, audio.pull, provider.handles) == (None, None, [])
 
