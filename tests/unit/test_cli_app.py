@@ -31,6 +31,17 @@ _UseEnvironment = Callable[..., None]
 """Installs a faked environment for ``voi doctor``."""
 
 
+@pytest.fixture(autouse=True)
+def _no_real_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never start the real Swift app from here, even if it happens to be built."""
+
+    def missing() -> Path:
+        """Pretend that it was never built."""
+        raise wake.WakeError("not built")
+
+    monkeypatch.setattr(wake, "find_app", missing)
+
+
 @pytest.fixture
 def use_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _UseEnvironment:
     """Return a function that replaces the real probes used by ``voi doctor``."""
@@ -401,11 +412,13 @@ def test_wake_on_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("works", [True, False])
-def test_start_with_wake_listening(
-    monkeypatch: pytest.MonkeyPatch, works: bool
+@pytest.mark.parametrize("waking", [True, False])
+def test_start_with_the_app(
+    monkeypatch: pytest.MonkeyPatch, works: bool, waking: bool
 ) -> None:
-    """If the app cannot start, Enter still works."""
-    _configure('[voice]\nmodel = "m"\n\n[audio]\nwake_enabled = true\n')
+    """It starts even without wake listening. If it cannot, Enter still works."""
+    switch = str(waking).lower()
+    _configure(f'[voice]\nmodel = "m"\n\n[audio]\nwake_enabled = {switch}\n')
     monkeypatch.setattr(credentials, "read_credential", _key)
     monkeypatch.setattr(wake, "find_app", lambda: Path("/Voi.app"))
 
@@ -422,7 +435,7 @@ def test_start_with_wake_listening(
             app_module.app, ["start", "--foreground"], input="q\n"
         )
     assert result.exit_code == 0
-    assert ('Say "Hey Voi"' in result.output) is works
+    assert ('Say "Hey Voi"' in result.output) is (works and waking)
     assert ("Enter works" in result.output) is not works
 
 
