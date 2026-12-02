@@ -1288,6 +1288,32 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message; F1 probe output.
 
+### D-040: Hackathon first, subscription product afterwards
+
+- **Timestamp (UTC):** recorded 2026-12-02T17:52:25Z (`date -u`)
+- **Task/step:** Product direction; affects T07 onwards
+- **Status:** Approved. **ADR candidate**, recorded as ADR-28.
+- **Decision:**
+  1. Voi is intended to become a paid subscription app. Customers will not
+     manage provider keys. A server operated by the developer will check the
+     subscription and hold or broker provider access. No provider key is ever
+     shipped inside the app.
+  2. The hackathon build stays local and single-user, with the developer's own
+     keys in the Keychain. No server, accounts or payments are built now.
+  3. Code that uses a provider receives its credential from one replaceable
+     source, so that the later change stays small.
+  4. On-device safety (permissions, file rules, process control, emergency
+     stop) stays in both versions and is not optional for customers.
+- **Rationale:** A server would not improve the hackathon demo, and a key inside
+  a downloaded app can be extracted.
+- **Alternatives considered:** Building the server now (rejected for scope);
+  customers bringing their own keys (rejected by the developer).
+- **Open before charging:** usage cost and limits per customer; Anthropic's and
+  Google's terms for a resold product; privacy policy; app signing.
+- **Affected files:** `docs/DECISIONS.md`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages.
+
 ---
 
 ## Open items
