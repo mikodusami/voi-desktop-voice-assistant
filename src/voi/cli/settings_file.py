@@ -63,7 +63,9 @@ def save_microphone(path: Path, name: str) -> None:
     load_settings(path)
     # A linked config.toml is fine (D-021), so edit the file behind the link.
     path = path.resolve()
-    old = read_file(str(path)) if os.path.lexists(path) else None
+    # The one place allowed into Voi's own folder: this code runs for the user, not
+    # for a task.
+    old = read_file(str(path), allow_voi_folder=True) if os.path.lexists(path) else None
     try:
         text = (old or b"").decode("utf-8")
         wanted = tomllib.loads(text)
@@ -85,4 +87,5 @@ def save_microphone(path: Path, name: str) -> None:
         str(path),
         new.encode("utf-8"),
         expected=None if old is None else content_hash(old),
+        allow_voi_folder=True,
     )
