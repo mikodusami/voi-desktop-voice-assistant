@@ -129,6 +129,16 @@ class VoiceSession:
         """Whether you closed the microphone."""
         return self._muted
 
+    @property
+    def is_connected(self) -> bool:
+        """Whether the line to the model is open right now."""
+        return self._connection is not None
+
+    @property
+    def is_speaking(self) -> bool:
+        """Whether Voi's voice is coming out of the speaker, or about to."""
+        return self._playback.is_playing
+
     def take_microphone_peak(self) -> int:
         """The loudest sample (0 to 32,768) since the last time somebody asked."""
         return self._microphone.take_peak()
