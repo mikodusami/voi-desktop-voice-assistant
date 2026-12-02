@@ -1617,6 +1617,35 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-051: T08 part 1: spoken announcements
+
+- **Timestamp (UTC):** recorded 2026-12-02T22:52:17Z (`date -u`)
+- **Task/step:** T08 notification path, branch `feat/t08-wake`
+- **Status:** Approved (developer: "lets move to T08"). The wake phrase, the indicator
+  and the private socket wait for approval of their design.
+- **Decision:**
+  1. `notifications/announcer.py` announces completed, failed and interrupted tasks
+     with short fixed sentences and macOS `say`, only between conversations.
+  2. Starting a conversation cuts an announcement off and waits until it is quiet,
+     before the microphone opens. It is said again afterwards.
+  3. The state is read again before speaking. Silent mode and the emergency stop keep
+     it quiet; the printed line stays.
+  4. News is never delivered inside a conversation, so the 60 s deferral limit of LLD
+     section 11 is not kept during one. Speaking would break the rule of one speaker.
+- **Not included:** news about tasks that ended before Voi started, and stored pending
+  notices (T12).
+- **Evidence:** 1063 tests pass, 98% coverage, with a fake voice and a silent stand-in
+  for `say`. The announcement and foreground tests passed five more times. The real
+  `say` was not run through Voi, and no one has heard an announcement yet.
+- **Alternatives considered:** Letting Gemini announce (rejected: it costs money and
+  needs an open conversation).
+- **Affected files:** `src/voi/notifications/`, `src/voi/memory/state_store.py`,
+  `src/voi/runtime/foreground.py`, `src/voi/cli/app.py`,
+  `src/voi/voice/can_delegate.md`, `tests/integration/`, `README.md`,
+  `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message; `docs/LLD.md` section 11; test output.
+
 ---
 
 ## Open items
