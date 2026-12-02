@@ -854,4 +854,13 @@ def load_settings(path: Path) -> VoiSettings:
         files.
     :thread safety: Safe to call from any thread; it shares no mutable state.
     """
-    raise NotImplementedError
+    data = _read_config_bytes(path)
+    if data is None:
+        return VoiSettings()
+    document = _parse_toml(data, path)
+    problems: tuple[str, ...]
+    try:
+        return VoiSettings.model_validate(document)
+    except ValidationError as error:
+        problems = _problems_from_validation_error(error)
+    raise ConfigError(path, problems)
