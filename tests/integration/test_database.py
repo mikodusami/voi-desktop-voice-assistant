@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 import stat
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 import pytest
@@ -86,6 +87,74 @@ async def test_failed_migration_leaves_nothing_behind(
         assert await _scalar(connection, "SELECT count(*) FROM sqlite_schema") == 0
     finally:
         await connection.close()
+
+
+async def test_two_starting_programs_do_not_trip_over_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another Voi upgrades the database just after we looked at its version."""
+    first = await open_connection(tmp_path / "db")
+    second = await open_connection(tmp_path / "db")
+    real = database._schema_version
+    looks = 0
+
+    async def stale(connection: aiosqlite.Connection) -> int:
+        """Answer 0 once, as if we looked before the other program finished."""
+        nonlocal looks
+        looks += 1
+        return 0 if looks == 1 else await real(connection)
+
+    try:
+        await migrate(first)
+        monkeypatch.setattr(database, "_schema_version", stale)
+        await migrate(second)
+        assert not second.in_transaction
+        assert await _scalar(second, "PRAGMA user_version") == SCHEMA_VERSION
+    finally:
+        await first.close()
+        await second.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "patience", "survives"),
+    [
+        (sqlite3.SQLITE_BUSY, 5.0, True),
+        (sqlite3.SQLITE_BUSY, 0.0, False),
+        (sqlite3.SQLITE_FULL, 5.0, False),
+    ],
+    ids=["busy", "busy-forever", "other-error"],
+)
+async def test_startup_waits_for_a_busy_database_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    patience: float,
+    survives: bool,
+) -> None:
+    """Busy is worth another knock. A full disk is not."""
+    real = aiosqlite.Connection.execute
+    refusals = 0
+
+    def execute(connection: aiosqlite.Connection, sql: str, *args: Any) -> Any:
+        """Refuse the WAL switch once, as SQLite does."""
+        nonlocal refusals
+        if "journal_mode" in sql and not refusals:
+            refusals += 1
+            error = sqlite3.OperationalError("refused")
+            error.sqlite_errorcode = code
+            raise error
+        return real(connection, sql, *args)
+
+    monkeypatch.setattr(database, "_BUSY_SECONDS", patience)
+    monkeypatch.setattr(aiosqlite.Connection, "execute", execute)
+    if survives:
+        connection = await open_connection(tmp_path / "db")
+        assert await _scalar(connection, "PRAGMA journal_mode") == "wal"
+        await connection.close()
+    else:
+        with pytest.raises(DatabaseError, match="cannot open"):
+            await open_connection(tmp_path / "db")
+    assert refusals == 1
 
 
 async def test_newer_schema_is_refused(tmp_path: Path) -> None:
