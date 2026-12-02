@@ -34,25 +34,12 @@ from typing import Annotated
 
 import typer
 
-from voi.audio.backend import (
-    AudioUnavailableError,
-    SoundDeviceBackend,
-    list_microphones,
-)
-from voi.audio.mic_check import describe, measure
-from voi.cli.diagnostics import (
-    default_environment,
-    format_report,
-    has_failures,
-    run_diagnostics,
-)
-from voi.cli.settings_file import save_microphone
-from voi.config import ConfigError, default_config_path, load_settings
-from voi.memory.database import DatabaseError, default_database_path
-from voi.memory.state_store import StateStore
-from voi.security.credentials import CredentialError, read_credential
-from voi.security.engine import PermissionEngine
-from voi.security.files import FileAccessError
+from voi import config
+from voi.audio import backend
+from voi.audio import mic_check as audio_mic_check
+from voi.cli import diagnostics, settings_file
+from voi.memory import database, state_store
+from voi.security import credentials, engine, files
 
 __all__ = [
     "app",
@@ -86,9 +73,9 @@ def doctor() -> None:
 
     It asks the Keychain whether your keys exist. It never looks at them.
     """
-    results = run_diagnostics(default_environment())
-    typer.echo(format_report(results))
-    if has_failures(results):
+    results = diagnostics.run_diagnostics(diagnostics.default_environment())
+    typer.echo(diagnostics.format_report(results))
+    if diagnostics.has_failures(results):
         raise typer.Exit(code=1)
 
 
@@ -104,7 +91,7 @@ def version() -> None:
     typer.echo(f"voi {metadata.version('voi')}")
 
 
-def _change_latch(change: Callable[[PermissionEngine], Awaitable[None]]) -> None:
+def _change_latch(change: Callable[[engine.PermissionEngine], Awaitable[None]]) -> None:
     """Press or un-press the big red button, then tidy up.
 
     The "latch" is a switch saved in the database. Both emergency commands need the
@@ -117,9 +104,11 @@ def _change_latch(change: Callable[[PermissionEngine], Awaitable[None]]) -> None
 
     async def run() -> None:
         """Open, flip, close. The close happens even if the flip blows up."""
-        store = await StateStore.open(default_database_path(Path.home()))
+        store = await state_store.StateStore.open(
+            database.default_database_path(Path.home())
+        )
         try:
-            await change(PermissionEngine(store))
+            await change(engine.PermissionEngine(store))
         finally:
             await store.close()
 
@@ -142,7 +131,7 @@ def emergency_stop() -> None:
 
     It cannot un-send, un-delete or un-cook anything already done.
     """
-    _change_latch(lambda engine: engine.engage_emergency())
+    _change_latch(lambda permissions: permissions.engage_emergency())
     typer.echo("Emergency stop is active. New work is blocked; a running Voi stops.")
     typer.echo("Work already finished is not undone. Reset: voi emergency-reset")
 
@@ -159,7 +148,7 @@ def emergency_reset() -> None:
     Stopped work stays dead. Voi does not do zombies.
     """
     typer.confirm("Allow Voi to run work again?", abort=True)
-    _change_latch(lambda engine: engine.reset_emergency())
+    _change_latch(lambda permissions: permissions.reset_emergency())
     typer.echo("Emergency stop is off. Stopped work was not restarted.")
 
 
@@ -178,12 +167,16 @@ def mic_check() -> None:
     typer.echo("Keep talking normally. Nothing is recorded or sent.")
     levels = []
     try:
-        for name, is_default in list_microphones():
+        for name, is_default in backend.list_microphones():
             label = f"{name} (system default)" if is_default else name
             typer.echo(f"  {label}: ", nl=False)
-            levels.append(measure(name, SoundDeviceBackend(name, "default")))
-            typer.echo(describe(levels[-1]))
-    except AudioUnavailableError as error:
+            levels.append(
+                audio_mic_check.measure(
+                    name, backend.SoundDeviceBackend(name, "default")
+                )
+            )
+            typer.echo(audio_mic_check.describe(levels[-1]))
+    except backend.AudioUnavailableError as error:
         typer.echo(f"Cannot check: {error}")
         raise typer.Exit(code=1) from None
     heard = [level for level in levels if level.hears]
@@ -210,10 +203,10 @@ def choose_mic() -> None:
     - Saving fails: it says so, exits with code 1, and your file is untouched.
     - Your pick is deaf: exits with code 1, but the choice stays saved.
     """
-    path = default_config_path(Path.home())
+    path = config.default_config_path(Path.home())
     try:
-        current = load_settings(path).audio.input_device
-        names = ["default", *(name for name, _ in list_microphones())]
+        current = config.load_settings(path).audio.input_device
+        names = ["default", *(name for name, _ in backend.list_microphones())]
         for number, name in enumerate(names):
             label = "Same as the Mac (System Settings > Sound)" if not number else name
             typer.echo(f"  {number}. {label}{'  <- now' if name == current else ''}")
@@ -221,13 +214,19 @@ def choose_mic() -> None:
         while (answer := typer.prompt("Type a number").strip()) not in numbers:
             typer.echo(f"Please type a number from 0 to {len(names) - 1}.")
         chosen = numbers[answer]
-        save_microphone(path, chosen)
-    except (AudioUnavailableError, ConfigError, FileAccessError) as error:
+        settings_file.save_microphone(path, chosen)
+    except (
+        backend.AudioUnavailableError,
+        config.ConfigError,
+        files.FileAccessError,
+    ) as error:
         typer.echo(f"Nothing was changed: {error}")
         raise typer.Exit(code=1) from None
     typer.echo("Saved. Now talk for three seconds. Nothing is recorded or sent.")
-    level = measure(chosen, SoundDeviceBackend(chosen, "default"))
-    typer.echo(f"Result: {describe(level)}")
+    level = audio_mic_check.measure(
+        chosen, backend.SoundDeviceBackend(chosen, "default")
+    )
+    typer.echo(f"Result: {audio_mic_check.describe(level)}")
     if not level.hears:
         typer.echo("Try another number: voi choose-mic. If none work, allow your")
         typer.echo("terminal app in System Settings > Privacy & Security > Microphone.")
@@ -262,26 +261,21 @@ def start(
         typer.echo("Background operation is not available yet. Use: --foreground")
         raise typer.Exit(code=2)
     try:
-        settings = load_settings(default_config_path(Path.home()))
+        settings = config.load_settings(config.default_config_path(Path.home()))
         if settings.voice.model is None:
             typer.echo("No voice model is set. Add this to config.toml and try again:")
             typer.echo('[voice]\nmodel = "gemini-3.8-live"')
             raise typer.Exit(code=1)
-        key = read_credential("GEMINI_API_KEY")
-    except (ConfigError, CredentialError) as error:
+        key = credentials.read_credential("GEMINI_API_KEY")
+    except (config.ConfigError, credentials.CredentialError) as error:
         typer.echo(f"Cannot start: {error}")
         raise typer.Exit(code=1) from None
 
     # Gemini's library takes ages to get out of bed, so we only wake it when we
     # need it. ``voi version`` should not have to wait for Google.
-    from voi.runtime.foreground import (
-        TOOLS,
-        Foreground,
-        load_instruction,
-        typed_commands,
-    )
-    from voi.voice.gemini import GeminiProvider
-    from voi.voice.session import SessionLimits
+    from voi.runtime import foreground as runtime_foreground
+    from voi.voice import gemini
+    from voi.voice import session as voice_session
 
     model = settings.voice.model
 
@@ -291,25 +285,34 @@ def start(
         Database, Gemini, microphone, emergency button: everyone meets here. The
         database gets closed no matter how the party ends.
         """
-        store = await StateStore.open(default_database_path(Path.home()))
+        store = await state_store.StateStore.open(
+            database.default_database_path(Path.home())
+        )
         try:
-            await Foreground(
+            await runtime_foreground.Foreground(
                 store,
-                GeminiProvider(key, model, load_instruction(), TOOLS),
-                SoundDeviceBackend(
+                gemini.GeminiProvider(
+                    key,
+                    model,
+                    runtime_foreground.load_instruction(),
+                    runtime_foreground.TOOLS,
+                ),
+                backend.SoundDeviceBackend(
                     settings.audio.input_device, settings.audio.output_device
                 ),
-                PermissionEngine(store),
+                engine.PermissionEngine(store),
                 typer.echo,
-                limits=SessionLimits(idle=settings.voice.inactivity_timeout_seconds),
-            ).run(typed_commands(sys.stdin.readline))
+                limits=voice_session.SessionLimits(
+                    idle=settings.voice.inactivity_timeout_seconds
+                ),
+            ).run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
             await store.close()
 
     typer.echo("While a conversation is open, your speech is sent to Google Gemini.")
     try:
         asyncio.run(run())
-    except DatabaseError as error:
+    except database.DatabaseError as error:
         typer.echo(f"Cannot start: {error}")
         raise typer.Exit(code=1) from None
     except KeyboardInterrupt:
