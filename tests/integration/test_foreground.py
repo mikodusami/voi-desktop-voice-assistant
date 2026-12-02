@@ -8,6 +8,7 @@ import pytest
 from fake_voice import FakeAudio, FakeProvider, eventually
 from store_builders import start
 
+from voi.conversation import tools
 from voi.memory import state_store
 from voi.runtime import foreground
 from voi.security import engine
@@ -162,7 +163,7 @@ async def test_mute_command(store: state_store.StateStore) -> None:
 
 async def test_tools_answer_with_stored_facts(store: state_store.StateStore) -> None:
     """Tasks come from the database; anything else is refused."""
-    await start(store, title="Research")
+    task, _ = await start(store, title="Research")
     async with desk(store) as d:
         d.type("\n")
         await d.saw("connected")
@@ -175,7 +176,8 @@ async def test_tools_answer_with_stored_facts(store: state_store.StateStore) -> 
         await eventually(lambda: len(line.responses) == 3)
 
         answers = dict(line.responses)
-        assert answers["1"] == {"tasks": [{"title": "Research", "status": "running"}]}
+        listed = {"task_id": str(task.id), "title": "Research", "status": "running"}
+        assert answers["1"] == {"tasks": [listed]}
         assert "error" in answers["2"]
         assert "error" in answers["3"]
 
@@ -233,3 +235,25 @@ async def test_instruction_matches_the_offered_tools() -> None:
         "list_tasks",
         "end_conversation",
     }
+
+
+async def test_instruction_is_honest_about_claude() -> None:
+    """Switched off: no promises. Switched on: every function it names exists."""
+    off = foreground.load_instruction()
+    on = foreground.load_instruction(can_delegate=True)
+    assert "You cannot do any tasks" in off
+    assert "delegate_to_claude" not in off
+    assert "You cannot do any tasks" not in on
+    assert "delegate_to_claude" in on
+    assert "check_task" in on
+
+
+async def test_job_requests_need_claude_switched_on(
+    store: state_store.StateStore,
+) -> None:
+    """Without Claude, the function does not exist, whatever Gemini believes."""
+    async with desk(store) as d:
+        call = provider.ToolCall("1", "delegate_to_claude")
+        assert "no such function" in (await d.app._handle_tool(call))["error"]
+        d.app._tasks = tools.TaskTools(store, None)  # type: ignore[arg-type]
+        assert "details" in (await d.app._handle_tool(call))["error"]
