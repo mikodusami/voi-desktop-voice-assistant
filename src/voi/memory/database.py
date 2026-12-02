@@ -7,7 +7,10 @@ autocommit mode, so a transaction exists only where code begins one.
 :requirements: R11, R16; property P11.
 """
 
+import asyncio
 import os
+import sqlite3
+from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
 from typing import Final
@@ -31,6 +34,10 @@ _PRAGMAS: Final[tuple[str, ...]] = (
     "PRAGMA foreign_keys = ON",
     "PRAGMA synchronous = FULL",
 )
+
+
+_BUSY_SECONDS: Final[float] = 5.0
+"""How long startup waits for another program to let go of the database."""
 
 
 class DatabaseError(Exception):
@@ -66,7 +73,7 @@ async def open_connection(
         os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600))
         connection = await aiosqlite.connect(path, isolation_level=None)
         for pragma in _PRAGMAS:
-            await connection.execute(pragma)
+            await _execute_patiently(connection, pragma)
         if read_only:
             await connection.execute("PRAGMA query_only = ON")
     except (OSError, aiosqlite.Error) as error:
@@ -78,6 +85,27 @@ async def open_connection(
             await connection.close()
         raise
     return connection
+
+
+async def _execute_patiently(connection: aiosqlite.Connection, sql: str) -> None:
+    """Run a statement, retrying for five seconds while the database is busy.
+
+    SQLite normally does this waiting itself (``busy_timeout``). Switching a brand
+    new database to WAL is the exception: if two programs do it at once, the loser
+    is thrown out on the spot. So we knock again, politely.
+    """
+    deadline = asyncio.get_running_loop().time() + _BUSY_SECONDS
+    while True:
+        try:
+            await connection.execute(sql)
+            return
+        except aiosqlite.OperationalError as error:
+            if (
+                error.sqlite_errorcode != sqlite3.SQLITE_BUSY
+                or asyncio.get_running_loop().time() >= deadline
+            ):
+                raise
+        await asyncio.sleep(0.02)
 
 
 async def migrate(connection: aiosqlite.Connection) -> None:
@@ -98,13 +126,35 @@ async def migrate(connection: aiosqlite.Connection) -> None:
     for target in range(version + 1, SCHEMA_VERSION + 1):
         script = _migration_script(target)
         try:
-            await connection.executescript(
-                f"BEGIN IMMEDIATE;\n{script}\nPRAGMA user_version = {target};\nCOMMIT;"
-            )
+            await connection.execute("BEGIN IMMEDIATE")
+            # Look again now that nobody else can write: another Voi may have
+            # beaten us to it while we were tying our shoelaces.
+            if await _schema_version(connection) < target:
+                for statement in _statements(script):
+                    await connection.execute(statement)
+                await connection.execute(f"PRAGMA user_version = {target}")
+            await connection.execute("COMMIT")
         except aiosqlite.Error as error:
             if connection.in_transaction:
                 await connection.rollback()
             raise DatabaseError(f"migration {target} failed") from error
+
+
+def _statements(script: str) -> Iterator[str]:
+    """Cut a script into single statements.
+
+    ``executescript`` would be easier, but it commits whatever is open before it
+    starts, which would throw away the lock we just took.
+    """
+    statement = ""
+    for piece in script.split(";"):
+        statement += f"{piece};"
+        if sqlite3.complete_statement(statement):
+            yield statement
+            statement = ""
+    if statement:
+        # A leftover comment is harmless. Anything else is broken, and SQLite says so.
+        yield statement
 
 
 async def _schema_version(connection: aiosqlite.Connection) -> int:
