@@ -1345,6 +1345,31 @@ Verified time sources:
 - **Supersedes / Superseded by:** D-039 (F1 result only) / None
 - **Source:** Developer message; test output.
 
+### D-042: The user picks the microphone from a menu
+
+- **Timestamp (UTC):** recorded 2026-12-02T20:54:35Z (`date -u`)
+- **Task/step:** T06, branch `fix/microphone-check`
+- **Status:** Approved (developer: "i should be able to set it myself cmon")
+- **Decision:**
+  1. `voi choose-mic` lists the microphones by number, saves the choice as
+     `audio.input_device` and listens for three seconds to show whether it works.
+     `0` returns to the Mac's own choice. `voi mic-check` now points to it.
+  2. The user's `config.toml` is edited in place. The result is parsed first and
+     must differ only in that setting; any other layout is refused unchanged.
+- **Evidence:** 916 tests pass, 98% coverage. The menu listed the real Mac's five
+  microphones. No real microphone was chosen or opened during development.
+- **Rationale:** Editing a configuration file by hand is not reasonable for users.
+- **Alternatives considered:** A TOML-writing dependency (rejected: not needed for
+  one setting); depending on `click` for the number check (rejected: the
+  installed Typer does not provide it).
+- **Affected files:** `src/voi/cli/settings_file.py`, `src/voi/cli/app.py`,
+  `tests/unit/test_settings_file.py`, `tests/unit/test_cli_app.py`, `README.md`,
+  `docs/DECISIONS-LOG.md`.
+- **Note:** Commit `a74d6bb` holds the four code and test files together. It was
+  not made by Claude Code.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message; test output.
+
 ---
 
 ## Open items
