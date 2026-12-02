@@ -52,27 +52,31 @@ Strict mode, when the developer requests it, additionally requires:
 - [ ] 7. T07 — Conversation routing and genuine Claude read-only vertical slice.
   - Typed high-level functions; durable acceptance; real agent worker with validated scope; status while speaking; cancel/redirect only after relevant gate; real artifact. Test P13/P14. If containment fails, do not enable on normal account.
   - _Requirements: R04–R06, R09, R12–R13_
-- [ ] 8. T08 — Local wake word and minimal notification path.
+- [ ] 8. T08 — Local wake word, minimal notification path and floating indicator.
   - Immediate speech buffer, idle timeout, single speech owner, background completion with local TTS; no standby transmission; test P08/P09. Vertical-slice milestone: Hey Voi -> Claude -> continuing conversation -> real result -> spoken notice.
-  - _Requirements: R01–R03, R15_
+  - Swift floating indicator (R17.1, R17.2, R17.4, R17.5, R17.7; ADR-29): appears on "Hey Voi", shows connecting, listening, thinking, speaking, muted or error, and never takes focus. Pull forward from T12 only the private local socket it needs. Show the IPC design and obtain approval before coding. Test P15.
+  - _Requirements: R01–R03, R15, R17_
 - [ ] 9. T09 — Native filesystem, approved test command and source-backed research report.
   - Validate actual paths and command identity; bounded output; real sources; Markdown report, real test exit; three independent tasks with voice (F4).
   - _Requirements: R05, R07–R08, R12–R13_
+- [ ] 15. T15 — Companion panel and menu bar icon. (Numbered last to keep the existing IDs; do it after T09, once real tasks exist, and before T13.)
+  - Opens only when the user clicks: committed task states and elapsed time, microphone name and level, connection state, measured answer delay, Mute and STOP. STOP engages the emergency latch even if Voi is unresponsive; show this design and obtain approval before coding. No chat field, no transcript history, no invented progress or cost. Test P15.
+  - _Requirements: R05, R14, R17_
 - [ ] 10. T10 — macOS context and immutable anchors.
   - App/window metadata, authorised on-demand screenshot, explicit workspace; verify focus unchanged and drift. F5 evidence, P10.
   - _Requirements: R10, R12–R13_
 - [ ] 11. T11 — Isolated Claude writes, reviewable diffs, controlled redirection.
   - Confirm containment; preserve uncommitted context explicitly; no auto merge; stop/reconcile old attempt before replacement; test real cancellation and stale callbacks.
   - _Requirements: R06, R09–R10, R12–R13_
-- [ ] 12. T12 — Complete local IPC/CLI, shutdown/recovery, history, data deletion and notifications.
+- [ ] 12. T12 — Complete local IPC/CLI (the socket starts in T08), shutdown/recovery, history, data deletion and notifications.
   - Emergency commands offline; private socket; single instance; no blind replay; persisted/reconstructed pending notices; silent mode, consolidation, duplicate prevention; diagnostic output.
   - _Requirements: R11, R14–R16_
 - [ ] 13. T13 — Acceptance, security and failure testing.
   - Run all R/P tests, actual Mac probes, golden workflow, document failures/limitations and reduce unsafe scope transparently. Pin dependencies and provide reproducible setup.
-  - _Requirements: R01–R16_
+  - _Requirements: R01–R17_
 - [ ] 14. T14 — Hackathon evidence and submission preparation.
   - Verify official rules/deadline; record genuine demo, README setup and limitations, Kiro spec/property tests/hooks and commits. No unsupported claims. Tag validated version.
-  - _Requirements: R01–R16_
+  - _Requirements: R01–R17_
 
 ## Optional after MVP
 
