@@ -51,7 +51,7 @@ def doctor() -> None:
     :raises typer.Exit: With code 1 if any check fails. Warnings and checks
         that could not run do not change the exit code.
 
-    :side effects: Reads the configuration file, starts up to three
+    :side effects: Reads the configuration file, starts up to two
         short-lived Keychain presence lookups and prints the report. No
         secret is read.
     """
