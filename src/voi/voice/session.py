@@ -357,13 +357,16 @@ class VoiceSession:
         :param connection: The connection that asked.
         :param call: The call.
         """
-        if self._input_incomplete:
+        # Ask the buffer directly: the sender may be stuck and not know yet.
+        if self._microphone.take_loss():
+            self._input_incomplete = True
+        answer = self._answers.get(call.id)
+        if answer is None and self._input_incomplete:
             response: Mapping[str, Any] = {
                 "error": "Part of the user's speech was lost. Nothing was done."
                 " Ask them to repeat the whole instruction."
             }
         else:
-            answer = self._answers.get(call.id)
             if answer is None:
                 answer = asyncio.ensure_future(self._perform(call))
                 self._answers[call.id] = answer
