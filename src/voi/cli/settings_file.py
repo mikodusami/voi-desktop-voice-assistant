@@ -19,10 +19,13 @@ from voi.security.files import FileAccessError, content_hash, read_file, write_f
 
 __all__ = ["save_microphone", "save_setting"]
 
+Value = str | bool | list[str]
+"""What a setting saved by Voi can be."""
+
 _TABLE: Final[re.Pattern[str]] = re.compile(r"\s*\[")
 
 
-def _with_setting(text: str, table: str, key: str, value: str | bool) -> str:
+def _with_setting(text: str, table: str, key: str, value: Value) -> str:
     """Return configuration text with one setting replaced or added.
 
     ``table`` and ``key`` are plain names chosen by Voi, never by the user. The caller
@@ -30,7 +33,7 @@ def _with_setting(text: str, table: str, key: str, value: str | bool) -> str:
     """
     header = re.compile(rf"\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?")
     existing = re.compile(rf"\s*{re.escape(key)}\s*=")
-    # A JSON string or boolean is also a TOML one.
+    # A JSON string, boolean or list of strings is also a TOML one.
     setting = f"{key} = {json.dumps(value, ensure_ascii=False)}"
     lines = text.split("\n")
     found = next((i for i, line in enumerate(lines) if header.fullmatch(line)), None)
@@ -52,7 +55,7 @@ def save_microphone(path: Path, name: str) -> None:
     save_setting(path, "audio", "input_device", name)
 
 
-def save_setting(path: Path, table: str, key: str, value: str | bool) -> None:
+def save_setting(path: Path, table: str, key: str, value: Value) -> None:
     """Change one setting in ``config.toml`` and nothing else.
 
     Creates the file and Voi's folder if needed, and replaces the file in one step.
