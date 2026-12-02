@@ -452,6 +452,26 @@ async def test_latch_denies_until_reset(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [True, False])
+async def test_emergency_stop_tears_up_approvals(world: World, answered: bool) -> None:
+    """A "yes" from before the panic must not come back to life after the reset."""
+    confirmation = await _ask_deploy(world)
+    if answered:
+        assert await world.engine.answer(
+            confirmation, approved=True, channel=Channel.TERMINAL
+        )
+
+    await world.engine.engage_emergency()
+    await world.engine.reset_emergency()
+
+    assert await world.engine.pending_confirmations() == ()
+    assert not await world.engine.answer(
+        confirmation, approved=True, channel=Channel.TERMINAL
+    )
+    assert await _ask_deploy(world) != confirmation
+
+
+@pytest.mark.asyncio
 async def test_latch_holds_when_it_cannot_be_stored(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
