@@ -21,29 +21,14 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
 
-from voi.audio.backend import AudioBackend
-from voi.audio.buffers import MicrophoneBuffer, PlaybackBuffer
-from voi.voice.provider import (
-    AudioOut,
-    GoingAway,
-    InputText,
-    Interrupted,
-    OutputText,
-    ProviderError,
-    ResumptionHandle,
-    ToolCall,
-    ToolCallCancelled,
-    TurnComplete,
-    VoiceConnection,
-    VoiceEvent,
-    VoiceProvider,
-)
+from voi.audio import backend, buffers
+from voi.voice import provider as voice_provider
 
 __all__ = ["EndReason", "SessionLimits", "SessionState", "ToolHandler", "VoiceSession"]
 
 _log = logging.getLogger(__name__)
 
-ToolHandler = Callable[[ToolCall], Awaitable[Mapping[str, Any]]]
+ToolHandler = Callable[[voice_provider.ToolCall], Awaitable[Mapping[str, Any]]]
 """Validates and performs a tool call. It must return quickly; long work is
 delegated. Unknown names and bad arguments are its responsibility to refuse."""
 
@@ -100,12 +85,14 @@ class VoiceSession:
 
     def __init__(
         self,
-        provider: VoiceProvider,
-        audio: AudioBackend,
+        provider: voice_provider.VoiceProvider,
+        audio: backend.AudioBackend,
         handle_tool: ToolHandler,
         *,
         limits: SessionLimits | None = None,
-        on_event: Callable[[VoiceEvent | SessionState], None] = lambda _event: None,
+        on_event: Callable[
+            [voice_provider.VoiceEvent | SessionState], None
+        ] = lambda _event: None,
     ) -> None:
         """Prepare a conversation; :meth:`run` starts it.
 
@@ -121,13 +108,13 @@ class VoiceSession:
         self._handle_tool = handle_tool
         self._limits = limits or SessionLimits()
         self._on_event = on_event
-        self._playback = PlaybackBuffer()
-        self._microphone = MicrophoneBuffer(
+        self._playback = buffers.PlaybackBuffer()
+        self._microphone = buffers.MicrophoneBuffer(
             asyncio.get_running_loop(), self._limits.connecting_audio
         )
         self._end = asyncio.Event()
         self._muted = False
-        self._connection: VoiceConnection | None = None
+        self._connection: voice_provider.VoiceConnection | None = None
         self._handle: str | None = None
         self._answers: OrderedDict[str, asyncio.Future[Mapping[str, Any]]] = (
             OrderedDict()
@@ -157,7 +144,7 @@ class VoiceSession:
         self._microphone.close()
         self._audio.stop_capture()
         if self._connection is not None:
-            with contextlib.suppress(ProviderError):
+            with contextlib.suppress(voice_provider.ProviderError):
                 await self._connection.end_audio()
 
     def unmute(self) -> None:
@@ -230,7 +217,7 @@ class VoiceSession:
                 was_useful = False
                 try:
                     was_useful = serving.result()
-                except ProviderError as error:
+                except voice_provider.ProviderError as error:
                     if not error.retryable:
                         raise
                 failures = 1 if was_useful else failures + 1
@@ -254,7 +241,9 @@ class VoiceSession:
             async with asyncio.timeout(self._limits.connect):
                 connection = await self._provider.connect(handle)
         except TimeoutError:
-            raise ProviderError("connecting took too long", retryable=True) from None
+            raise voice_provider.ProviderError(
+                "connecting took too long", retryable=True
+            ) from None
         self._connection = connection
         self._on_event(SessionState.CONNECTED)
         generation = self._playback.interrupt()
@@ -268,15 +257,18 @@ class VoiceSession:
                 generation = self._process(connection, event, generation)
             raise _ConnectionLostError
 
-        refused: ProviderError | None = None
+        refused: voice_provider.ProviderError | None = None
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(receive())
                 group.create_task(self._send(connection))
-        except* (ProviderError, _ConnectionLostError) as errors:
+        except* (voice_provider.ProviderError, _ConnectionLostError) as errors:
             for error in errors.exceptions:
                 # Raising here would hide the error inside another group.
-                if isinstance(error, ProviderError) and not error.retryable:
+                if (
+                    isinstance(error, voice_provider.ProviderError)
+                    and not error.retryable
+                ):
                     refused = error
         finally:
             self._connection = None
@@ -289,7 +281,7 @@ class VoiceSession:
             raise refused
         return received
 
-    async def _send(self, connection: VoiceConnection) -> None:
+    async def _send(self, connection: voice_provider.VoiceConnection) -> None:
         """Send microphone audio in order, as fast as the connection takes it."""
         while True:
             frame = self._microphone.take()
@@ -307,7 +299,10 @@ class VoiceSession:
     # ------------------------------------------------------------------
 
     def _process(
-        self, connection: VoiceConnection, event: VoiceEvent, generation: int
+        self,
+        connection: voice_provider.VoiceConnection,
+        event: voice_provider.VoiceEvent,
+        generation: int,
     ) -> int:
         """Apply one event without waiting for anything.
 
@@ -317,29 +312,37 @@ class VoiceSession:
         :returns: The generation for later audio.
         """
         match event:
-            case AudioOut():
+            case voice_provider.AudioOut():
                 if not self._playback.write(generation, event.data):
                     _log.warning("speech was discarded")
-            case Interrupted():
+            case voice_provider.Interrupted():
                 generation = self._playback.interrupt()
-            case ToolCall():
+            case voice_provider.ToolCall():
                 self._start_call(connection, event)
-            case ToolCallCancelled():
+            case voice_provider.ToolCallCancelled():
                 for call_id in event.ids:
                     if (call := self._calls.get(call_id)) is not None:
                         call.cancel()
-            case ResumptionHandle():
+            case voice_provider.ResumptionHandle():
                 self._handle = event.handle
-            case TurnComplete():
+            case voice_provider.TurnComplete():
                 self._input_incomplete = False
-            case InputText() | OutputText() | GoingAway():
+            case (
+                voice_provider.InputText()
+                | voice_provider.OutputText()
+                | voice_provider.GoingAway()
+            ):
                 pass
-        if not isinstance(event, ResumptionHandle | GoingAway):
+        if not isinstance(
+            event, voice_provider.ResumptionHandle | voice_provider.GoingAway
+        ):
             self._touch()
         self._on_event(event)
         return generation
 
-    def _start_call(self, connection: VoiceConnection, call: ToolCall) -> None:
+    def _start_call(
+        self, connection: voice_provider.VoiceConnection, call: voice_provider.ToolCall
+    ) -> None:
         """Answer a tool call in the background, so that receiving continues."""
         if len(self._calls) >= _MAX_PARALLEL_CALLS or call.id in self._calls:
             _log.warning("tool call ignored")
@@ -348,7 +351,9 @@ class VoiceSession:
         self._calls[call.id] = task
         task.add_done_callback(lambda _task: self._calls.pop(call.id, None))
 
-    async def _answer(self, connection: VoiceConnection, call: ToolCall) -> None:
+    async def _answer(
+        self, connection: voice_provider.VoiceConnection, call: voice_provider.ToolCall
+    ) -> None:
         """Perform a call at most once and reply on the connection that asked.
 
         A call that is delivered again gets the first answer. A cancelled wait
@@ -374,11 +379,11 @@ class VoiceSession:
                     self._answers.popitem(last=False)
             response = await asyncio.shield(answer)
         if connection is self._connection:
-            with contextlib.suppress(ProviderError):
+            with contextlib.suppress(voice_provider.ProviderError):
                 await connection.send_tool_response(call, response)
         self._touch()
 
-    async def _perform(self, call: ToolCall) -> Mapping[str, Any]:
+    async def _perform(self, call: voice_provider.ToolCall) -> Mapping[str, Any]:
         """Run the handler, turning any failure into a refusal.
 
         :param call: The call.
