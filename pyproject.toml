@@ -40,6 +40,8 @@ build-backend = "uv_build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Lets tests import the voice demo, which is not part of the package.
+pythonpath = ["experiments/voice_demo"]
 # Tests that need real Mac hardware/permissions or real network credentials are
 # deselected by default so the standard suite stays deterministic and offline.
 # Run them explicitly, e.g. `uv run pytest -m macos`.
@@ -59,6 +61,7 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.mypy]
 python_version = "3.12"
+mypy_path = "experiments/voice_demo"
 strict = true
 plugins = ["pydantic.mypy"]
 
