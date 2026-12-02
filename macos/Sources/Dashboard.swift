@@ -1,25 +1,36 @@
 // The big screen: what the computer and Voi are doing right now.
 //
-// It floats at the right edge, lets clicks through and never takes your keyboard. Open and
-// close it from the menu bar icon, or by asking Voi.
+// A wide, calm card: one big number, one smooth line, simple rows. White or dark, like the
+// Mac itself, or as chosen in the menu. You can drag it and close it, and it still never
+// takes your keyboard.
 //
-// Colours: one blue means "how much". Yellow and red mean trouble, and always come with a
-// word, because colour alone tells some people nothing.
+// Blue means "how much". Yellow and red mean trouble, and always come with a word, because
+// colour alone tells some people nothing.
 
 import AppKit
 import SwiftUI
 
-enum Ink {
-    private static func hex(_ value: Int) -> Color {
+struct Ink {
+    let surface, primary, secondary, accent, track, line: Color
+
+    // Both blues passed a contrast check against their own surface.
+    static func of(_ scheme: ColorScheme) -> Ink {
+        scheme == .dark
+            ? Ink(surface: hex(0x141519), primary: hex(0xF5F6F8), secondary: hex(0x9AA1AD), accent: hex(0x578BFA), track: hex(0x26304A), line: hex(0x26282F))
+            : Ink(surface: hex(0xFFFFFF), primary: hex(0x0A0B0D), secondary: hex(0x5B616E), accent: hex(0x0052FF), track: hex(0xDCE6FF), line: hex(0xE8EAEE))
+    }
+
+    static func hex(_ value: Int) -> Color {
         Color(red: Double(value >> 16 & 255) / 255, green: Double(value >> 8 & 255) / 255, blue: Double(value & 255) / 255)
     }
-    static let surface = hex(0x191919)
-    static let primary = hex(0xEFEFEF)
-    static let secondary = hex(0x9C9C9C)
-    static let accent = hex(0x338CED)
-    static let track = hex(0x0E3D7E)
-    static let warning = hex(0xFBB315)
-    static let critical = hex(0xDC3C3D)
+
+    static func color(of alarm: Alarm, or calm: Color) -> Color {
+        switch alarm {
+        case .none: calm
+        case .warning: hex(0xFBB315)
+        case .critical: hex(0xDC3C3D)
+        }
+    }
 }
 
 struct Job: Equatable {
@@ -75,102 +86,19 @@ func duration(_ seconds: Double) -> String {
     return minutes > 0 ? "\(minutes)m \(total % 60)s" : "\(total)s"
 }
 
-/// A word for trouble, or nil if all is well.
-func trouble(_ share: Double?, high: Double = 0.85, critical: Double = 0.95) -> (word: String, color: Color)? {
-    guard let share, share >= high else { return nil }
-    return share >= critical ? ("Very high", Ink.critical) : ("High", Ink.warning)
+enum Alarm { case none, warning, critical }
+
+/// Whether a share of something is worth worrying about.
+func alarm(_ share: Double?) -> Alarm {
+    guard let share, share >= 0.85 else { return .none }
+    return share >= 0.95 ? .critical : .warning
 }
 
-struct Dial: View {
-    let name: String
-    let value: Double?
-
-    var body: some View {
-        let alarm = trouble(value)
-        VStack(spacing: 6) {
-            ZStack {
-                Circle().trim(from: 0, to: 0.75).stroke(Ink.track, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(135))
-                if let value {
-                    Circle().trim(from: 0, to: 0.75 * min(max(value, 0.005), 1))
-                        .stroke(alarm?.color ?? Ink.accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                        .rotationEffect(.degrees(135))
-                }
-                Text(percent(value)).font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.primary)
-            }
-            .frame(width: 78, height: 78)
-            Text(name).font(.system(size: 11)).foregroundStyle(Ink.secondary)
-            // Always takes up space, so that nothing jumps when there is trouble.
-            Text(alarm?.word ?? " ").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.primary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-struct Spark: View {
-    let values: [Double]
-    /// Nil scales to the largest value.
-    var ceiling: Double?
-
-    var body: some View {
-        Canvas { context, area in
-            guard values.count > 1 else { return }
-            let top = max(ceiling ?? values.max() ?? 1, 0.000_001)
-            let step = (area.width - 4) / 59
-            let start = area.width - 2 - step * CGFloat(values.count - 1)
-            var line = Path()
-            for (index, value) in values.enumerated() {
-                let point = CGPoint(
-                    x: start + step * CGFloat(index), y: area.height - 2 - (area.height - 4) * CGFloat(min(value / top, 1)))
-                index == 0 ? line.move(to: point) : line.addLine(to: point)
-            }
-            context.stroke(line, with: .color(Ink.accent), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        }
-        .accessibilityHidden(true)
-    }
-}
-
-struct Section<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.secondary)
-            content
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
-    }
-}
-
-struct Tile: View {
-    let name: String
-    let value: String
-    var note = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(name).font(.system(size: 11)).foregroundStyle(Ink.secondary)
-            Text(value).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary)
-            if !note.isEmpty { Text(note).font(.system(size: 10)).foregroundStyle(Ink.secondary) }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct SignalBars: View {
-    let level: Int  // 0 to 4
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 3) {
-            ForEach(1...4, id: \.self) { bar in
-                RoundedRectangle(cornerRadius: 1.5).fill(bar <= level ? Ink.accent : Ink.track)
-                    .frame(width: 5, height: CGFloat(5 + bar * 4))
-            }
-        }
-        .accessibilityHidden(true)
+func word(for alarm: Alarm) -> String {
+    switch alarm {
+    case .none: "Normal"
+    case .warning: "High"
+    case .critical: "Very high"
     }
 }
 
@@ -184,134 +112,298 @@ func wifiQuality(_ signal: Int?) -> (level: Int, word: String) {
     }
 }
 
-func heatWord(_ state: ProcessInfo.ThermalState) -> String {
+/// Apple reports how much the Mac suffers from heat in four steps, and no degrees. These are
+/// those four steps. "Normal" is what Apple calls "nominal".
+func heat(_ state: ProcessInfo.ThermalState) -> (word: String, alarm: Alarm) {
     switch state {
-    case .nominal: "Cool"
-    case .fair: "Warm"
-    case .serious: "Hot"
-    case .critical: "Very hot"
-    @unknown default: "n/a"
+    case .nominal: ("Normal", .none)
+    case .fair: ("Raised", .none)
+    case .serious: ("High", .warning)
+    case .critical: ("Critical", .critical)
+    @unknown default: ("n/a", .none)
+    }
+}
+
+/// A smooth line of the last 60 readings, newest at the right edge.
+struct Trend: View {
+    let values: [Double]
+    let color: Color
+    /// Nil scales to the largest value.
+    var ceiling: Double?
+    var filled = false
+
+    var body: some View {
+        Canvas { context, area in
+            guard values.count > 1 else { return }
+            let top = max(ceiling ?? values.max() ?? 1, 0.000_001)
+            let step = (area.width - 4) / 59
+            let start = area.width - 2 - step * CGFloat(values.count - 1)
+            let points = values.enumerated().map { index, value in
+                CGPoint(x: start + step * CGFloat(index), y: area.height - 2 - (area.height - 4) * CGFloat(min(max(value, 0) / top, 1)))
+            }
+            var line = Path()
+            line.move(to: points[0])
+            // Curves from middle to middle: smooth, and never above or below the readings.
+            for (a, b) in zip(points, points.dropFirst()) {
+                line.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
+            }
+            line.addLine(to: points.last!)
+            if filled {
+                var shape = line
+                shape.addLine(to: CGPoint(x: points.last!.x, y: area.height))
+                shape.addLine(to: CGPoint(x: points[0].x, y: area.height))
+                context.fill(shape, with: .color(color.opacity(0.1)))
+            }
+            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct Meter: View {
+    let value: Double?
+    let alarm: Alarm
+    let ink: Ink
+
+    var body: some View {
+        GeometryReader { area in
+            ZStack(alignment: .leading) {
+                Capsule().fill(ink.track)
+                if let value {
+                    Capsule().fill(Ink.color(of: alarm, or: ink.accent))
+                        .frame(width: max(6, area.size.width * min(max(value, 0), 1)))
+                }
+            }
+        }
+        .frame(width: 76, height: 6)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Icon, name, something small to look at, and the value. Like a list of holdings.
+struct Row<Middle: View>: View {
+    let symbol: String
+    let name: String
+    let note: String
+    let value: String
+    let ink: Ink
+    @ViewBuilder let middle: Middle
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.accent)
+                .frame(width: 30, height: 30).background(Circle().fill(ink.track))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
+                Text(note).font(.system(size: 11)).foregroundStyle(ink.secondary)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 6)
+            middle
+            Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(ink.primary)
+                .lineLimit(1).frame(width: 78, alignment: .trailing)
+        }
+        .frame(height: 41)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name): \(value), \(note)")
     }
 }
 
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
+    var close: () -> Void = {}
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let ink = Ink.of(scheme)
+        VStack(spacing: 0) {
+            header(ink)
+            Rectangle().fill(ink.line).frame(height: 1)
+            HStack(alignment: .top, spacing: 0) {
+                left(ink).padding(20).frame(width: 400)
+                Rectangle().fill(ink.line).frame(width: 1)
+                right(ink).padding(.horizontal, 20).padding(.vertical, 12).frame(width: 379)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(width: 780)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ink.surface))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.line))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .animation(.smooth(duration: 0.5), value: model.now)
+    }
+
+    private func header(_ ink: Ink) -> some View {
+        HStack(spacing: 8) {
+            Text("Voi").font(.system(size: 16, weight: .bold)).foregroundStyle(ink.primary)
+            Text(model.voice?.label ?? "Standing by").font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ink.accent).padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Capsule().fill(ink.track))
+            Spacer()
+            Text(model.now, style: .time).font(.system(size: 13)).foregroundStyle(ink.secondary)
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(ink.secondary)
+                    .frame(width: 26, height: 26).background(Circle().fill(ink.line)).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 52)
+    }
+
+    private func left(_ ink: Ink) -> some View {
+        let vitals = model.vitals
+        let state = alarm(vitals.cpu)
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Processor").font(.system(size: 13)).foregroundStyle(ink.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(percent(vitals.cpu)).font(.system(size: 44, weight: .semibold)).foregroundStyle(ink.primary)
+                    .contentTransition(.numericText())
+                Text(vitals.cpu == nil ? "" : word(for: state)).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.secondary)
+            }
+            Trend(values: model.cpuHistory, color: Ink.color(of: state, or: ink.accent), ceiling: 1, filled: true).frame(height: 92)
+            HStack {
+                Text("Last 2 minutes, 0 to 100%")
+                Spacer()
+                Text("Now")
+            }
+            .font(.system(size: 11)).foregroundStyle(ink.secondary)
+
+            Text("Each core").font(.system(size: 11)).foregroundStyle(ink.secondary).padding(.top, 8)
+            HStack(spacing: 4) {
+                ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
+                    ZStack(alignment: .bottom) {
+                        Rectangle().fill(ink.track)
+                        Rectangle().fill(ink.accent).frame(height: 24 * load)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+            }
+            .frame(height: 24)
+
+            Text("Busiest of your apps").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary).padding(.top, 12)
+            if vitals.busiest.isEmpty {
+                Text("Nothing much").font(.system(size: 12)).foregroundStyle(ink.secondary)
+            }
+            ForEach(vitals.busiest, id: \.name) { app in
+                HStack {
+                    Text(app.name).lineLimit(1).foregroundStyle(ink.primary)
+                    Spacer()
+                    Text("\(percent(app.share)) of a core").monospacedDigit().foregroundStyle(ink.secondary)
+                }
+                .font(.system(size: 12))
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func right(_ ink: Ink) -> some View {
         let vitals = model.vitals
         let wifi = wifiQuality(vitals.wifiSignal)
-        VStack(spacing: 8) {
-            HStack {
-                Text("Voi").font(.system(size: 16, weight: .bold)).foregroundStyle(Ink.primary)
-                Text(model.voice?.label ?? "Standing by").font(.system(size: 12)).foregroundStyle(Ink.secondary)
-                Spacer()
-                Text(model.now, style: .time).font(.system(size: 13)).foregroundStyle(Ink.primary)
+        let hot = heat(vitals.heat)
+        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.map { 1 - free / $0 } }
+        let speed = vitals.wifiSpeed.map { ", \(Int($0)) Mbit/s link" } ?? ""
+        return VStack(alignment: .leading, spacing: 0) {
+            Row(
+                symbol: "memorychip", name: "Memory",
+                note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
+                value: percent(vitals.memory), ink: ink
+            ) { Meter(value: vitals.memory, alarm: alarm(vitals.memory), ink: ink) }
+            Row(
+                symbol: "cube", name: "Graphics", note: vitals.gpu == nil ? "Not reported" : word(for: alarm(vitals.gpu)),
+                value: percent(vitals.gpu), ink: ink
+            ) { Meter(value: vitals.gpu, alarm: alarm(vitals.gpu), ink: ink) }
+            Row(
+                symbol: "wifi", name: vitals.wifiName ?? "Wi-Fi", note: wifi.word + speed,
+                value: vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a", ink: ink
+            ) { SignalBars(level: wifi.level, ink: ink) }
+            Row(
+                symbol: "arrow.down", name: "Download", note: "Last 2 minutes",
+                value: vitals.download == nil ? "n/a" : size(vitals.download) + "/s", ink: ink
+            ) { Trend(values: model.downHistory, color: ink.accent).frame(width: 76, height: 24) }
+            Row(
+                symbol: "arrow.up", name: "Upload", note: "Last 2 minutes",
+                value: vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s", ink: ink
+            ) { Trend(values: model.upHistory, color: ink.accent).frame(width: 76, height: 24) }
+            Row(
+                symbol: "internaldrive", name: "Disk", note: "Used, \(size(vitals.diskFree)) free",
+                value: percent(diskUsed), ink: ink
+            ) { Meter(value: diskUsed, alarm: alarm(diskUsed), ink: ink) }
+            Row(
+                symbol: "thermometer.medium", name: "Heat level", note: "As reported by macOS, not degrees",
+                value: hot.word, ink: ink
+            ) { EmptyView() }
+            if let battery = vitals.battery {
+                Row(
+                    symbol: "battery.75percent", name: "Battery",
+                    note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "Not charging",
+                    value: percent(battery), ink: ink
+                ) { Meter(value: battery, alarm: battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none, ink: ink) }
             }
-            .padding(.horizontal, 4)
-
-            Section(title: "Computer") {
-                HStack(spacing: 0) {
-                    Dial(name: "Processor", value: vitals.cpu)
-                    Dial(name: "Memory", value: vitals.memory)
-                    Dial(name: "Graphics", value: vitals.gpu)
-                }
-                Text("Each processor core").font(.system(size: 10)).foregroundStyle(Ink.secondary)
-                HStack(alignment: .bottom, spacing: 2) {
-                    ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
-                        ZStack(alignment: .bottom) {
-                            RoundedRectangle(cornerRadius: 2).fill(Ink.track)
-                            RoundedRectangle(cornerRadius: 2).fill(Ink.accent).frame(height: max(1, 26 * load))
-                        }
-                    }
-                }
-                .frame(height: 26)
-                Text("Processor, last 2 minutes").font(.system(size: 10)).foregroundStyle(Ink.secondary)
-                Spark(values: model.cpuHistory, ceiling: 1).frame(height: 30)
+            Text("Voi's jobs").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
+                .padding(.top, 10).padding(.bottom, 4)
+            if model.jobs.isEmpty {
+                Text("No jobs").font(.system(size: 12)).foregroundStyle(ink.secondary)
             }
-
-            Section(title: "Network") {
-                HStack(spacing: 10) {
-                    SignalBars(level: wifi.level)
-                    Text(wifi.word).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary)
+            ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
+                HStack {
+                    Text(job.title).lineLimit(1).foregroundStyle(ink.primary)
                     Spacer()
-                    Text(vitals.wifiSignal.map { "\($0) dBm" } ?? "").font(.system(size: 12)).foregroundStyle(Ink.secondary)
-                    Text(vitals.wifiSpeed.map { "\(Int($0)) Mbit/s link" } ?? "").font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                    Text("\(job.status), \(duration(model.now.timeIntervalSince(job.since)))").foregroundStyle(ink.secondary)
                 }
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading) {
-                        Tile(name: "Download", value: size(vitals.download) + (vitals.download == nil ? "" : "/s"))
-                        Spark(values: model.downHistory).frame(height: 22)
-                    }
-                    VStack(alignment: .leading) {
-                        Tile(name: "Upload", value: size(vitals.upload) + (vitals.upload == nil ? "" : "/s"))
-                        Spark(values: model.upHistory).frame(height: 22)
-                    }
-                }
+                .font(.system(size: 12)).padding(.vertical, 2)
             }
+            Spacer(minLength: 0)
+            Text("Mac on for \(duration(vitals.uptime))").font(.system(size: 11)).foregroundStyle(ink.secondary).padding(.top, 8)
+        }
+    }
+}
 
-            Section(title: "Health") {
-                HStack(alignment: .top) {
-                    Tile(
-                        name: "Battery", value: vitals.battery == nil ? "None" : percent(vitals.battery),
-                        note: vitals.charging ? "Charging" : "")
-                    Tile(name: "Heat", value: heatWord(vitals.heat))
-                    Tile(name: "Disk free", value: size(vitals.diskFree), note: vitals.diskTotal.map { "of \(size($0))" } ?? "")
-                    Tile(name: "Up for", value: duration(vitals.uptime))
-                }
-            }
+struct SignalBars: View {
+    let level: Int  // 0 to 4
+    let ink: Ink
 
-            Section(title: "Busiest of your apps (100% is one core)") {
-                if vitals.busiest.isEmpty {
-                    Text("Nothing much").font(.system(size: 12)).foregroundStyle(Ink.secondary)
-                }
-                ForEach(vitals.busiest, id: \.name) { app in
-                    HStack {
-                        Text(app.name).lineLimit(1).foregroundStyle(Ink.primary)
-                        Spacer()
-                        Text(percent(app.share)).monospacedDigit().foregroundStyle(Ink.secondary)
-                    }
-                    .font(.system(size: 12))
-                }
-            }
-
-            Section(title: "Voi's jobs") {
-                if model.jobs.isEmpty {
-                    Text("No jobs").font(.system(size: 12)).foregroundStyle(Ink.secondary)
-                }
-                ForEach(Array(model.jobs.enumerated()), id: \.offset) { _, job in
-                    HStack {
-                        Text(job.title).lineLimit(1).foregroundStyle(Ink.primary)
-                        Spacer()
-                        Text("\(job.status), \(duration(model.now.timeIntervalSince(job.since)))").foregroundStyle(Ink.secondary)
-                    }
-                    .font(.system(size: 12))
-                }
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 3) {
+            ForEach(1...4, id: \.self) { bar in
+                RoundedRectangle(cornerRadius: 1.5).fill(bar <= level ? ink.accent : ink.track)
+                    .frame(width: 5, height: CGFloat(4 + bar * 4))
             }
         }
-        .padding(12)
-        .frame(width: 340)
-        .background(RoundedRectangle(cornerRadius: 18).fill(Ink.surface.opacity(0.96)))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Ink.accent.opacity(0.4)))
-        .fixedSize(horizontal: false, vertical: true)
-        .environment(\.colorScheme, .dark)
+        .accessibilityHidden(true)
     }
+}
+
+/// Reacts to the first click, although the window never becomes the active one.
+final class ClickableHost<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 @MainActor
 final class Dashboard {
     let model = DashboardModel()
-    private let panel: NSPanel
-    private let host: NSHostingView<DashboardView>
+    private var panel: FloatingPanel!
+    private var host: ClickableHost<DashboardView>!
     private let queue = DispatchQueue(label: "voi.vitals", qos: .utility)
     private var timer: DispatchSourceTimer?
+    private var placed = false
 
     init() {
-        host = NSHostingView(rootView: DashboardView(model: model))
+        host = ClickableHost(rootView: DashboardView(model: model) { [weak self] in self?.show(false) })
         panel = FloatingPanel(content: host)
+        panel.ignoresMouseEvents = false
+        panel.isMovableByWindowBackground = true
     }
 
     var isVisible: Bool { panel.isVisible }
     var hasKeyboard: Bool { panel.isKeyWindow }
+
+    /// Nil follows the Mac.
+    func setAppearance(_ name: NSAppearance.Name?) {
+        panel.appearance = name.flatMap(NSAppearance.init(named:))
+    }
 
     func show(_ visible: Bool) {
         guard visible != isVisible else { return }
@@ -331,19 +423,25 @@ final class Dashboard {
             let vitals = reader.read()
             DispatchQueue.main.async {
                 self?.model.take(vitals)
-                self?.place()
+                self?.fit()
             }
         }
         timer.resume()
         self.timer = timer
-        place()
+        fit()
         panel.orderFrontRegardless()
     }
 
-    private func place() {
-        guard let screen = NSScreen.main?.visibleFrame else { return }
+    /// Keeps the top left corner where it is, so that a new row does not make it jump.
+    private func fit() {
         let size = host.fittingSize
-        let frame = NSRect(x: screen.maxX - size.width - 12, y: screen.maxY - size.height - 12, width: size.width, height: size.height)
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if !placed, let screen = NSScreen.main?.visibleFrame {
+            placed = true
+            panel.setFrame(
+                NSRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 70, width: size.width, height: size.height), display: true)
+        } else if panel.frame.size != size {
+            panel.setFrame(
+                NSRect(x: panel.frame.minX, y: panel.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        }
     }
 }
