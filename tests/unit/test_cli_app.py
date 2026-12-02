@@ -7,6 +7,7 @@ test reads the real Keychain or configuration.
 """
 
 import asyncio
+import tempfile
 from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
@@ -20,7 +21,7 @@ from voi.audio import backend, mic_check
 from voi.cli import app as app_module
 from voi.cli import diagnostics
 from voi.memory import database, state_store
-from voi.runtime import delegation
+from voi.runtime import delegation, wake
 from voi.security import credentials, engine
 
 _CANARY = "sk-test-SECRET-1234567890"
@@ -374,6 +375,64 @@ def test_start_with_claude(monkeypatch: pytest.MonkeyPatch, ready: bool) -> None
     assert ("may read a copy of: /project" in result.output) is ready
     assert ("chat only" in result.output) is not ready
     assert _CANARY not in result.output
+
+
+def test_wake_on_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switching on needs the app and a yes, and says that the microphone stays open."""
+    path = config.default_config_path(Path.home())
+    run = CliRunner().invoke
+
+    def missing() -> Path:
+        """Pretend that the app was never built."""
+        raise wake.WakeError("the app is not built")
+
+    monkeypatch.setattr(wake, "find_app", missing)
+    assert "not built" in run(app_module.app, ["wake-on"]).output
+    monkeypatch.setattr(wake, "find_app", lambda: Path("/Voi.app"))
+    assert run(app_module.app, ["wake-on"], input="n\n").exit_code == 1
+    assert not path.exists()
+    on = run(app_module.app, ["wake-on"], input="y\n")
+    assert "stays open" in on.output
+    assert config.load_settings(path).audio.wake_enabled is True
+    assert run(app_module.app, ["wake-off"]).exit_code == 0
+    assert config.load_settings(path).audio.wake_enabled is False
+    path.write_text("[broken")
+    assert run(app_module.app, ["wake-off"]).exit_code == 1
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_start_with_wake_listening(
+    monkeypatch: pytest.MonkeyPatch, works: bool
+) -> None:
+    """If the app cannot start, Enter still works."""
+    _configure('[voice]\nmodel = "m"\n\n[audio]\nwake_enabled = true\n')
+    monkeypatch.setattr(credentials, "read_credential", _key)
+    monkeypatch.setattr(wake, "find_app", lambda: Path("/Voi.app"))
+
+    async def start_app(_app: Path, _socket: Path) -> None:
+        """Start nothing."""
+        if not works:
+            raise wake.WakeError("the app could not be started")
+
+    monkeypatch.setattr(wake, "start_app", start_app)
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        socket = Path(folder) / "voi.sock"
+        monkeypatch.setattr(wake, "socket_path", lambda _home: socket)
+        result = CliRunner().invoke(
+            app_module.app, ["start", "--foreground"], input="q\n"
+        )
+    assert result.exit_code == 0
+    assert ('Say "Hey Voi"' in result.output) is works
+    assert ("Enter works" in result.output) is not works
+
+
+def test_start_refuses_an_empty_wake_phrase(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A phrase without words would match everything."""
+    _configure('[voice]\nmodel = "m"\n\n[audio]\nwake_word = "..."\n')
+    monkeypatch.setattr(credentials, "read_credential", _key)
+    result = CliRunner().invoke(app_module.app, ["start", "--foreground"])
+    assert result.exit_code == 1
+    assert "no words" in result.output
 
 
 def test_emergency_stop_reports_failure() -> None:
