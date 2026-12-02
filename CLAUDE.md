@@ -1,6 +1,1 @@
-# Voi engineering instructions
-Before editing, read `.kiro/steering/`, `.kiro/specs/voi-mvp/{requirements,design,tasks}.md`, docs/SECURITY.md and docs/DECISIONS.md. Work on one task or independent explicitly assigned tasks. Prefer smallest tested end-to-end implementation; avoid speculative scaffolding. Never mark a task complete without actual test evidence. Do not change product scope or security policy silently; propose ADR and update requirements/design/tests together. Kiro owns spec-driven implementation and correctness validation; coordinate with its commits, do not overwrite concurrent changes.
-
-Use Python 3.12/uv, typed Pydantic contracts and async I/O. Implement deterministic fake providers for tests; actual APIs only with authorised runtime credentials. No fabricated API identifiers, results or citations. Verify installed SDKs. Use structured argv and approved tools; no arbitrary shell exposure, unsafe agents, automatic merges, credential logging or secret files in Git. Never call an unverified containment mechanism secure. Preserve user changes. Stop on unexpected conflicting edits. Use isolated worktree for independent coding tasks where authorised. Report files changed, commands run, actual results and remaining blockers. No chat UI.
-
-First prompt to Kiro: Review requirements/design/tasks and steering for contradictions and traceability; implement T01, write and run tests, then guide the Mac feasibility probes T02. Do not implement the entire architecture in one pass.
+@AGENTS.md
