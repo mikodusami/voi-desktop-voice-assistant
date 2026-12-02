@@ -1314,6 +1314,37 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages.
 
+### D-041: F1 provider check passes; microphone check added
+
+- **Timestamp (UTC):** recorded 2026-12-02T18:01:27Z (`date -u`)
+- **Task/step:** T06 and F1, branch `fix/microphone-check`
+- **Status:** Approved (T06, D-038). The F1 hardware part is Pending.
+- **Decision:**
+  1. `voi mic-check` listens to each microphone for three seconds and says which
+     one hears the user. `voi start` warns after five seconds of silence. Only
+     the loudest sample is kept; no audio is stored or sent by either.
+  2. The real-provider test streams silence between sentences, as a microphone
+     does. Gemini needs it to notice that speech has ended.
+- **Evidence:** with credit added, `pytest -m real_provider` passed in three
+  consecutive runs with `gemini-3.8-live`, through `VoiceSession` and
+  `GeminiProvider`, with generated speech: the answer began 1.16 to 1.20 s after
+  the speech ended, the interruption arrived 1.41 to 1.46 s after the
+  interrupting speech began, and `list_tasks` was called. `gemini-4-live` also
+  answered one spoken question. 897 other tests pass, 98% coverage.
+- **Finding:** the developer reported that Voi did not hear them. The Mac has
+  five microphones and its default was "Headset". The cause is not confirmed.
+- **Limits:** the interruption time is measured from the start of the speech, not
+  from its detection, so it does not show the 200 ms target. No real microphone,
+  speaker or echo was tested.
+- **Rationale:** A silent microphone looked like a broken product.
+- **Alternatives considered:** Choosing a microphone automatically (rejected: it
+  would open devices without being asked).
+- **Affected files:** `src/voi/audio/`, `src/voi/voice/session.py`,
+  `src/voi/runtime/foreground.py`, `src/voi/cli/app.py`, `tests/`,
+  `docs/TESTING.md`, `README.md`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** D-039 (F1 result only) / None
+- **Source:** Developer message; test output.
+
 ---
 
 ## Open items
