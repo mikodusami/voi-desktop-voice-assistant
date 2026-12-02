@@ -1370,6 +1370,35 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message; test output.
 
+### D-043: Codebase walkthrough with plain, funny comments; real microphone works
+
+- **Timestamp (UTC):** recorded 2026-12-02T21:03:27Z (`date -u`)
+- **Task/step:** Walkthrough of T01 and T03-T06, branch `fix/microphone-check`
+- **Status:** Approved (developer message)
+- **Decision:**
+  1. Before T07, the developer and Claude Code walk through the code file by file.
+     Each file's docstrings are rewritten in plain, easy and funny language.
+  2. This replaces the Sphinx format in Section 4 of `development.md`. Facts,
+     warnings and requirement IDs stay. Text that users see stays straightforward.
+  3. The order follows one spoken conversation: command line, conversation, audio
+     and Gemini; then tasks and storage; then security; then settings and doctor.
+  4. A rewrite must not change code. The syntax tree without docstrings is
+     compared before and after.
+- **Evidence:** the developer pasted the output of one `voi start --foreground`
+  conversation: their speech was transcribed, Voi answered over several turns and
+  the conversation closed on request. The saved microphone was "Headset".
+- **Finding:** Voi told the developer it could handle things on the computer and
+  asked for a task. It cannot do tasks before T07. The instruction needs a fix.
+- **Limits:** one conversation. Interrupting, echo and long use were not checked.
+  Why Voi did not hear the developer earlier is still unknown.
+- **Rationale:** The developer must understand the code.
+- **Alternatives considered:** Rewriting every file at once (rejected: the developer
+  asked to walk through the files).
+- **Affected files:** `src/voi/cli/app.py`, `.claude/rules/development.md`,
+  `docs/TESTING.md`, `docs/DECISIONS-LOG.md`; later, the other files in `src/voi/`.
+- **Supersedes / Superseded by:** the Sphinx format in D-029 / None
+- **Source:** Developer message and pasted output.
+
 ---
 
 ## Open items
