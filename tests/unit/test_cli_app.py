@@ -15,14 +15,12 @@ import pytest
 from pydantic import SecretStr
 from typer.testing import CliRunner
 
-from voi.audio.mic_check import MicrophoneLevel
+from voi import config
+from voi.audio import backend, mic_check
 from voi.cli import app as app_module
-from voi.cli.diagnostics import DoctorEnvironment
-from voi.config import VoiSettings, default_config_path, load_settings
-from voi.memory.database import default_database_path
-from voi.memory.state_store import StateStore
-from voi.security.credentials import CredentialError
-from voi.security.engine import PermissionEngine
+from voi.cli import diagnostics
+from voi.memory import database, state_store
+from voi.security import credentials, engine
 
 _CANARY = "sk-test-SECRET-1234567890"
 """A fake credential that must never appear in any output."""
@@ -38,11 +36,11 @@ def use_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _UseEnvi
     def install(
         *,
         python_version: tuple[int, int, int] = (3, 12, 14),
-        load: Callable[[Path], VoiSettings] = load_settings,
+        load: Callable[[Path], config.VoiSettings] = config.load_settings,
         keychain: int | None = 0,
     ) -> None:
         """Install an environment reading ``config.toml`` in ``tmp_path``."""
-        env = DoctorEnvironment(
+        env = diagnostics.DoctorEnvironment(
             python_version=python_version,
             macos_version=lambda: "15.1",
             config_path=tmp_path / "config.toml",
@@ -51,7 +49,7 @@ def use_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _UseEnvi
             which=lambda _name: None,
             keychain_lookup=lambda _name: keychain,
         )
-        monkeypatch.setattr(app_module, "default_environment", lambda: env)
+        monkeypatch.setattr(diagnostics, "default_environment", lambda: env)
 
     return install
 
@@ -105,7 +103,7 @@ def test_doctor_reports_invalid_file_without_its_secret(
 def test_unexpected_error_is_not_hidden(use_environment: _UseEnvironment) -> None:
     """An unexpected loader error surfaces instead of looking like a clean report."""
 
-    def load(_path: Path) -> VoiSettings:
+    def load(_path: Path) -> config.VoiSettings:
         """Raise an error that is not a ``ConfigError``."""
         raise RuntimeError("unexpected")
 
@@ -146,9 +144,11 @@ def _latch_is_engaged() -> bool:
 
     async def read() -> bool:
         """Open the database and ask the engine."""
-        store = await StateStore.open(default_database_path(Path.home()))
+        store = await state_store.StateStore.open(
+            database.default_database_path(Path.home())
+        )
         try:
-            return await PermissionEngine(store).emergency_engaged()
+            return await engine.PermissionEngine(store).emergency_engaged()
         finally:
             await store.close()
 
@@ -174,7 +174,7 @@ def test_start_needs_the_foreground_option() -> None:
 
 def _configure(content: str) -> None:
     """Write a configuration file in the test's home folder."""
-    path = default_config_path(Path.home())
+    path = config.default_config_path(Path.home())
     path.parent.mkdir(parents=True)
     path.write_text(content)
 
@@ -186,11 +186,13 @@ def _key(_name: str) -> SecretStr:
 
 def _no_key(_name: str) -> SecretStr:
     """Behave as if the Keychain had no key."""
-    raise CredentialError("GEMINI_API_KEY is not in the Keychain; run: voi doctor")
+    raise credentials.CredentialError(
+        "GEMINI_API_KEY is not in the Keychain; run: voi doctor"
+    )
 
 
 @pytest.mark.parametrize(
-    ("config", "key", "expected"),
+    ("settings_text", "key", "expected"),
     [
         ("", _key, "No voice model is set"),
         ("[voice]\nmodel = 5\n", _key, "Cannot start"),
@@ -200,13 +202,13 @@ def _no_key(_name: str) -> SecretStr:
 )
 def test_start_explains_what_is_missing(
     monkeypatch: pytest.MonkeyPatch,
-    config: str,
+    settings_text: str,
     key: Callable[[str], SecretStr],
     expected: str,
 ) -> None:
     """Each missing part stops the start with a reason."""
-    _configure(config)
-    monkeypatch.setattr(app_module, "read_credential", key)
+    _configure(settings_text)
+    monkeypatch.setattr(credentials, "read_credential", key)
 
     result = CliRunner().invoke(app_module.app, ["start", "--foreground"])
 
@@ -217,7 +219,7 @@ def test_start_explains_what_is_missing(
 def test_start_runs_until_quit(monkeypatch: pytest.MonkeyPatch) -> None:
     """With everything in place it waits for commands and shows no key."""
     _configure('[voice]\nmodel = "m"\n')
-    monkeypatch.setattr(app_module, "read_credential", _key)
+    monkeypatch.setattr(credentials, "read_credential", _key)
 
     result = CliRunner().invoke(
         app_module.app, ["start", "--foreground"], input="m\nq\n"
@@ -232,8 +234,8 @@ def test_start_runs_until_quit(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_start_refuses_a_broken_database(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a usable store, Voi does not start (fail closed)."""
     _configure('[voice]\nmodel = "m"\n')
-    default_database_path(Path.home()).write_bytes(b"not a database" * 100)
-    monkeypatch.setattr(app_module, "read_credential", _key)
+    database.default_database_path(Path.home()).write_bytes(b"not a database" * 100)
+    monkeypatch.setattr(credentials, "read_credential", _key)
 
     result = CliRunner().invoke(app_module.app, ["start", "--foreground"], input="q\n")
 
@@ -245,14 +247,14 @@ def test_mic_check_compares_microphones(monkeypatch: pytest.MonkeyPatch) -> None
     """Every microphone gets a verdict, and the loudest is recommended."""
     peaks: dict[str, int | None] = {"Headset": 0, "Desk": 9000, "Gone": None}
     monkeypatch.setattr(
-        app_module,
+        backend,
         "list_microphones",
         lambda: tuple((name, name == "Headset") for name in peaks),
     )
     monkeypatch.setattr(
-        app_module,
+        mic_check,
         "measure",
-        lambda name, _audio: MicrophoneLevel(name, peaks[name]),
+        lambda name, _audio: mic_check.MicrophoneLevel(name, peaks[name]),
     )
 
     result = CliRunner().invoke(app_module.app, ["mic-check"])
@@ -271,32 +273,32 @@ def two_microphones(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Offer a deaf and a working microphone, and return what was listened to."""
     tried: list[str] = []
 
-    def listen(name: str, _audio: object) -> MicrophoneLevel:
+    def listen(name: str, _audio: object) -> mic_check.MicrophoneLevel:
         """Hear speech only on the desk microphone."""
         tried.append(name)
-        return MicrophoneLevel(name, 9000 if name == "Desk" else 0)
+        return mic_check.MicrophoneLevel(name, 9000 if name == "Desk" else 0)
 
     monkeypatch.setattr(
-        app_module, "list_microphones", lambda: (("Headset", True), ("Desk", False))
+        backend, "list_microphones", lambda: (("Headset", True), ("Desk", False))
     )
-    monkeypatch.setattr(app_module, "measure", listen)
+    monkeypatch.setattr(mic_check, "measure", listen)
     return tried
 
 
 def test_choose_mic_saves_and_tries_the_choice(two_microphones: list[str]) -> None:
     """Out-of-range and non-numeric answers are asked again, and 0 goes back."""
     _configure('[voice]\nmodel = "m"\n')
-    path = default_config_path(Path.home())
+    path = config.default_config_path(Path.home())
 
     desk = CliRunner().invoke(app_module.app, ["choose-mic"], input="9\n-1\nx\n2\n")
     assert desk.exit_code == 0
     assert "hears you" in desk.output
-    assert load_settings(path).audio.input_device == "Desk"
-    assert load_settings(path).voice.model == "m"
+    assert config.load_settings(path).audio.input_device == "Desk"
+    assert config.load_settings(path).voice.model == "m"
 
     again = CliRunner().invoke(app_module.app, ["choose-mic"], input="0\n")
     assert "2. Desk  <- now" in again.output
-    assert load_settings(path).audio.input_device == "default"
+    assert config.load_settings(path).audio.input_device == "default"
     assert two_microphones == ["Desk", "default"]
 
 
@@ -315,7 +317,7 @@ def test_choose_mic_changes_nothing_without_a_valid_choice(
     two_microphones: list[str],
 ) -> None:
     """Leaving the prompt or a broken file saves nothing and opens nothing."""
-    path = default_config_path(Path.home())
+    path = config.default_config_path(Path.home())
     left = CliRunner().invoke(app_module.app, ["choose-mic"], input="")
     assert (left.exit_code, path.exists()) == (1, False)
 
@@ -330,7 +332,7 @@ def test_choose_mic_changes_nothing_without_a_valid_choice(
 
 def test_emergency_stop_reports_failure() -> None:
     """If the latch cannot be stored, the command must not claim success."""
-    path = default_database_path(Path.home())
+    path = database.default_database_path(Path.home())
     path.parent.mkdir(parents=True)
     path.write_bytes(b"not a database" * 100)
 
