@@ -9,7 +9,11 @@ from typing import Any
 
 import pytest
 
-from voi.audio.backend import AudioUnavailableError, SoundDeviceBackend
+from voi.audio.backend import (
+    AudioUnavailableError,
+    SoundDeviceBackend,
+    list_microphones,
+)
 
 
 class _Stream:
@@ -103,6 +107,28 @@ def test_failure_is_reported_and_released(streams: type[_Stream], step: str) -> 
     with pytest.raises(AudioUnavailableError, match="speaker"):
         backend.start_playback(bytes)
     assert all(stream.calls[-1] == "close" for stream in streams.opened)
+
+
+def test_microphones_are_listed_with_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only inputs are listed, and a missing default is not guessed."""
+    devices = [
+        {"name": "Speaker", "max_input_channels": 0},
+        {"name": "Headset", "max_input_channels": 1},
+        {"name": "Desk", "max_input_channels": 2},
+    ]
+    fake = SimpleNamespace(
+        query_devices=lambda: devices, default=SimpleNamespace(device=[2, 0])
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+
+    assert list_microphones() == (("Headset", False), ("Desk", True))
+    fake.default.device = [-1, 0]
+    assert list_microphones() == (("Headset", False), ("Desk", False))
+    monkeypatch.delattr(fake, "query_devices")
+    with pytest.raises(AudioUnavailableError):
+        list_microphones()
 
 
 def test_failure_while_closing_is_contained(streams: type[_Stream]) -> None:
