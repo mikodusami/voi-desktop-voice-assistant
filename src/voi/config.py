@@ -419,6 +419,9 @@ class AudioSettings(_SettingsSection):
 
     :ivar wake_word: The phrase that activates a conversation (R01.2).
     :vartype wake_word: str
+    :ivar wake_enabled: Whether to wait for the wake phrase while no conversation
+        is open. Off by default, because the microphone then stays open.
+    :vartype wake_enabled: bool
     :ivar wake_word_sensitivity: Detector sensitivity from ``0.0`` (fewest
         false activations) to ``1.0`` (fewest missed activations).
     :vartype wake_word_sensitivity: float
@@ -442,6 +445,7 @@ class AudioSettings(_SettingsSection):
 
     wake_word: NonBlankStr = "Hey Voi"
     wake_word_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
+    wake_enabled: bool = False
     input_device: NonBlankStr = "default"
     output_device: NonBlankStr = "default"
 
