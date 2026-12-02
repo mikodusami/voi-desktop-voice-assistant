@@ -39,6 +39,6 @@ adapter.
       Low-level component design.
    ``docs/SECURITY.md``
       Security model, trust boundaries and protected operations.
-   ``.kiro/steering/structure.md``
+   ``.claude/rules/structure.md``
       Repository structure and module layout rules.
 """
