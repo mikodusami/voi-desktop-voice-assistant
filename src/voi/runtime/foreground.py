@@ -26,6 +26,7 @@ from typing import Any, Final
 from voi.audio import backend, mic_check
 from voi.conversation import tools
 from voi.memory import state_store
+from voi.notifications import announcer as notifications
 from voi.security import engine
 from voi.voice import provider as voice_provider
 from voi.voice import session as voice_session
@@ -79,6 +80,7 @@ class Foreground:
         latch_seconds: float = 0.25,
         silence_seconds: float = 5.0,
         tasks: tools.TaskTools | None = None,
+        announcer: notifications.Announcer | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -95,6 +97,7 @@ class Foreground:
         - ``latch_seconds``: how often to look at the red button.
         - ``silence_seconds``: how long to hear nothing before saying something.
         - ``tasks``: lets Gemini start and steer real jobs. ``None`` means chat only.
+        - ``announcer``: says when jobs end, and is kept quiet during conversations.
         """
         self._store = store
         self._provider = provider
@@ -105,6 +108,7 @@ class Foreground:
         self._latch_seconds = latch_seconds
         self._silence_seconds = silence_seconds
         self._tasks = tasks
+        self._announcer = announcer
         self._session: voice_session.VoiceSession | None = None
         self._running: asyncio.Task[None] | None = None
         self._said: list[str] = []
@@ -165,6 +169,8 @@ class Foreground:
         """
         listener = asyncio.create_task(self._warn_if_silent(session))
         try:
+            if self._announcer is not None:
+                await self._announcer.hold()  # One voice at a time.
             reason = await session.run()
             self._show(f"Conversation over ({reason.value}). Tasks are unaffected.")
         except (backend.AudioUnavailableError, voice_provider.ProviderError) as error:
@@ -174,6 +180,8 @@ class Foreground:
         finally:
             listener.cancel()
             self._session = None
+            if self._announcer is not None:
+                self._announcer.release()
 
     async def _warn_if_silent(self, session: voice_session.VoiceSession) -> None:
         """Hello? Is this thing on?
