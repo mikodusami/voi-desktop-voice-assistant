@@ -1530,6 +1530,26 @@ Verified time sources:
 - **Supersedes / Superseded by:** completes the held items of D-046 / None
 - **Source:** Gemini review; developer message; test output.
 
+### D-048: Branch merged into main locally; walkthrough paused
+
+- **Timestamp (UTC):** recorded 2026-12-02T22:17:41Z (`date -u`)
+- **Task/step:** Branch `docs/walkthrough`
+- **Status:** Approved (developer: "mereg it and carry on"; "lets stop this
+  walkthrough for now, whats important is that I finish the project")
+- **Decision:**
+  1. `main` was fast-forwarded to `fix/microphone-check` (`31066e8`) locally. Nothing
+     was pushed. Later work uses one branch per task.
+  2. The walkthrough stops after `app.py`, `foreground.py`, `session.py` and
+     `provider.py`. Other files keep their old style until it resumes; new files
+     follow "Code Style" in `AGENTS.md`.
+  3. Building the project continues with T07, once its design is approved.
+- **Rationale:** Finishing the project comes first.
+- **Alternatives considered:** Converting the remaining files without the developer
+  (rejected: the walkthrough exists for their understanding).
+- **Affected files:** `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** pauses D-043 item 1 / None
+- **Source:** Developer messages.
+
 ---
 
 ## Open items
