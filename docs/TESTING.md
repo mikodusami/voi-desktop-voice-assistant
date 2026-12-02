@@ -32,10 +32,10 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 
 | Gate | Evidence | Status |
 |---|---|---|
-| Voice and wake | F1 provider, 2026-12-02: 3 of 3 real `gemini-3.8-live` runs with generated speech passed (answer about 1.2 s after speech ended; interruption; tool call). Real microphone, 2026-12-02: the developer held one spoken conversation of several turns through `voi start --foreground` (D-043). Echo without headphones and barge-in time not tested. Wake: synthetic speech only (D-035). Log D-041 | PARTIAL |
+| Voice and wake | F1 provider, 2026-12-02: 3 of 3 real `gemini-3.8-live` runs with generated speech passed (answer about 1.2 s after speech ended; interruption; tool call). Real microphone, 2026-12-02: the developer held one spoken conversation of several turns through `voi start --foreground` (D-043). Echo without headphones and barge-in time not tested. Wake, 2026-12-02: the real Swift app woke for "Hey Voi" in 6 of 6 macOS voices, passed on only the words after it and ignored similar sentences, with generated speech from files (D-052); no real microphone, false-trigger or battery trial yet. Log D-041 | PARTIAL |
 | Claude and cancellation | 2026-12-02: real Claude Code 2.1.334 in the sandbox against a fake Anthropic server read and searched the copy, met the turn limit and stopped verifiably when cancelled (D-049). No job with the real Anthropic service yet | PARTIAL |
 | Three assignments and ongoing voice | Pending | NOT RUN |
 | Context and source-backed report | Pending | NOT RUN |
 | Containment and emergency | Emergency latch, process stopping and file access pass automated tests on macOS 26.6.2 (D-038). F6 for read-only Claude: attacks on the sandbox, gatekeeper and folder copier pass on this Mac (D-049). Escaped descendants that leave the process group and Claude with write access are not covered | PARTIAL |
-| Visual companion (R17) | Not built; planned for T08 and T15 | NOT RUN |
+| Visual companion (R17) | Indicator and private socket built: focus check, attacks on the socket and app exit pass on this Mac (D-052). Not seen in a real conversation. Panel, STOP and menu bar icon are T15 | PARTIAL |
 | Golden workflow | Pending | NOT RUN |
