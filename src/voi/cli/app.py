@@ -1,23 +1,28 @@
-"""The ``voi`` command: Voi's administrative terminal interface.
+"""The front door. Every ``voi something`` you type in the terminal lands here.
 
-It provides ``voi doctor``, ``voi version`` (T01), ``voi emergency-stop``,
-``voi emergency-reset`` (T05), ``voi start --foreground``, ``voi mic-check`` and
-``voi choose-mic`` (T06). The other commands in comp12 section 10 are added by
-the tasks that implement their behaviour, so no command here is a placeholder.
+This file is a receptionist: it picks up, works out what you want, and sends you
+to the part of Voi that does the real work. It is not paid enough to do more.
 
-.. important::
+Who answers what:
 
-   ``pretty_exceptions_show_locals`` is ``False`` explicitly. Local variables
-   can hold raw configuration content, which must never reach the terminal
-   through a traceback (R13.4).
+- ``doctor``: "am I set up properly?"
+- ``version``: "how old am I?"
+- ``emergency-stop`` and ``emergency-reset``: the big red button, and un-pressing it.
+- ``mic-check`` and ``choose-mic``: "hello? is this thing on?"
+- ``start``: the actual talking.
 
-:requirements: R14.3 (local terminal administration and diagnostics), R13.4
-    (no secret values in output).
+If a command is not finished, it is not here. No fake buttons.
 
-.. seealso::
+House rules:
 
-   ``docs/product-and-systemdesign-docs/LLD/comp12-processsupervisorapplicatonlifecycle.md``
-      Section 10 (terminal interface).
+- When Voi crashes, it must not print its variables. Your settings could be in
+  there, and somebody always pastes an API key in the wrong place. That is why
+  ``pretty_exceptions_show_locals`` is off. Leave it off.
+- In the commands below, ``--help`` shows the text above ``\\f`` to users, so that
+  part stays sensible. Everything after ``\\f`` is backstage. Swearing at the
+  code goes there.
+
+Requirements: R14.3 (terminal admin), R13.4 (no secrets on screen).
 """
 
 import asyncio
@@ -67,7 +72,7 @@ app = typer.Typer(
     add_completion=False,
     pretty_exceptions_show_locals=False,
 )
-"""The Typer application run by the ``voi`` console script."""
+"""The switchboard. Typer turns the functions below into terminal commands."""
 
 
 @app.command()
@@ -76,12 +81,10 @@ def doctor() -> None:
 
     \f
 
-    :raises typer.Exit: With code 1 if any check fails. Warnings and checks
-        that could not run do not change the exit code.
+    Voi goes for a check-up. Any outright failure exits with code 1. Warnings do
+    not: nobody calls an ambulance for a sneeze.
 
-    :side effects: Reads the configuration file, starts up to two
-        short-lived Keychain presence lookups and prints the report. No
-        secret is read.
+    It asks the Keychain whether your keys exist. It never looks at them.
     """
     results = run_diagnostics(default_environment())
     typer.echo(format_report(results))
@@ -95,23 +98,25 @@ def version() -> None:
 
     \f
 
-    :raises importlib.metadata.PackageNotFoundError: If the package is not
-        installed.
-
-    :side effects: Prints the version from the installed package metadata.
+    The easiest job in the building. The number comes from the installed package,
+    so there is no second copy to forget to update.
     """
     typer.echo(f"voi {metadata.version('voi')}")
 
 
 def _change_latch(change: Callable[[PermissionEngine], Awaitable[None]]) -> None:
-    """Open the database, change the emergency latch and close it again.
+    """Press or un-press the big red button, then tidy up.
 
-    :param change: What to do with the latch.
-    :raises typer.Exit: With code 1 if the latch could not be changed.
+    The "latch" is a switch saved in the database. Both emergency commands need the
+    same boring steps (open database, flip switch, close database), so they share
+    this and only pass in which way to flip.
+
+    If anything goes wrong it says FAILED and exits with code 1. An emergency stop
+    that lies about working is just a decoration.
     """
 
     async def run() -> None:
-        """Apply the change to the stored latch."""
+        """Open, flip, close. The close happens even if the flip blows up."""
         store = await StateStore.open(default_database_path(Path.home()))
         try:
             await change(PermissionEngine(store))
@@ -131,12 +136,11 @@ def emergency_stop() -> None:
 
     \f
 
-    Works offline and without a reply from a running Voi, which notices the
-    stored latch by itself.
+    The big red button. It works with no internet and needs no reply from a running
+    Voi: it just writes "STOP" in the database, and a running Voi checks that about
+    four times a second.
 
-    :raises typer.Exit: With code 1 if the latch could not be stored.
-
-    :side effects: Writes the emergency latch to the database.
+    It cannot un-send, un-delete or un-cook anything already done.
     """
     _change_latch(lambda engine: engine.engage_emergency())
     typer.echo("Emergency stop is active. New work is blocked; a running Voi stops.")
@@ -149,10 +153,10 @@ def emergency_reset() -> None:
 
     \f
 
-    :raises typer.Abort: If the user declines.
-    :raises typer.Exit: With code 1 if the latch could not be stored.
+    Asks "are you sure?" first, because past you pressed that button for a reason.
+    Say no and nothing changes.
 
-    :side effects: Clears the emergency latch. Stopped work is not restarted.
+    Stopped work stays dead. Voi does not do zombies.
     """
     typer.confirm("Allow Voi to run work again?", abort=True)
     _change_latch(lambda engine: engine.reset_emergency())
@@ -165,10 +169,11 @@ def mic_check() -> None:
 
     \f
 
-    :raises typer.Exit: With code 1 if no microphone hears anything.
+    Opens every microphone for three seconds, one at a time, and scores how loud you
+    were. One-two, one-two. It remembers one number per mic and no audio.
 
-    :side effects: Opens each microphone for three seconds. Nothing is stored or
-        sent.
+    Exits with code 1 if every single mic ignored you, or if the Mac will not even
+    say which mics it has.
     """
     typer.echo("Keep talking normally. Nothing is recorded or sent.")
     levels = []
@@ -196,12 +201,14 @@ def choose_mic() -> None:
 
     \f
 
-    :raises typer.Abort: If the user leaves without choosing.
-    :raises typer.Exit: With code 1 if the choice cannot be saved or the
-        microphone does not hear the user. In the second case it stays saved.
+    This exists because Tish said "i should be able to set it myself cmon". Fair.
 
-    :side effects: Saves the choice in the configuration file, then opens that
-        microphone for three seconds. Nothing heard is stored or sent.
+    Shows a numbered menu, keeps asking until you type a real number, saves it, then
+    listens for three seconds to prove the thing works. Again: nothing is recorded.
+
+    - Leave without choosing: nothing is saved.
+    - Saving fails: it says so, exits with code 1, and your file is untouched.
+    - Your pick is deaf: exits with code 1, but the choice stays saved.
     """
     path = default_config_path(Path.home())
     try:
@@ -238,11 +245,18 @@ def start(
 
     \f
 
-    :param foreground: Required for now; background operation arrives with T12.
-    :raises typer.Exit: With code 1 if Voi cannot start, 2 without the option.
+    The main event. Before the show it checks three things: your settings make
+    sense, you named a voice model, and the Gemini key is in the Keychain. Miss one
+    and it tells you which and exits with code 1.
 
-    :side effects: Reads the Gemini key from the Keychain. During a conversation
-        it uses the microphone and sends that audio to Gemini.
+    ``--foreground`` means "live in this terminal window". It is compulsory for now,
+    because living in the background is task T12 and T12 does not exist yet.
+    Forget it and you get code 2.
+
+    While a conversation is open, your voice goes to Google. Voi prints that before
+    you start. No small print.
+
+    A broken database also stops the show with code 1.
     """
     if not foreground:
         typer.echo("Background operation is not available yet. Use: --foreground")
@@ -258,7 +272,8 @@ def start(
         typer.echo(f"Cannot start: {error}")
         raise typer.Exit(code=1) from None
 
-    # Imported here so that the other commands stay fast.
+    # Gemini's library takes ages to get out of bed, so we only wake it when we
+    # need it. ``voi version`` should not have to wait for Google.
     from voi.runtime.foreground import (
         TOOLS,
         Foreground,
@@ -271,7 +286,11 @@ def start(
     model = settings.voice.model
 
     async def run() -> None:
-        """Open the store and obey typed commands until the user quits."""
+        """Plug all the parts together, then do what you type until you quit.
+
+        Database, Gemini, microphone, emergency button: everyone meets here. The
+        database gets closed no matter how the party ends.
+        """
         store = await StateStore.open(default_database_path(Path.home()))
         try:
             await Foreground(
