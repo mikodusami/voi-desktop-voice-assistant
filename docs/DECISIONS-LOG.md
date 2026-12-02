@@ -1122,6 +1122,49 @@ Verified time sources:
   None
 - **Source:** Developer message.
 
+### D-036: T04 orchestrator
+
+- **Timestamp (UTC):** recorded 2026-12-02T15:36:34Z (`date -u`)
+- **Task/step:** T04, branch `feat/t04-orchestrator`
+- **Status:** Approved as a batch; awaiting the Gemini review of T03 and T04
+- **Decision:**
+  1. Capacity is counted from stored tasks that hold an attempt, inside the
+     transaction that starts the next one. Unverified executions keep their
+     slot.
+  2. An executor that returns has ended. One that raises, or ignores a stop
+     request past the grace period (5 s), must verify a forced stop within
+     2 s, and its coroutine must have finished too. Otherwise the task becomes
+     `INTERRUPTED` and keeps its attempt.
+  3. Redirection adds the instruction to the task's constraints and raises the
+     revision. The original objective is kept. The new revision is queued only
+     after the old attempt has verifiably stopped.
+  4. There are no automatic retries (comp2 lists them as P1). A retry needs a
+     user command, time left in the budget and a queue place. Only execution
+     time counts against the budget.
+  5. Shutdown and restart mark live tasks `INTERRUPTED`. They are never
+     replayed. Queued tasks are scheduled after `reconcile()`.
+  6. A verified timeout gives `FAILED`; an unverified one `INTERRUPTED`.
+  7. The executor protocol omits `supports(capability)` from `docs/LLD.md`
+     section 2 until T07 has capabilities to describe.
+  8. Logs name the exception type only, never its message (R13.4).
+- **Evidence:** ruff, ruff format and `mypy src tests` clean; 643 tests pass,
+  99% coverage, with repeated runs stable. Of 21 deliberately broken copies, the
+  tests first caught 19; added tests catch the other two (an executor that
+  falsely claims it stopped).
+- **Not covered:** real processes and real executors (T05, T07, T09), the F4
+  probe with live voice, and permission checks before execution (T05). Until
+  T05, only fake executors may be registered.
+- **Rationale:** The user must be able to trust "cancelled", and unrelated work
+  must survive any single failure.
+- **Alternatives considered:** A scheduler loop running in the background
+  (rejected: filling capacity after each change is simpler and leaves nothing
+  to supervise).
+- **Affected files:** `src/voi/orchestration/`,
+  `src/voi/memory/state_store.py`, `tests/integration/fake_executor.py`,
+  `tests/integration/test_orchestrator.py`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
