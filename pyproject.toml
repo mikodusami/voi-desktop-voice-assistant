@@ -10,12 +10,14 @@ description = "Voice-native macOS intelligence layer for concurrent human-AI wor
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Runtime dependencies are limited to what is implemented: typed models, the
-# administrative CLI (T01) and persistence (aiosqlite, T03). Provider SDKs
-# (realtime voice, coding agent, wake word) are deliberately absent until the
-# T02 feasibility probes validate real provider access (see docs/DECISIONS.md).
+# administrative CLI (T01), persistence (aiosqlite, T03), and realtime voice and
+# audio (google-genai, sounddevice, T06). The coding agent SDK is deliberately
+# absent until its T02 probe validates real access (see docs/DECISIONS.md).
 dependencies = [
     "aiosqlite>=0.22.1",
+    "google-genai>=3.6.1",
     "pydantic>=2",
+    "sounddevice>=0.5.6",
     "typer",
 ]
 
@@ -65,6 +67,10 @@ python_version = "3.12"
 mypy_path = "tests/support:experiments/voice_demo"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = "sounddevice"
+ignore_missing_imports = true
 
 [tool.ruff]
 target-version = "py312"
