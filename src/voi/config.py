@@ -5,14 +5,27 @@ Voi reads one optional TOML file, normally
 immutable, fully validated :class:`VoiSettings` object. Every key in the file
 has a safe default, so a missing file means "first run" and yields the
 defaults. A file that exists but cannot be read, parsed or validated rejects
-startup with a :class:`ConfigError` that lists every problem found.
+startup with a :class:`ConfigError` (comp12 section 5: "Invalid configuration:
+reject startup").
+
+Loading is split into three private steps, each testable on its own, which
+:func:`load_settings` composes:
+
+1. :func:`_read_config_bytes` opens the path without blocking, checks that it
+   is a regular file and reads a bounded number of bytes.
+2. :func:`_parse_toml` decodes UTF-8 and parses TOML.
+3. Pydantic validates the document against :class:`VoiSettings`, and
+   :func:`_problems_from_validation_error` turns any failure into sanitized
+   problems.
 
 .. important::
 
-   **Credentials never live here.** Provider API keys and other secrets are
-   stored in the macOS Keychain. The settings schema forbids unknown keys, so
-   a pasted ``api_key`` is rejected rather than silently stored, and
-   :class:`ConfigError` never repeats the offending input value.
+   **Credentials never live here, and errors never repeat file content.**
+   Provider API keys and other secrets are stored in the macOS Keychain. The
+   settings schema forbids unknown keys, so a pasted ``api_key`` is rejected
+   rather than silently stored. :class:`ConfigError` never contains an input
+   value or a key name taken from the file, because a user may paste a
+   secret as either (R13.4).
 
 .. note::
 
@@ -25,26 +38,45 @@ startup with a :class:`ConfigError` that lists every problem found.
    read environment variables and does not use ``pydantic-settings`` or
    ``keyring``.
 
-:requirements: R14.3 (controlled startup and diagnostics), R12.4 (fail closed
-    on invalid configuration), R13.4 (no secret values in audit or error
-    output), R05 (bounded concurrency and queue limits).
+.. note::
+
+   The schema follows the comp12 section 12 sample configuration with
+   deliberate departures, each documented on the affected model:
+   ``agents.claude.enabled`` defaults to ``False``; there are no
+   ``allow_arbitrary_shell``, ``allow_privileged_operations`` or
+   ``[application] environment`` settings; ``voice.model`` has no default;
+   and comp12's ``default_timeout_seconds`` is renamed
+   ``default_task_timeout_seconds``.
+
+:requirements: comp12 section 5 (invalid configuration rejects startup; the
+    primary source for failing on any invalid file), R14.3 (controlled
+    startup and diagnostics), R13.4 (no secret values in audit or error
+    output), R05 (bounded concurrency and queue limits). R12.4 (fail closed)
+    supports the same behaviour but concerns unavailable security
+    enforcement, so it is not the primary source.
 
 .. seealso::
 
    ``docs/product-and-systemdesign-docs/LLD/comp12-processsupervisorapplicatonlifecycle.md``
-      Sections 5 (startup rejects invalid configuration) and 17 (module
-      location and sample configuration).
+      Section 5 (startup rejects invalid configuration), section 12
+      (configuration management and the sample configuration) and section 17
+      (repository structure, which places this module at
+      ``src/voi/config.py``).
    ``docs/product-and-systemdesign-docs/LLD/comp9-state-store-memory.md``
       Section 13 (application data directory layout).
+   ``docs/LLD.md``
+      Section 2 (3 active tasks, 2 Claude sessions, at most 50 queued).
    ``docs/SECURITY.md``
       Why unverified executable capabilities default to disabled.
+   ``docs/DECISIONS-LOG.md``
+      Entries D-009, D-013, D-014, D-015, D-016, D-017, D-019 and D-021.
 """
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final, Literal, Self
+from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 __all__ = [
     "MAX_CONFIG_BYTES",
@@ -53,6 +85,7 @@ __all__ = [
     "ClaudeAgentSettings",
     "ConfigError",
     "LoggingSettings",
+    "NonBlankStr",
     "NotificationSettings",
     "OrchestrationSettings",
     "VoiSettings",
@@ -62,39 +95,75 @@ __all__ = [
 ]
 
 MAX_CONFIG_BYTES: Final[int] = 64 * 1024
-"""Largest configuration file, in bytes, that :func:`load_settings` will read.
+"""Largest configuration file, in bytes, that :func:`load_settings` accepts.
 
 A real Voi configuration is a few hundred bytes. The bound keeps reading the
 file a bounded operation and rejects accidental or hostile oversized input
-before it reaches the TOML parser.
+before it reaches the TOML parser. A file of exactly this size is accepted;
+one byte more is rejected.
+"""
+
+NonBlankStr = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
+"""A string that contains at least one non-whitespace character.
+
+Every free-text setting uses this one type, so the rule is the same
+everywhere. The value is stored exactly as written; surrounding whitespace is
+neither trimmed nor rejected.
+
+Observed behaviour of pydantic 2.14.4 (verified in the project ``.venv``):
+
+* ``pattern`` uses search semantics, not a full match, so ``r"\\S"`` accepts
+  any string containing one non-whitespace character, such as
+  ``" Hey Voi "``, and rejects ``" "``, ``"\\t\\n"``, U+00A0 and U+3000.
+* An empty string fails ``min_length`` first, with error type
+  ``string_too_short`` and message
+  ``"String should have at least 1 character"``.
+* A whitespace-only string fails with error type ``string_pattern_mismatch``
+  and message ``"String should match pattern '\\S'"``. The message contains
+  the pattern, never the input.
 """
 
 
 class ConfigError(Exception):
     """The configuration file could not be loaded as valid Voi settings.
 
-    Raised by :func:`load_settings` when the configuration path is a
-    directory, the file is unreadable, the file is larger than
-    :data:`MAX_CONFIG_BYTES`, the content is not valid TOML, or the content
-    fails schema validation. Startup must stop when this error is raised.
+    Raised by :func:`load_settings` (through its helpers) when the path
+    exists but is not a usable regular file, cannot be read, is larger than
+    :data:`MAX_CONFIG_BYTES`, is not valid UTF-8 or TOML, or fails schema
+    validation. Startup must stop when this error is raised.
+
+    Each problem takes one of two forms:
+
+    * A schema problem, ``"<location>: <message>"``, where ``<location>`` is a
+      dotted path of Voi schema field names or ``settings`` for the document
+      root, for example
+      ``"orchestration.max_concurrent_tasks: Input should be less than or equal to 3"``
+      or ``"voice: unknown key not allowed"``.
+    * A file-level problem, a fixed sentence such as
+      ``"configuration path is not a regular file"`` or
+      ``"invalid TOML syntax at line 2, column 8"``.
 
     :ivar path: The configuration path that failed to load.
     :vartype path: pathlib.Path
-    :ivar problems: One entry per problem found, each formatted as
-        ``"field.location: message"``, for example
-        ``"orchestration.max_concurrent_tasks: Input should be a valid integer"``.
+    :ivar problems: One entry per problem found, in the forms above.
     :vartype problems: tuple[str, ...]
 
     :invariant: ``problems`` is a non-empty tuple of strings.
     :invariant: Neither ``problems`` nor ``str(error)`` contains any input
-        value taken from the configuration file.
+        value or any key name taken from the configuration file. Only Voi's
+        own schema field names, fixed text and line and column numbers
+        appear (the path comes from the caller, not from the file).
+    :invariant: When raised by :func:`load_settings`, ``__cause__`` and
+        ``__context__`` are both ``None``, so a traceback cannot print the
+        original parser or Pydantic exception.
 
     .. warning::
 
-       Pydantic's default error text echoes the rejected input. A user may
-       paste a secret into the file by mistake, and this error is printed to
-       the terminal and may be logged, so offending values must be stripped
-       before they reach this exception (R13.4).
+       Pydantic's default error text, ``tomllib`` error messages and
+       :class:`OSError` strings can all echo file content or key names. A
+       user may paste a secret into the file by mistake, and this error is
+       printed to the terminal and may be logged, so that text must never
+       reach this exception (R13.4).
     """
 
     path: Path
@@ -105,15 +174,15 @@ class ConfigError(Exception):
 
         :param path: The configuration path that failed to load.
         :type path: pathlib.Path
-        :param problems: Sanitized problem descriptions in
-            ``"field.location: message"`` form. The caller is responsible for
-            removing input values before passing them here.
+        :param problems: Sanitized problem descriptions in the forms
+            described on the class. The caller is responsible for removing
+            input values and file key names before passing them here.
         :type problems: collections.abc.Sequence[str]
         :raises ValueError: If ``problems`` is empty, because an error with
             no stated problem cannot be diagnosed.
 
         :precondition: Each entry in ``problems`` is free of configuration
-            input values.
+            input values and file key names.
         :postcondition: ``self.path == path`` and ``self.problems`` is an
             immutable tuple copy of ``problems``, so later changes to the
             caller's sequence do not affect the error.
@@ -166,15 +235,24 @@ class OrchestrationSettings(_SettingsSection):
         whenever every slot is busy (R05.2).
     :vartype max_queued_tasks: int
     :ivar default_task_timeout_seconds: Wall-clock budget for one task when
-        the assignment does not specify its own.
+        the assignment does not specify its own. comp12 section 12 calls this
+        key ``default_timeout_seconds``; it is renamed here so that it cannot
+        be confused with the Claude attempt timeout.
     :vartype default_task_timeout_seconds: int
 
-    :invariant: ``max_concurrent_tasks >= 1``, ``max_queued_tasks >= 0`` and
+    :invariant: ``1 <= max_concurrent_tasks <= 3``,
+        ``0 <= max_queued_tasks <= 50`` and
         ``default_task_timeout_seconds > 0``.
+
+    .. important::
+
+       The upper bounds are MVP ceilings taken from R05 and ``docs/LLD.md``
+       section 2 (3 active tasks, at most 50 queued). Users may lower them.
+       Raising a ceiling requires an ADR in ``docs/DECISIONS.md`` (D-021).
     """
 
-    max_concurrent_tasks: int = Field(default=3, ge=1)
-    max_queued_tasks: int = Field(default=50, ge=0)
+    max_concurrent_tasks: int = Field(default=3, ge=1, le=3)
+    max_queued_tasks: int = Field(default=50, ge=0, le=50)
     default_task_timeout_seconds: int = Field(default=1800, gt=0)
 
 
@@ -192,19 +270,26 @@ class ClaudeAgentSettings(_SettingsSection):
     :ivar max_turns: Maximum number of agent turns in one attempt.
     :vartype max_turns: int
 
-    :invariant: ``max_concurrent_sessions``, ``attempt_timeout_seconds`` and
-        ``max_turns`` are all at least ``1``.
+    :invariant: ``1 <= max_concurrent_sessions <= 3``, and
+        ``attempt_timeout_seconds`` and ``max_turns`` are both at least
+        ``1``.
 
     .. important::
 
-       ``enabled`` defaults to ``False``, unlike the comp12 sample
+       ``enabled`` defaults to ``False``, unlike the comp12 section 12 sample
        configuration, which shows ``true``. ``docs/SECURITY.md`` keeps an
        unverified executable capability disabled until its containment gate
        passes (R13.2), so the user must opt in explicitly.
+
+    .. important::
+
+       The ``max_concurrent_sessions`` ceiling of 3 matches the task-slot
+       ceiling (R05). Raising it requires an ADR in ``docs/DECISIONS.md``
+       (D-021).
     """
 
     enabled: bool = False
-    max_concurrent_sessions: int = Field(default=2, ge=1)
+    max_concurrent_sessions: int = Field(default=2, ge=1, le=3)
     attempt_timeout_seconds: int = Field(default=900, ge=1)
     max_turns: int = Field(default=25, ge=1)
 
@@ -227,7 +312,8 @@ class VoiceSettings(_SettingsSection):
         in the MVP.
     :vartype provider: Literal["gemini"]
     :ivar model: Provider model identifier, or ``None`` when not configured.
-        When set, it must be a non-empty string.
+        When set, it must contain a non-whitespace character
+        (:data:`NonBlankStr`).
     :vartype model: str | None
     :ivar inactivity_timeout_seconds: Idle time after which an active voice
         session closes without cancelling independent tasks (R02.3).
@@ -241,7 +327,7 @@ class VoiceSettings(_SettingsSection):
     """
 
     provider: Literal["gemini"] = "gemini"
-    model: str | None = Field(default=None, min_length=1)
+    model: NonBlankStr | None = None
     inactivity_timeout_seconds: int = Field(default=30, gt=0)
 
 
@@ -261,7 +347,8 @@ class AudioSettings(_SettingsSection):
     :vartype output_device: str
 
     :invariant: ``0.0 <= wake_word_sensitivity <= 1.0`` and every string
-        field is non-empty.
+        field contains a non-whitespace character (:data:`NonBlankStr`).
+        String values are stored exactly as written.
 
     .. note::
 
@@ -270,10 +357,10 @@ class AudioSettings(_SettingsSection):
        boolean is rejected.
     """
 
-    wake_word: str = Field(default="Hey Voi", min_length=1)
+    wake_word: NonBlankStr = "Hey Voi"
     wake_word_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
-    input_device: str = Field(default="default", min_length=1)
-    output_device: str = Field(default="default", min_length=1)
+    input_device: NonBlankStr = "default"
+    output_device: NonBlankStr = "default"
 
 
 class NotificationSettings(_SettingsSection):
@@ -324,14 +411,28 @@ class VoiSettings(_SettingsSection):
     :ivar logging: Log verbosity and retention.
     :vartype logging: LoggingSettings
 
-    :invariant: ``agents.claude.max_concurrent_sessions <=
-        orchestration.max_concurrent_tasks``, because every Claude session
-        occupies one task slot.
-    :invariant: ``agents.claude.attempt_timeout_seconds <=
-        orchestration.default_task_timeout_seconds``, because one attempt
-        cannot outlive the task budget it belongs to (docs/DECISIONS.md).
+    :invariant: Every section satisfies its own field constraints. There are
+        no cross-field constraints between sections.
     :thread safety: Instances are immutable and safe to share between
         threads and asyncio tasks.
+
+    .. note::
+
+       Limits that relate two settings are runtime rules applied by the
+       orchestrator, not configuration validation (D-013):
+
+       * A Claude attempt is bounded by
+         ``min(agents.claude.attempt_timeout_seconds, remaining task budget)``
+         (``docs/DECISIONS.md``: the attempt ceiling is "bounded by remaining
+         task budget").
+       * Every Claude session occupies a task slot, so at most
+         ``min(agents.claude.max_concurrent_sessions, free task slots)``
+         sessions run at once.
+
+       Because of this, lowering one limit alone (for example
+       ``max_concurrent_tasks = 1``) never makes the file invalid, and
+       ``max_concurrent_sessions`` greater than ``max_concurrent_tasks`` is
+       accepted.
 
     .. note::
 
@@ -349,44 +450,6 @@ class VoiSettings(_SettingsSection):
     audio: AudioSettings = Field(default_factory=AudioSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
-
-    @model_validator(mode="after")
-    def check_claude_sessions_within_task_capacity(self) -> Self:
-        """Reject more Claude sessions than there are task slots.
-
-        Runs after every field has been validated individually, so both
-        values are known to be positive integers.
-
-        :returns: ``self``, unchanged.
-        :rtype: VoiSettings
-        :raises ValueError: If ``agents.claude.max_concurrent_sessions`` is
-            greater than ``orchestration.max_concurrent_tasks``. Pydantic
-            wraps this in a :class:`pydantic.ValidationError`. The message
-            names both fields but does not include their values.
-
-        :postcondition: ``agents.claude.max_concurrent_sessions <=
-            orchestration.max_concurrent_tasks``.
-        """
-        raise NotImplementedError
-
-    @model_validator(mode="after")
-    def check_claude_timeout_within_task_budget(self) -> Self:
-        """Reject a Claude attempt ceiling longer than the task budget.
-
-        Runs after every field has been validated individually, so both
-        values are known to be positive integers.
-
-        :returns: ``self``, unchanged.
-        :rtype: VoiSettings
-        :raises ValueError: If ``agents.claude.attempt_timeout_seconds`` is
-            greater than ``orchestration.default_task_timeout_seconds``.
-            Pydantic wraps this in a :class:`pydantic.ValidationError`. The
-            message names both fields but does not include their values.
-
-        :postcondition: ``agents.claude.attempt_timeout_seconds <=
-            orchestration.default_task_timeout_seconds``.
-        """
-        raise NotImplementedError
 
 
 def default_config_path(home: Path) -> Path:
@@ -408,35 +471,192 @@ def default_config_path(home: Path) -> Path:
     raise NotImplementedError
 
 
+def _read_config_bytes(path: Path) -> bytes | None:
+    """Read the raw configuration bytes, or report that no file exists.
+
+    The path is opened with
+    ``os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)``, so opening
+    a named pipe returns at once instead of waiting for a writer. ``os.fstat``
+    on the open descriptor must then report a regular file, which rejects a
+    directory, FIFO or device by its type. Finally at most
+    ``MAX_CONFIG_BYTES + 1`` bytes are read, so a file one byte over the
+    limit is detected without reading the rest of it.
+
+    "Missing" means there is no directory entry at ``path``: ``os.open``
+    raises :class:`FileNotFoundError` and ``os.path.lexists(path)`` is
+    ``False``. A missing parent directory is therefore also "missing". If
+    ``os.open`` raises :class:`FileNotFoundError` but ``lexists`` is ``True``,
+    the entry is a broken symbolic link.
+
+    Symbolic links are followed: a link to a regular file is read normally.
+
+    :param path: The configuration path.
+    :type path: pathlib.Path
+    :returns: ``None`` when there is no directory entry at ``path``;
+        otherwise the file content, at most :data:`MAX_CONFIG_BYTES` bytes.
+    :rtype: bytes | None
+    :raises ConfigError: With exactly one fixed problem:
+
+        * ``"configuration path is a broken symbolic link"`` for a dangling
+          symbolic link;
+        * ``"a parent of the configuration path is not a directory"`` for
+          :class:`NotADirectoryError`;
+        * ``"configuration file could not be read"`` for any other
+          :class:`OSError` from opening, ``fstat`` or reading (for example
+          :class:`PermissionError`);
+        * ``"configuration path is not a regular file"`` when ``fstat``
+          reports a directory, FIFO, device or other non-regular file;
+        * ``"configuration file is larger than 65536 bytes"`` when more than
+          :data:`MAX_CONFIG_BYTES` bytes are available.
+
+    :precondition: ``path`` contains no NUL character. (``os.open`` raises
+        :class:`ValueError` for such a path; no file can exist there.)
+    :postcondition: The file descriptor is closed on every return and every
+        raise.
+    :postcondition: The problem texts are fixed. They never include an
+        :class:`OSError` message, which could contain the path or other
+        system detail; the path is carried in :attr:`ConfigError.path`.
+    :postcondition: :class:`ConfigError` is raised outside any ``except``
+        block, so its ``__cause__`` and ``__context__`` are ``None``.
+    :side effects: Opens, reads and closes at most one file. Never creates,
+        modifies or deletes anything.
+
+    .. note::
+
+       ``os.path.lexists`` is consulted only after ``os.open`` raises
+       :class:`FileNotFoundError`. ``lexists`` swallows every
+       :class:`OSError`, so for a path whose parent is a regular file it
+       returns ``False`` (observed on Python 3.12.14). Checking it first
+       would turn that :class:`NotADirectoryError` case into "missing" and
+       silently fall back to defaults.
+
+    .. warning::
+
+       Never open the path in blocking mode. Opening a FIFO for reading
+       without ``O_NONBLOCK`` waits until a writer appears, which would hang
+       startup.
+    """
+    raise NotImplementedError
+
+
+def _parse_toml(data: bytes, path: Path) -> dict[str, Any]:
+    """Decode configuration bytes as UTF-8 and parse them as TOML.
+
+    :param data: The raw file content returned by :func:`_read_config_bytes`.
+    :type data: bytes
+    :param path: The configuration path, used only for
+        :attr:`ConfigError.path`.
+    :type path: pathlib.Path
+    :returns: The parsed TOML document. An empty or comment-only document
+        gives ``{}``.
+    :rtype: dict[str, Any]
+    :raises ConfigError: With exactly one fixed problem:
+
+        * ``"configuration is not valid UTF-8"`` for
+          :class:`UnicodeDecodeError`;
+        * ``"invalid TOML syntax at line L, column C"`` for
+          :class:`tomllib.TOMLDecodeError`, where ``L`` and ``C`` are the
+          numbers from the trailing ``"(at line L, column C)"`` of the
+          parser message, or ``"invalid TOML syntax"`` when the message has
+          no such suffix;
+        * ``"invalid TOML value"`` for any other :class:`ValueError`, such
+          as an integer longer than Python's 4,300-digit conversion limit;
+        * ``"TOML nesting too deep"`` for :class:`RecursionError`, such as
+          tens of thousands of nested arrays.
+
+    :postcondition: Only the first TOML syntax error is reported, because
+        ``tomllib`` stops at the first one. (Schema validation, by contrast,
+        reports every problem.)
+    :postcondition: No part of the parser message other than the line and
+        column numbers reaches the problem. ``tomllib`` messages quote key
+        names, for example ``"Cannot declare ('SECRET',) twice"``.
+    :postcondition: :class:`ConfigError` is raised outside any ``except``
+        block, so its ``__cause__`` and ``__context__`` are ``None``.
+    :side effects: None.
+
+    .. note::
+
+       :class:`tomllib.TOMLDecodeError` is a subclass of :class:`ValueError`,
+       so it must be handled before the general :class:`ValueError` case.
+       On Python 3.12 it has no ``lineno`` or ``colno`` attribute, which is
+       why the position is taken from the message suffix.
+    """
+    raise NotImplementedError
+
+
+def _problems_from_validation_error(error: ValidationError) -> tuple[str, ...]:
+    """Convert a Pydantic validation failure into sanitized problems.
+
+    The function reads ``error.errors(include_input=False,
+    include_context=False, include_url=False)`` and produces one problem per
+    Pydantic error, in Pydantic's order:
+
+    * An ``extra_forbidden`` error (an unknown key) becomes
+      ``"<parent>: unknown key not allowed"``, where ``<parent>`` is the
+      dotted location without its last element (the unknown key itself), or
+      ``settings`` when the unknown key is at the document root.
+    * Every other error becomes ``"<location>: <msg>"``, where
+      ``<location>`` is the dotted location, or ``settings`` when the
+      location is empty.
+
+    :param error: The error raised by ``VoiSettings.model_validate``.
+    :type error: pydantic.ValidationError
+    :returns: The problems, one per Pydantic error.
+    :rtype: tuple[str, ...]
+
+    :precondition: ``error`` was raised while validating a
+        :class:`VoiSettings` document, so every location element except the
+        last element of an ``extra_forbidden`` location is a Voi schema
+        field name.
+    :postcondition: ``len(result) == error.error_count()``.
+    :postcondition: No problem contains an ``input`` value, a ``ctx`` value
+        taken from the input, or the name of an unknown key. Pydantic
+        ``msg`` texts for this schema name only schema constants, such as a
+        bound or the allowed literals.
+    :side effects: None.
+    """
+    raise NotImplementedError
+
+
 def load_settings(path: Path) -> VoiSettings:
     """Read, parse and validate the configuration file at ``path``.
 
-    A missing file is a normal first run and returns the defaults. Any other
-    failure raises :class:`ConfigError` so that startup fails closed instead
-    of continuing with partly applied settings (R12.4).
+    The function composes the private helpers: :func:`_read_config_bytes`,
+    then :func:`_parse_toml`, then ``VoiSettings.model_validate``. When
+    :func:`_read_config_bytes` returns ``None`` there is no file, which is a
+    normal first run, and ``VoiSettings()`` is returned. A
+    :class:`pydantic.ValidationError` becomes
+    ``ConfigError(path, _problems_from_validation_error(error))``. Any
+    failure stops startup instead of continuing with partly applied settings
+    (comp12 section 5).
 
     :param path: Location of the TOML configuration file, normally the
         result of :func:`default_config_path`.
     :type path: pathlib.Path
-    :returns: The validated settings, or ``VoiSettings()`` when no file
-        exists at ``path``.
+    :returns: The validated settings, or ``VoiSettings()`` when there is no
+        directory entry at ``path``.
     :rtype: VoiSettings
-    :raises ConfigError: If ``path`` is a directory; if the file cannot be
-        read (any :class:`OSError` other than the file not existing); if the
-        file is larger than :data:`MAX_CONFIG_BYTES`; if the content is not
-        valid UTF-8 (:class:`UnicodeDecodeError`) or not valid TOML
-        (:class:`tomllib.TOMLDecodeError`); or if the
-        content fails schema validation (:class:`pydantic.ValidationError`,
-        converted into sanitized problems that contain no input values).
+    :raises ConfigError: If the entry at ``path`` is a broken symbolic link,
+        sits under a parent that is not a directory, cannot be opened or
+        read, is not a regular file, or is larger than
+        :data:`MAX_CONFIG_BYTES` (see :func:`_read_config_bytes`); if the
+        content is not valid UTF-8 or TOML, holds an out-of-range TOML value
+        or nests too deeply (see :func:`_parse_toml`); or if the document
+        fails schema validation, in which case every schema problem is
+        reported (see :func:`_problems_from_validation_error`).
 
     :precondition: Called synchronously, outside a running asyncio event
-        loop.
-    :postcondition: The returned object satisfies every field constraint and
-        every :class:`VoiSettings` invariant.
-    :postcondition: No exception other than :class:`ConfigError` escapes for
-        a file that exists but cannot be loaded.
-    :side effects: Reads at most :data:`MAX_CONFIG_BYTES` of one file. Never
-        creates, modifies or deletes files.
+        loop. ``path`` contains no NUL character.
+    :postcondition: The returned object satisfies every field constraint of
+        every settings model.
+    :postcondition: For a path with a directory entry, no exception other
+        than :class:`ConfigError` escapes.
+    :postcondition: A raised :class:`ConfigError` has ``__cause__`` and
+        ``__context__`` set to ``None``; it is raised outside any ``except``
+        block.
+    :side effects: Opens and reads the file once, reading at most
+        ``MAX_CONFIG_BYTES + 1`` bytes. Never creates, modifies or deletes
+        files.
     :thread safety: Safe to call from any thread; it shares no mutable state.
     """
     raise NotImplementedError
