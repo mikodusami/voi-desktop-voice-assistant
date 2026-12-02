@@ -9,6 +9,7 @@ Who answers what:
 - ``version``: "how old am I?"
 - ``emergency-stop`` and ``emergency-reset``: the big red button, and un-pressing it.
 - ``mic-check`` and ``choose-mic``: "hello? is this thing on?"
+- ``claude-on`` and ``claude-off``: let Claude out of its box, or put it back.
 - ``start``: the actual talking.
 
 If a command is not finished, it is not here. No fake buttons.
@@ -26,6 +27,7 @@ Requirements: R14.3 (terminal admin), R13.4 (no secrets on screen).
 """
 
 import asyncio
+import contextlib
 import sys
 from collections.abc import Awaitable, Callable
 from importlib import metadata
@@ -44,6 +46,8 @@ from voi.security import credentials, engine, files
 __all__ = [
     "app",
     "choose_mic",
+    "claude_off",
+    "claude_on",
     "doctor",
     "emergency_reset",
     "emergency_stop",
@@ -234,6 +238,63 @@ def choose_mic() -> None:
     typer.echo("Ready. Run: voi start --foreground")
 
 
+@app.command("claude-on")
+def claude_on(
+    folder: Annotated[str, typer.Argument(help="The one folder Claude may read.")],
+) -> None:
+    """Let Claude read a copy of one folder when you ask Voi for it.
+
+    \f
+
+    Says exactly what that means and asks first, because code leaves this Mac. Then it
+    saves the folder, and only after that the switch. If the second step fails, Claude
+    stays off.
+
+    Exits with code 1 if the folder will not do or nothing could be saved.
+    """
+    from voi.runtime import delegation
+
+    try:
+        real = delegation.check_folder(folder)
+        delegation.find_claude()
+    except delegation.DelegationError as error:
+        typer.echo(f"Nothing was changed: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Folder: {real}")
+    typer.echo("When you ask for a job, Claude reads a copy of it, which is sent to")
+    typer.echo("Anthropic and billed to your API key. Known secret files are left out,")
+    typer.echo("but a password typed inside ordinary code is not.")
+    typer.confirm("Switch Claude on?", abort=True)
+    path = config.default_config_path(Path.home())
+    try:
+        settings_file.save_setting(path, "agents.claude", "folder", real)
+        settings_file.save_setting(path, "agents.claude", "enabled", True)
+    except (config.ConfigError, files.FileAccessError) as error:
+        typer.echo(f"Claude was not switched on: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo("Claude is on. It needs ANTHROPIC_API_KEY in the Keychain: voi doctor")
+    typer.echo("Restart Voi if it is running.")
+
+
+@app.command("claude-off")
+def claude_off() -> None:
+    """Stop Voi from using Claude.
+
+    \f
+
+    Only the switch changes; the folder is remembered. A Voi that is already running
+    keeps going until you restart it. In a hurry? That is what ``emergency-stop`` is
+    for.
+    """
+    path = config.default_config_path(Path.home())
+    try:
+        settings_file.save_setting(path, "agents.claude", "enabled", False)
+    except (config.ConfigError, files.FileAccessError) as error:
+        typer.echo(f"Nothing was changed: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo("Claude is off. Restart Voi if it is running.")
+
+
 @app.command()
 def start(
     foreground: Annotated[
@@ -255,7 +316,8 @@ def start(
     While a conversation is open, your voice goes to Google. Voi prints that before
     you start. No small print.
 
-    A broken database also stops the show with code 1.
+    A broken database also stops the show with code 1. Trouble with Claude does not: Voi
+    says what is wrong and carries on as chat only.
     """
     if not foreground:
         typer.echo("Background operation is not available yet. Use: --foreground")
@@ -273,11 +335,22 @@ def start(
 
     # Gemini's library takes ages to get out of bed, so we only wake it when we
     # need it. ``voi version`` should not have to wait for Google.
+    from voi.agents import claude
+    from voi.conversation import tools
+    from voi.runtime import delegation
     from voi.runtime import foreground as runtime_foreground
     from voi.voice import gemini
     from voi.voice import session as voice_session
 
     model = settings.voice.model
+    limits = settings.agents.claude
+    helper: delegation.Setup | None = None
+    if limits.enabled:
+        try:
+            helper = delegation.prepare(limits)
+            typer.echo(f"Claude is on. It may read a copy of: {helper.folder}")
+        except (delegation.DelegationError, credentials.CredentialError) as error:
+            typer.echo(f"Claude is unavailable, so this is chat only: {error}")
 
     async def run() -> None:
         """Plug all the parts together, then do what you type until you quit.
@@ -285,27 +358,48 @@ def start(
         Database, Gemini, microphone, emergency button: everyone meets here. The
         database gets closed no matter how the party ends.
         """
-        store = await state_store.StateStore.open(
-            database.default_database_path(Path.home())
+        location = database.default_database_path(Path.home())
+        store = await state_store.StateStore.open(location)
+        permissions = engine.PermissionEngine(
+            store, claude.grant_template(helper.folder) if helper else None
         )
+        tasks: tools.TaskTools | None = None
         try:
-            await runtime_foreground.Foreground(
-                store,
-                gemini.GeminiProvider(
-                    key,
-                    model,
-                    runtime_foreground.load_instruction(),
-                    runtime_foreground.TOOLS,
-                ),
-                backend.SoundDeviceBackend(
-                    settings.audio.input_device, settings.audio.output_device
-                ),
-                engine.PermissionEngine(store),
-                typer.echo,
-                limits=voice_session.SessionLimits(
-                    idle=settings.voice.inactivity_timeout_seconds
-                ),
-            ).run(runtime_foreground.typed_commands(sys.stdin.readline))
+            async with contextlib.AsyncExitStack() as running:
+                if helper:
+                    worker = delegation.make_worker(
+                        store,
+                        permissions,
+                        limits,
+                        helper,
+                        location.parent / "reports",
+                    )
+                    tasks = await running.enter_async_context(
+                        delegation.delegation(store, permissions, settings, worker)
+                    )
+                offered = runtime_foreground.TOOLS
+                if tasks:
+                    offered += tools.DECLARATIONS
+                await runtime_foreground.Foreground(
+                    store,
+                    gemini.GeminiProvider(
+                        key,
+                        model,
+                        runtime_foreground.load_instruction(
+                            can_delegate=tasks is not None
+                        ),
+                        offered,
+                    ),
+                    backend.SoundDeviceBackend(
+                        settings.audio.input_device, settings.audio.output_device
+                    ),
+                    permissions,
+                    typer.echo,
+                    limits=voice_session.SessionLimits(
+                        idle=settings.voice.inactivity_timeout_seconds
+                    ),
+                    tasks=tasks,
+                ).run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
             await store.close()
 
