@@ -60,7 +60,8 @@ Strict mode, when the developer requests it, additionally requires:
   - Validate actual paths and command identity; bounded output; real sources; Markdown report, real test exit; three independent tasks with voice (F4).
   - _Requirements: R05, R07–R08, R12–R13_
 - [ ] 15. T15 — Companion panel and menu bar icon. (Numbered last to keep the existing IDs; do it after T09, once real tasks exist, and before T13.)
-  - Opens only when the user clicks: committed task states and elapsed time, microphone name and level, connection state, measured answer delay, Mute and STOP. STOP engages the emergency latch even if Voi is unresponsive; show this design and obtain approval before coding. No chat field, no transcript history, no invented progress or cost. Test P15.
+  - Built early at the developer's request (D-054): computer vitals, job list, menu bar icon, opening by voice. Still open: the rest of this list.
+  - Opens only when the user clicks or asks: committed task states and elapsed time, microphone name and level, connection state, measured answer delay, Mute and STOP. STOP engages the emergency latch even if Voi is unresponsive; show this design and obtain approval before coding. No chat field, no transcript history, no invented progress or cost. Test P15.
   - _Requirements: R05, R14, R17_
 - [ ] 10. T10 — macOS context and immutable anchors.
   - App/window metadata, authorised on-demand screenshot, explicit workspace; verify focus unchanged and drift. F5 evidence, P10.
