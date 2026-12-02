@@ -18,6 +18,7 @@ Requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from importlib import resources
 from typing import Any, Final
@@ -31,7 +32,9 @@ from voi.security import engine
 from voi.voice import provider as voice_provider
 from voi.voice import session as voice_session
 
-__all__ = ["TOOLS", "Foreground", "load_instruction"]
+__all__ = ["PANEL_TOOL", "TOOLS", "Foreground", "load_instruction"]
+
+_log = logging.getLogger(__name__)
 
 TOOLS: Final[tuple[Mapping[str, Any], ...]] = (
     {
@@ -46,6 +49,21 @@ TOOLS: Final[tuple[Mapping[str, Any], ...]] = (
     },
 )
 """Everything Gemini may ask for. Short list, on purpose. Neither changes a task."""
+
+PANEL_TOOL: Final[Mapping[str, Any]] = {
+    "name": "show_computer_panel",
+    "description": (
+        "Show or hide a panel on the user's screen with live processor, memory,"
+        " network, battery and job information. You cannot see its contents."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {"visible": {"type": "boolean"}},
+        "required": ["visible"],
+    },
+}
+"""Offered only while the Swift app is in use. It moves pixels, not data: the numbers
+stay on this Mac and never reach Gemini."""
 
 
 def load_instruction(*, can_delegate: bool = False) -> str:
@@ -82,6 +100,7 @@ class Foreground:
         tasks: tools.TaskTools | None = None,
         announcer: notifications.Announcer | None = None,
         line: companion.Companion | None = None,
+        wake_enabled: bool = True,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -99,7 +118,8 @@ class Foreground:
         - ``silence_seconds``: how long to hear nothing before saying something.
         - ``tasks``: lets Gemini start and steer real jobs. ``None`` means chat only.
         - ``announcer``: says when jobs end, and is kept quiet during conversations.
-        - ``line``: the line to the Swift app, for "Hey Voi" and the pill.
+        - ``line``: the line to the Swift app, for "Hey Voi", the pill and the panel.
+        - ``wake_enabled``: whether the app may listen for "Hey Voi" at all.
         """
         self._store = store
         self._provider = provider
@@ -112,6 +132,7 @@ class Foreground:
         self._tasks = tasks
         self._announcer = announcer
         self._line = line
+        self._wake_enabled = wake_enabled
         self._deaf = False
         self._heard_at: float | None = None
         self._trouble_until = 0.0
@@ -148,7 +169,7 @@ class Foreground:
 
     def wake(self) -> None:
         """The app heard the phrase. Start talking, unless we already are."""
-        if self._session is None and not self._deaf:
+        if self._session is None and self._wake_enabled and not self._deaf:
             self._waking = asyncio.create_task(self._toggle_conversation())
 
     async def _toggle_conversation(self) -> None:
@@ -249,7 +270,7 @@ class Foreground:
 
     def _toggle_standby(self) -> None:
         """Mute or unmute "Hey Voi" itself, if it is in use at all."""
-        if self._line is None:
+        if self._line is None or not self._wake_enabled:
             self._show("The microphone is already closed.")
             return
         self._deaf = not self._deaf
@@ -268,8 +289,16 @@ class Foreground:
 
         Ten times a second, but the line sends only changes.
         """
+        rounds = 0
         while self._line is not None:
-            blocked = self._deaf or await self._permissions.emergency_engaged()
+            if rounds % 10 == 0:
+                await self._send_jobs(self._line)
+            rounds += 1
+            blocked = (
+                not self._wake_enabled
+                or self._deaf
+                or await self._permissions.emergency_engaged()
+            )
             if blocked:
                 self._line.set_standby(False)
             elif self._session is None:
@@ -277,6 +306,28 @@ class Foreground:
             # With a conversation open, capturing has already switched standby off.
             self._line.show_state(self._pill())
             await asyncio.sleep(0.1)
+
+    async def _send_jobs(self, line: companion.Companion) -> None:
+        """Put the five newest jobs on the panel, straight from the database.
+
+        ``since`` is when the job got its current status, so the time shown is a fact. A
+        database hiccup only skips one round.
+        """
+        try:
+            jobs = await self._store.list_tasks(limit=5)
+        except Exception as error:
+            _log.warning("the job list was not read: %s", type(error).__name__)
+            return
+        line.show_jobs(
+            [
+                {
+                    "title": job.title,
+                    "status": job.status.value,
+                    "since": job.updated_at.timestamp(),
+                }
+                for job in jobs
+            ]
+        )
 
     def _pill(self) -> str | None:
         """Return the pill's state, from facts only, or ``None`` to hide it."""
@@ -320,6 +371,13 @@ class Foreground:
         """
         if self._tasks is not None and call.name in self._tasks.names:
             return await self._tasks.handle(call)
+        if self._line is not None and call.name == PANEL_TOOL["name"]:
+            visible = call.arguments.get("visible")
+            if not isinstance(visible, bool) or len(call.arguments) != 1:
+                return {"error": "Say whether the panel should be visible."}
+            if not self._line.show_panel(visible):
+                return {"error": "The app that draws the panel is not running."}
+            return {"ok": True}
         if call.arguments:
             return {"error": "This function takes no arguments."}
         match call.name:
