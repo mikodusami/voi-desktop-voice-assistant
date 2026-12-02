@@ -25,6 +25,7 @@ import stat
 import unicodedata
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
+from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Final
 
@@ -71,9 +72,28 @@ _PROTECTED: Final[tuple[str, ...]] = (
     "credentials",
     "credentials.*",
     "keychains",
+    ".pgpass",
+    ".gitconfig",
+    ".envrc",
+    ".profile",
+    ".zshrc",
+    ".zshenv",
+    ".zprofile",
+    ".zlogin",
+    ".zlogout",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    "voi.sqlite3*",
 )
 """Names refused anywhere in a path. ``.git`` is listed because its hooks run
-code and its configuration can hold tokens."""
+code and its configuration can hold tokens. Shell start-up files run code every
+time a terminal opens. ``voi.sqlite3`` holds Voi's permissions and its stop
+button, so a task editing it could promote itself."""
+
+_VOI_FOLDER: Final[tuple[str, str]] = ("application support", "voi")
+"""Voi's own folder, as two neighbouring names. A project called Voi is fine."""
 
 _ALLOWED: Final[frozenset[str]] = frozenset({".env.example"})
 
@@ -91,26 +111,42 @@ def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def is_protected(path: str) -> bool:
+def _plain_names(path: str) -> list[str]:
+    """Return a path's names with the usual disguises removed.
+
+    Upper case, lookalike letters and invisible characters all come off here,
+    because the Mac's file system treats many of those spellings as equal.
+    """
+    return [
+        unicodedata.normalize(
+            "NFKC", "".join(c for c in part if unicodedata.category(c) != "Cf")
+        ).casefold()
+        for part in PurePosixPath(path).parts
+    ]
+
+
+def is_protected(path: str, *, allow_voi_folder: bool = False) -> bool:
     """Return whether any component of a path names a credential location.
 
     The comparison ignores case, Unicode compatibility forms and invisible
     characters, because the Mac's file system treats many of those as equal.
 
     :param path: A path.
+    :param allow_voi_folder: Only for Voi's own settings code, never for a task.
+        Voi's database and every credential name stay refused.
     :returns: ``True`` if it must never be used.
     """
-    for part in PurePosixPath(path).parts:
-        visible = "".join(c for c in part if unicodedata.category(c) != "Cf")
-        name = unicodedata.normalize("NFKC", visible).casefold()
-        if name not in _ALLOWED and any(
-            fnmatchcase(name, pattern) for pattern in _PROTECTED
-        ):
-            return True
-    return False
+    names = _plain_names(path)
+    if not allow_voi_folder and _VOI_FOLDER in pairwise(names):
+        return True
+    return any(
+        name not in _ALLOWED
+        and any(fnmatchcase(name, pattern) for pattern in _PROTECTED)
+        for name in names
+    )
 
 
-def _split(path: str) -> tuple[str, str]:
+def _split(path: str, *, allow_voi_folder: bool = False) -> tuple[str, str]:
     """Return a path's directory and final name after checking its form.
 
     :param path: An absolute path.
@@ -127,7 +163,7 @@ def _split(path: str) -> tuple[str, str]:
         or any(unicodedata.category(char) == "Cc" for char in path)
     ):
         raise FileAccessError("the path must be absolute and in normal form")
-    if is_protected(path):
+    if is_protected(path, allow_voi_folder=allow_voi_folder):
         raise FileAccessError("the path is a protected location")
     return str(parsed.parent), parsed.name
 
@@ -149,7 +185,8 @@ def _directory(path: str) -> Iterator[int]:
     try:
         yield descriptor
     finally:
-        os.close(descriptor)
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
 
 
 def _read_at(directory: int, name: str) -> tuple[bytes, int]:
@@ -185,20 +222,23 @@ def _read_at(directory: int, name: str) -> tuple[bytes, int]:
     except OSError:
         raise FileAccessError("the file could not be read") from None
     finally:
-        os.close(descriptor)
+        # Everything has been read by now, so a grumpy close changes nothing.
+        with contextlib.suppress(OSError):
+            os.close(descriptor)
     if len(data) > MAX_FILE_BYTES:
         raise FileAccessError("the file is too large")
     return data, stat.S_IMODE(status.st_mode)
 
 
-def read_file(path: str) -> bytes:
+def read_file(path: str, *, allow_voi_folder: bool = False) -> bytes:
     """Read one file.
 
     :param path: An absolute, authorised path.
+    :param allow_voi_folder: See :func:`is_protected`.
     :returns: Its content, at most :data:`MAX_FILE_BYTES`.
     :raises FileAccessError: If it is missing or cannot be used safely.
     """
-    folder, name = _split(path)
+    folder, name = _split(path, allow_voi_folder=allow_voi_folder)
     with _directory(folder) as directory:
         try:
             return _read_at(directory, name)[0]
@@ -224,7 +264,9 @@ def list_directory(path: str) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
-def write_file(path: str, data: bytes, *, expected: str | None) -> str:
+def write_file(
+    path: str, data: bytes, *, expected: str | None, allow_voi_folder: bool = False
+) -> str:
     """Write a whole file atomically, unless it changed since it was read.
 
     The data goes to a temporary file in the same folder, which then takes the
@@ -240,13 +282,14 @@ def write_file(path: str, data: bytes, *, expected: str | None) -> str:
     :param data: The complete new content.
     :param expected: :func:`content_hash` of the current content, or ``None``
         if the file must not exist yet.
+    :param allow_voi_folder: See :func:`is_protected`.
     :returns: :func:`content_hash` of ``data``.
     :raises FileChangedError: If the file is not as expected.
     :raises FileAccessError: If it cannot be used safely.
     """
     if len(data) > MAX_FILE_BYTES:
         raise FileAccessError("the content is too large")
-    folder, name = _split(path)
+    folder, name = _split(path, allow_voi_folder=allow_voi_folder)
     with _directory(folder) as directory:
         mode = 0o644
         if expected is not None:
@@ -264,6 +307,10 @@ def write_file(path: str, data: bytes, *, expected: str | None) -> str:
                 0o600,
                 dir_fd=directory,
             )
+        except OSError:
+            # Nothing was created, so there is nothing of ours to clean up.
+            raise FileAccessError("the file could not be written") from None
+        try:
             with os.fdopen(descriptor, "wb") as file:
                 file.write(data)
                 file.flush()
@@ -285,6 +332,12 @@ def write_file(path: str, data: bytes, *, expected: str | None) -> str:
         except OSError:
             raise FileAccessError("the file could not be written") from None
         finally:
-            with contextlib.suppress(FileNotFoundError):
+            try:
                 os.unlink(temporary, dir_fd=directory)
+            except FileNotFoundError:
+                pass  # The usual case: it took the final name.
+            except OSError:
+                raise FileAccessError(
+                    "a temporary file could not be removed; check the folder"
+                ) from None
     return content_hash(data)
