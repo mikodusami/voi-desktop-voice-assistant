@@ -47,7 +47,7 @@ func serve(_ path: String) {
     guard let wire = Wire(path: path) else { fail("Voi is not running.") }
     let pill = Pill()
     let dashboard = Dashboard()
-    let menu = MenuIcon { dashboard.show(!dashboard.isVisible) }
+    let menu = MenuIcon(dashboard: dashboard, pill: pill)
     let file = value(after: "--file")
     let ears = Ears(
         send: wire.send, sendAudio: wire.send(audio:),
@@ -113,24 +113,64 @@ func microphoneAllowed(_ isFile: Bool, _ wire: Wire) -> Bool {
     return allowed
 }
 
-/// The little icon in the menu bar. Its menu opens and closes the panel.
+/// The little icon in the menu bar: the panel, its colours and the location permission.
 @MainActor
-final class MenuIcon: NSObject {
+final class MenuIcon: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let toggle: () -> Void
+    private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
+    private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
+    private let looks: [(title: String, key: String, name: NSAppearance.Name?)] = [
+        ("Same as Mac", "auto", nil), ("Light", "light", .aqua), ("Dark", "dark", .darkAqua),
+    ]
+    private var lookItems: [NSMenuItem] = []
+    private let dashboard: Dashboard
+    private let pill: Pill
+    private var location: LocationPermission!
 
-    init(toggle: @escaping () -> Void) {
-        self.toggle = toggle
+    init(dashboard: Dashboard, pill: Pill) {
+        self.dashboard = dashboard
+        self.pill = pill
         super.init()
+        location = LocationPermission { [weak self] in self?.refresh() }
         item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "Voi")
         let menu = NSMenu()
-        let entry = NSMenuItem(title: "Show or Hide Computer Panel", action: #selector(chosen), keyEquivalent: "")
-        entry.target = self
-        menu.addItem(entry)
+        menu.delegate = self
+        menu.addItem(panel)
+        menu.addItem(.separator())
+        lookItems = looks.enumerated().map { index, look in
+            let entry = NSMenuItem(title: look.title, action: #selector(chooseLook), keyEquivalent: "")
+            entry.tag = index
+            return entry
+        }
+        let submenu = NSMenu()
+        lookItems.forEach(submenu.addItem)
+        let appearance = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        appearance.submenu = submenu
+        menu.addItem(appearance)
+        menu.addItem(place)
+        for entry in [panel, place] + lookItems { entry.target = self }
         item.menu = menu
+        refresh()
     }
 
-    @objc private func chosen() { toggle() }
+    func menuWillOpen(_ menu: NSMenu) { refresh() }
+
+    private func refresh() {
+        panel.title = dashboard.isVisible ? "Hide Computer Panel" : "Show Computer Panel"
+        place.title = location.label
+        let chosen = UserDefaults.standard.string(forKey: "appearance") ?? "auto"
+        let look = looks.firstIndex { $0.key == chosen } ?? 0
+        for entry in lookItems { entry.state = entry.tag == look ? .on : .off }
+        dashboard.setAppearance(looks[look].name)
+        pill.setAppearance(looks[look].name)
+    }
+
+    @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
+    @objc private func chooseLocation() { location.choose() }
+    @objc private func chooseLook(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(looks[sender.tag].key, forKey: "appearance")
+        refresh()
+    }
 }
 
 func printVitals() -> Never {
@@ -139,7 +179,7 @@ func printVitals() -> Never {
     Thread.sleep(forTimeInterval: 1)
     let v = reader.read()
     var facts: [String: Any] = [
-        "cores": v.cores, "memory_total": v.memoryTotal, "uptime": v.uptime, "heat": heatWord(v.heat),
+        "cores": v.cores, "memory_total": v.memoryTotal, "uptime": v.uptime, "heat": heat(v.heat).word,
         "busiest": v.busiest.map { ["name": $0.name, "share": $0.share] as [String: Any] },
     ]
     facts["cpu"] = v.cpu
@@ -177,6 +217,8 @@ func selfTest() -> Never {
     check(percent(nil) == "n/a" && size(nil) == "n/a", "unknown stays unknown")
     check(size(999) == "999 B" && size(2_400_000) == "2.4 MB" && size(994e9) == "994 GB", "sizes")
     check(duration(59) == "59s" && duration(3661) == "1h 1m" && duration(-5) == "0s", "durations")
+    check(heat(.nominal).word == "Normal" && heat(.critical).alarm == .critical, "heat words")
+    check(alarm(0.84) == .none && alarm(0.85) == .warning && alarm(0.95) == .critical && alarm(nil) == .none, "alarms")
     check(wifiQuality(nil).level == 0 && wifiQuality(-50).level == 4 && wifiQuality(-90).level == 1, "signal")
     check(WakeMatcher([]) == nil && WakeMatcher([["hey"], []]) == nil, "empty phrases")
 
@@ -206,8 +248,13 @@ func drawPictures(into folder: String) -> Never {
             (try? png.write(to: URL(fileURLWithPath: folder + "/\(state.rawValue).png"))) != nil
         else { fail("could not draw \(state.rawValue)") }
     }
-    for (name, model) in [("panel", sampleDashboard()), ("panel-trouble", sampleDashboard(trouble: true)), ("panel-empty", DashboardModel())] {
-        let renderer = ImageRenderer(content: DashboardView(model: model).padding(12).background(Color.gray))
+    let views: [(String, DashboardModel, ColorScheme)] = [
+        ("panel-light", sampleDashboard(), .light), ("panel-dark", sampleDashboard(), .dark),
+        ("panel-trouble", sampleDashboard(trouble: true), .light), ("panel-empty", DashboardModel(), .dark),
+    ]
+    for (name, model, scheme) in views {
+        let renderer = ImageRenderer(
+            content: DashboardView(model: model).padding(16).background(Color.gray).environment(\.colorScheme, scheme))
         renderer.scale = 2
         guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
             let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
