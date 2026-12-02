@@ -1,0 +1,28 @@
+# Voi — Stay in your flow.
+
+Voi is a voice-native macOS intelligence layer for concurrent human–AI work. Speak naturally, delegate independent assignments, continue working, and receive verified results without opening a chat interface.
+
+**Status:** v1.0 planning baseline, 2026-12-01 (America/New_York). This bundle contains specifications, not runnable application code. No feasibility experiment or acceptance test has been executed. Do not claim implemented features in the submission until verified.
+
+## Start here
+1. Extract this directory into the root of a new or existing Voi repository; preserve `.kiro/`. Review existing files before overwriting anything.
+2. Open the repository in Kiro. Load `.kiro/specs/voi-mvp/requirements.md`, `design.md`, and `tasks.md`; ask Kiro to analyze contradictions, traceability and the feasibility gates. Keep edits in version control.
+3. Begin tasks T01 and T02. Verify runtime credentials, OS version and audio devices on the actual Mac. Never commit keys or raw audio/screen captures.
+4. Implement the smallest real voice-to-Claude workflow in T03–T08. Enable actual external execution only after its permission and containment gates pass. Use mock providers in tests, never as undisclosed demo substitutes.
+5. Complete the remaining P0 tasks; validate the golden workflow before adding enhancements.
+
+## Documentation map
+- [Vision](docs/VISION.md): problem, target experience and non-goals.
+- [PRD](docs/PRD.md): scope, priorities and product metrics.
+- [Requirements](.kiro/specs/voi-mvp/requirements.md): normative acceptance criteria (R01–R16).
+- [Architecture](docs/ARCHITECTURE.md) and [LLD](docs/LLD.md): technical contracts.
+- [Kiro design](.kiro/specs/voi-mvp/design.md): correctness properties and traceability.
+- [Tasks](.kiro/specs/voi-mvp/tasks.md): implementation sequence and gates.
+- [Security](docs/SECURITY.md), [Testing](docs/TESTING.md), [Roadmap](docs/ROADMAP.md), [Demo](docs/DEMO.md), [Decisions](docs/DECISIONS.md), [Feasibility](docs/FEASIBILITY.md).
+- [CLAUDE.md](CLAUDE.md): engineering instructions for Claude Code.
+
+## Intended setup (not implemented yet)
+Python 3.12, uv, Git, macOS 14+ provisional, supported microphone and headphones, runtime Gemini and Anthropic credentials, a local wake-word model and access key. The implementation will expose `uv sync`, `uv run voi doctor`, `uv run voi start --foreground` and `uv run pytest`. Do not expect these commands to work in this documentation-only bundle.
+
+## Specification precedence
+Security policy and formal requirements govern enabled capabilities; Kiro design defines implementation details; task list establishes sequence. Product docs explain intent. Resolve conflicts explicitly in docs/DECISIONS.md and update requirements/design/tests together. Prior conversation snippets are illustrative, not normative executable code.

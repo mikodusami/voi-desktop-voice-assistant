@@ -1,0 +1,39 @@
+# Validation strategy
+No tests executed in this planning bundle. Record actual commands, environment, observed outcomes and evidence as implementation proceeds. Mock tests do not prove provider or OS behavior.
+
+| Test layer | Scope |
+|---|---|
+| Unit | Domain, transitions, schema validation, path checks, routing, notifications |
+| Property (Hypothesis) | State invariants, capacity, revision fences, dedup, approval binding, queue bounds |
+| Integration (fake providers) | 3 overlapping tasks, fourth queued, cancellation races, restart, DB rollback, notification delivery |
+| Security | Scope escape, injection, invalid approval, credential leakage, worker containment, emergency stop |
+| Real macOS | Wake, audio, barge-in, permissions, screenshots, actual Claude/research/test execution |
+| E2E | Golden workflow; network interruption, cancellation, redirection, persistence |
+
+## Correctness properties
+P01: active execution reservations <= configured capacity even during cancellation/blocked live work (R05).
+P02: only allowed lifecycle transitions commit; cancellation is not terminal before verified stop (R06, R16).
+P03: stale revision/attempt callbacks cannot mutate current state (R06, R11).
+P04: duplicate committed command + same hash returns original response; different hash rejects; no duplicate local task (R16).
+P05: expired/revoked/mismatched grant or approval cannot authorise operation; one-time approval consumed once (R12).
+P06: invalid paths/commands and unregistered tools rejected, including adversarial cases (R07, R13).
+P07: one worker failure/cancellation/voice disconnect leaves unrelated assignments unaffected (R03, R05, R16).
+P08: no standby/muted audio transmitted; bounded audio queues; old playback generations discarded (R01–R03).
+P09: one speaker at a time; duplicate/stale notifications suppressed; silent mode honoured (R15).
+P10: task context remains fixed after foreground switch; drift blocks unsafe application (R10).
+P11: committed task/result/event and dedup updates atomic; failure rolls back (R11, R16).
+P12: emergency latch prevents new protected work without cloud connection (R14).
+
+Generate task traces including simultaneous completion/cancel/redirect, malformed commands, duplicate delivery, permission revocation and worker failures. Use fake monotonic clock, seeded property tests on failure, isolated temporary DB and filesystem. Avoid sleep-based flaky tests where possible. Verify three asynchronous 5 s jobs overlap (~5 s, not 15 s) with tolerances; verify fourth queues. Record measured wake/response/barge-in/cancel acknowledgement latency per docs/PRD.md. Run 20 quiet wake trials, 30 min representative false-trigger trial and 60 min soak if feasible; preliminary only. Start with a small labelled conversational corpus (explicit delegation, ambiguity, compound, thinking aloud, permissions), expand toward 150; target >=95% intent/reference accuracy, no unauthorised actions in tested cases. No safety guarantees based solely on model evaluation.
+
+## Release gate
+All enabled P0 features pass relevant automated and real tests; no known critical security defects; golden workflow repeated at least 3 times; errors and limitations documented. If a P0 capability fails, disable it or explicitly identify reduced MVP scope. Record real results below, not fabricated numbers.
+
+| Gate | Evidence | Status |
+|---|---|---|
+| Voice and wake | Pending | NOT RUN |
+| Claude and cancellation | Pending | NOT RUN |
+| Three assignments and ongoing voice | Pending | NOT RUN |
+| Context and source-backed report | Pending | NOT RUN |
+| Containment and emergency | Pending | NOT RUN |
+| Golden workflow | Pending | NOT RUN |

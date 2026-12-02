@@ -1,0 +1,48 @@
+# Implementation tasks — Voi MVP
+All unchecked. Execute in dependency order; use Kiro to review and implement tasks, recording tests and commits. Independent probes may run alongside foundation. Do not start P1 until MVP exit gate or explicit scope decision. Each task includes tests and evidence; no task is done solely because code was generated.
+
+- [ ] 1. T01 — Bootstrap Python 3.12/uv package, minimal CLI, test harness, config and gitignore.
+  - Add pytest/pytest-asyncio/Hypothesis; fake providers; secrets excluded; `doctor` reports missing dependencies honestly. Review spec in Kiro.
+  - _Requirements: R14, R16_
+- [ ] 2. T02 — Run F1–F6 feasibility probes on actual Mac.
+  - Record runtime API access/model and pinned SDK compatibility, wake licensing/model, audio, process/agent permissions and containment. F4 may complete after T04. No production enablement before relevant gate.
+  - _Requirements: R01–R03, R05, R09–R10, R13_
+- [ ] 3. T03 — Core models, SQLite migrations, command dedup, state transitions and event bus.
+  - Test P02/P03/P04/P11 with fake data and rollback; keep transaction boundaries coherent.
+  - _Requirements: R05, R06, R11, R16_
+- [ ] 4. T04 — Minimal orchestrator, three workers, bounded queue, status and cancellation/revision fencing.
+  - Fake executors; test P01/P02/P03/P07; fourth waits; cancellation only targets owned attempt; no uncertain retries.
+  - _Requirements: R05, R06, R16_
+- [ ] 5. T05 — Permission engine, scoped path/tool rules, process supervisor and emergency latch.
+  - Enforce before enabling external tasks; test P05/P06/P12 and process termination; prepare isolated demo fixture. No arbitrary Bash.
+  - _Requirements: R07, R12–R14, R16_
+- [ ] 6. T06 — Headset-first audio backend + real Gemini Live session and barge-in.
+  - Bound queues, local mute, session generation and recovery; fake tests + real microphone; if wake not ready use explicit development trigger only.
+  - _Requirements: R01–R03_
+- [ ] 7. T07 — Conversation routing and genuine Claude read-only vertical slice.
+  - Typed high-level functions; durable acceptance; real agent worker with validated scope; status while speaking; cancel/redirect only after relevant gate; real artifact. Test P13/P14. If containment fails, do not enable on normal account.
+  - _Requirements: R04–R06, R09, R12–R13_
+- [ ] 8. T08 — Local wake word and minimal notification path.
+  - Immediate speech buffer, idle timeout, single speech owner, background completion with local TTS; no standby transmission; test P08/P09. Vertical-slice milestone: Hey Voi -> Claude -> continuing conversation -> real result -> spoken notice.
+  - _Requirements: R01–R03, R15_
+- [ ] 9. T09 — Native filesystem, approved test command and source-backed research report.
+  - Validate actual paths and command identity; bounded output; real sources; Markdown report, real test exit; three independent tasks with voice (F4).
+  - _Requirements: R05, R07–R08, R12–R13_
+- [ ] 10. T10 — macOS context and immutable anchors.
+  - App/window metadata, authorised on-demand screenshot, explicit workspace; verify focus unchanged and drift. F5 evidence, P10.
+  - _Requirements: R10, R12–R13_
+- [ ] 11. T11 — Isolated Claude writes, reviewable diffs, controlled redirection.
+  - Confirm containment; preserve uncommitted context explicitly; no auto merge; stop/reconcile old attempt before replacement; test real cancellation and stale callbacks.
+  - _Requirements: R06, R09–R10, R12–R13_
+- [ ] 12. T12 — Complete local IPC/CLI, shutdown/recovery, history, data deletion and notifications.
+  - Emergency commands offline; private socket; single instance; no blind replay; persisted/reconstructed pending notices; silent mode, consolidation, duplicate prevention; diagnostic output.
+  - _Requirements: R11, R14–R16_
+- [ ] 13. T13 — Acceptance, security and failure testing.
+  - Run all R/P tests, actual Mac probes, golden workflow, document failures/limitations and reduce unsafe scope transparently. Pin dependencies and provide reproducible setup.
+  - _Requirements: R01–R16_
+- [ ] 14. T14 — Hackathon evidence and submission preparation.
+  - Verify official rules/deadline; record genuine demo, README setup and limitations, Kiro spec/property tests/hooks and commits. No unsupported claims. Tag validated version.
+  - _Requirements: R01–R16_
+
+## Optional after MVP
+Situation report, VS Code extension, AI Council, additional providers. Select by demo impact and remaining time, with security gates and tests. See docs/ROADMAP.md.
