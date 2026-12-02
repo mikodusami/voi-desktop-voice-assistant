@@ -67,11 +67,14 @@ _SUMMARY: Final[int] = 4_000
 """How much of the report goes into the task record. The file has all of it."""
 
 
-def grant_template(folder: str) -> security_models.GrantTemplate:
-    """Return the authority every Claude task gets: read one folder, ask one server."""
+def grant_template(*places: str) -> security_models.GrantTemplate:
+    """Return the most any Claude task can get: read the allowed places, ask one server.
+
+    Each task then gets less: only its own folder (``PermissionEngine.new_grant``).
+    """
     return security_models.GrantTemplate(
         allowed_tools=(TOOL,),
-        readable_paths=(folder,),
+        readable_paths=places,
         allowed_domains=(gatekeeper.HOST,),
     )
 
@@ -85,7 +88,6 @@ class ClaudeExecutor:
         permissions: engine.PermissionEngine,
         settings: config.ClaudeAgentSettings,
         key: SecretStr,
-        folder: str,
         program: str,
         reports: Path,
         connect: Callable[
@@ -98,7 +100,6 @@ class ClaudeExecutor:
         - ``permissions``: asked before every job.
         - ``settings``: limits on time, turns and money.
         - ``key``: the Anthropic key. Only the gatekeeper sees it.
-        - ``folder``: the real path of the folder to copy.
         - ``program``: the real path of Claude Code.
         - ``reports``: where finished reports are kept.
         - ``connect``: how the gatekeeper gets out. Tests bring a fake.
@@ -107,7 +108,6 @@ class ClaudeExecutor:
         self._permissions = permissions
         self._settings = settings
         self._key = key
-        self._folder = folder
         self._program = program
         self._reports = reports
         self._connect = connect
@@ -124,6 +124,8 @@ class ClaudeExecutor:
         if Claude could not be proved to have stopped. The orchestrator then calls
         ``interrupt`` and believes nothing until that has checked.
         """
+        if task.folder is None:
+            return _failed(task, attempt, "no folder was chosen for this job")
         context = security_models.ExecutionContext(
             task_id=task.id, attempt_id=attempt.id, revision=attempt.task_revision
         )
@@ -133,7 +135,7 @@ class ClaudeExecutor:
                 tool=TOOL,
                 risk=security_models.RiskLevel.READ_ONLY,
                 summary="let Claude read a copy of the folder",
-                reads=(self._folder,),
+                reads=(task.folder,),
                 domains=(gatekeeper.HOST,),
             ),
         )
@@ -142,7 +144,7 @@ class ClaudeExecutor:
             for name in ("home", "work"):
                 (Path(room) / name).mkdir(mode=0o700)
             copying = asyncio.ensure_future(
-                asyncio.to_thread(workspace.copy_folder, self._folder, f"{room}/work")
+                asyncio.to_thread(workspace.copy_folder, task.folder, f"{room}/work")
             )
             try:
                 report = await asyncio.shield(copying)
