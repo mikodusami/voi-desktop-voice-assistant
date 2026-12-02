@@ -39,6 +39,7 @@ class Desk:
             self.permissions,
             self.shown.append,
             latch_seconds=0.005,
+            silence_seconds=0.05,
         )
 
     def type(self, line: str) -> None:
@@ -87,6 +88,31 @@ async def test_enter_opens_and_closes_the_microphone(store: StateStore) -> None:
         assert d.audio.push is None
         d.type("\n")
         await eventually(lambda: len(d.provider.connections) == 2)
+
+
+async def test_silent_microphone_is_reported(store: StateStore) -> None:
+    """A wrong or blocked microphone is explained once instead of ignored."""
+    async with desk(store) as d:
+        d.type("\n")
+        await d.saw("connected")
+        d.audio.speak(5, data=bytes(640))
+        await d.saw("voi mic-check")
+        await asyncio.sleep(0.05)
+        assert sum("voi mic-check" in line for line in d.shown) == 1
+
+
+async def test_working_or_muted_microphone_is_not_reported(store: StateStore) -> None:
+    """Sound, or a deliberate mute, means there is nothing to warn about."""
+    for command in ("", "m"):
+        async with desk(store) as d:
+            d.type("\n")
+            await d.saw("connected")
+            if command:
+                d.type(command)
+            else:
+                d.audio.speak(data=b"\x00\x20" * 320)
+            await asyncio.sleep(0.1)
+            assert not any("mic-check" in line for line in d.shown)
 
 
 async def test_mute_command(store: StateStore) -> None:
