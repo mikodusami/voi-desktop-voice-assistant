@@ -227,3 +227,15 @@ async def test_errors_are_safe_and_classified(
     assert raised.value.retryable is retryable
     assert raised.value.__cause__ is None
     assert KEY not in str(raised.value) + caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error", [OSError("host not found"), PermissionError("permission denied")]
+)
+async def test_network_trouble_is_always_retried(error: OSError) -> None:
+    """Dodgy Wi-Fi must not be reported as a missing model or a bad key."""
+    with pytest.raises(ProviderError, match="connection") as raised:
+        await _provider(_Client(_Session([]), error)).connect(None)
+
+    assert raised.value.retryable
