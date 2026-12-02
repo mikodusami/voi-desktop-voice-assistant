@@ -31,9 +31,9 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 
 | Gate | Evidence | Status |
 |---|---|---|
-| Voice and wake | Pending | NOT RUN |
+| Voice and wake | F1, 2026-12-02: key valid and live models listed, but every live session was refused ("prepayment credits are depleted"); no audio exchanged. Wake: synthetic speech only (D-035). Log D-039 | BLOCKED |
 | Claude and cancellation | Pending | NOT RUN |
 | Three assignments and ongoing voice | Pending | NOT RUN |
 | Context and source-backed report | Pending | NOT RUN |
-| Containment and emergency | Pending | NOT RUN |
+| Containment and emergency | Emergency latch, process stopping and file access pass automated tests on macOS 26.6.2 (D-038). Containment of external agents (F6) not run | PARTIAL |
 | Golden workflow | Pending | NOT RUN |
