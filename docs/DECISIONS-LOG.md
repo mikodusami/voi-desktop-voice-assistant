@@ -1399,6 +1399,38 @@ Verified time sources:
 - **Supersedes / Superseded by:** the Sphinx format in D-029 / None
 - **Source:** Developer message and pasted output.
 
+### D-044: Import Voi's modules, not the names inside them; one style for all agents
+
+- **Timestamp (UTC):** recorded 2026-12-02T21:29:17Z (`date -u`)
+- **Task/step:** Walkthrough, branch `fix/microphone-check`
+- **Status:** Approved (developer: "yes, next, ensure this styling is known for all agents")
+- **Decision:**
+  1. Voi's own code is used as `database.DatabaseError`, after `from voi.memory
+     import database`. On a name clash the folder name goes in front
+     (`voice_session`). Other imports keep their usual form.
+  2. "Code Style" in `AGENTS.md` is the only copy of the import and comment rules.
+     `CLAUDE.md` and the new `GEMINI.md` import `AGENTS.md`;
+     `.claude/rules/development.md` points to it.
+  3. `.kiro/` is not changed, because it is a frozen record. `AGENTS.md` says that
+     it overrides the old style rule there.
+  4. Files are converted one at a time during the walkthrough, with their tests.
+     Import changes and comment changes are separate commits.
+- **Evidence:** for each converted file, a script compared the syntax trees and
+  found that only names and imports changed. Before that, a lambda parameter in
+  `app.py` and a test parameter were renamed by hand to avoid clashes. Tests now
+  replace functions in the module that owns them. 916 tests pass.
+- **Not verified:** that Gemini and Kiro load these files on the developer's setup.
+- **Rationale:** The developer can see where each name comes from.
+- **Alternatives considered:** `import voi.memory.database` (rejected: the full path
+  at every use); converting every file now (rejected: it would get ahead of the
+  walkthrough).
+- **Affected files:** `AGENTS.md`, `GEMINI.md`, `.claude/rules/development.md`,
+  `src/voi/cli/app.py`, `src/voi/runtime/foreground.py`,
+  `tests/unit/test_cli_app.py`, `tests/integration/test_foreground.py`,
+  `docs/DECISIONS-LOG.md`; later, the other files.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; test output.
+
 ---
 
 ## Open items
