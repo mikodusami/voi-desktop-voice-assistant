@@ -113,3 +113,4 @@ Task: delegated objective; attempt: one execution instance; revision: objective/
 5. THE SYSTEM SHALL give the companion no authority beyond the local terminal commands, accept only local connections from the same user, and send it no credentials.
 6. WHEN the user presses the companion's STOP control, THE SYSTEM SHALL engage the emergency latch even if Voi does not respond, and SHALL NOT report work as stopped until that is verified.
 7. IF the companion is missing or fails, THEN THE SYSTEM SHALL keep voice, tasks and terminal administration working.
+8. WHEN the user opens the panel by voice or from the menu bar, THE SYSTEM SHALL show live measurements of the computer (processor, memory, graphics, network, battery, heat, disk and busiest apps), keep them on the Mac, and take no measurements while the panel is hidden.
