@@ -21,6 +21,10 @@ AudioBackend -> RealtimeVoiceProvider -> ConversationController -> TaskOrchestra
 | P12 Emergency latch independent of cloud | R14 | Provider offline IPC test |
 | P13 Intent and task target grounded; ambiguous consequential action blocked | R04 | Labelled utterance tests, deterministic guard tests |
 | P14 Real research has source URLs; real Claude changes reviewable and isolated | R08–R09 | Actual provider and artifact verification |
+| P15 Companion shows only reported state, never takes focus and has no more authority than the CLI | R17 | Fake IPC peer, disconnect and refused-peer tests; focus check on a real Mac |
+
+## Visual companion (R17, ADR-29)
+A native Swift app: a floating non-activating indicator, then an on-demand panel and a menu bar icon. It is a view, not a second owner of state. Voi publishes state over the private Unix IPC; the companion sends back only the same commands as the CLI. It holds no tasks, grants, provider keys or business rules. Any input to Voi stays voice or a button; there is no chat field or transcript history. The IPC and STOP design needs developer approval before coding.
 
 ## Error handling
 Fail closed on unavailable state/security; isolate individual worker failures; bounded provider reconnect; degrade missing OS permission; record unresolved execution and retain capacity until reconciled; never replay uncertain effects. External content untrusted. See security release gates.
