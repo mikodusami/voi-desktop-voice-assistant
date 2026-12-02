@@ -37,5 +37,5 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 | Three assignments and ongoing voice | Pending | NOT RUN |
 | Context and source-backed report | Pending | NOT RUN |
 | Containment and emergency | Emergency latch, process stopping and file access pass automated tests on macOS 26.6.2 (D-038). F6 for read-only Claude: attacks on the sandbox, gatekeeper and folder copier pass on this Mac (D-049). Escaped descendants that leave the process group and Claude with write access are not covered | PARTIAL |
-| Visual companion (R17) | Indicator and private socket built: focus check, attacks on the socket and app exit pass on this Mac (D-052). Not seen in a real conversation. Panel, STOP and menu bar icon are T15 | PARTIAL |
+| Visual companion (R17) | Indicator and private socket built: focus check, attacks on the socket and app exit pass on this Mac (D-052). Not seen in a real conversation. Panel with computer vitals: readings agree with macOS, focus stays put, 0% CPU hidden and 1.3% of one core open on this Mac (D-054). Mute and STOP controls are not built | PARTIAL |
 | Golden workflow | Pending | NOT RUN |
