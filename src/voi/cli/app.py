@@ -10,6 +10,7 @@ Who answers what:
 - ``emergency-stop`` and ``emergency-reset``: the big red button, and un-pressing it.
 - ``mic-check`` and ``choose-mic``: "hello? is this thing on?"
 - ``claude-on`` and ``claude-off``: let Claude out of its box, or put it back.
+- ``wake-on`` and ``wake-off``: "Hey Voi", or a bit of peace.
 - ``start``: the actual talking.
 
 If a command is not finished, it is not here. No fake buttons.
@@ -54,6 +55,8 @@ __all__ = [
     "mic_check",
     "start",
     "version",
+    "wake_off",
+    "wake_on",
 ]
 
 app = typer.Typer(
@@ -295,6 +298,52 @@ def claude_off() -> None:
     typer.echo("Claude is off. Restart Voi if it is running.")
 
 
+@app.command("wake-on")
+def wake_on() -> None:
+    """Let "Hey Voi" start a conversation while Voi is running.
+
+    \f
+
+    Says plainly that the microphone stays open, because the orange dot will tell on us
+    anyway. Needs the Swift app, and says how to build it if it is missing.
+    """
+    from voi.runtime import wake as runtime_wake
+
+    try:
+        runtime_wake.find_app()
+    except runtime_wake.WakeError as error:
+        typer.echo(f"Nothing was changed: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo(
+        "While Voi runs, the microphone stays open and macOS shows its orange dot."
+    )
+    typer.echo(
+        "Speech is checked on this Mac only. Nothing is sent to Google until the"
+    )
+    typer.echo("wake phrase is heard. In Voi, m turns it off and on.")
+    typer.confirm("Switch wake listening on?", abort=True)
+    _save_wake(enabled=True)
+
+
+@app.command("wake-off")
+def wake_off() -> None:
+    """Stop waiting for "Hey Voi". Enter still works."""
+    _save_wake(enabled=False)
+
+
+def _save_wake(*, enabled: bool) -> None:
+    """Save the switch, or exit with code 1 and say why not."""
+    path = config.default_config_path(Path.home())
+    try:
+        settings_file.save_setting(path, "audio", "wake_enabled", enabled)
+    except (config.ConfigError, files.FileAccessError) as error:
+        typer.echo(f"Nothing was changed: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo(
+        f"Wake listening is {'on' if enabled else 'off'}. Restart Voi if it runs."
+    )
+
+
 async def _cancelled(job: asyncio.Task[None]) -> None:
     """Stop a background job and wait until it really has stopped."""
     job.cancel()
@@ -342,15 +391,24 @@ def start(
     # Gemini's library takes ages to get out of bed, so we only wake it when we
     # need it. ``voi version`` should not have to wait for Google.
     from voi.agents import claude
+    from voi.audio import companion as audio_companion
+    from voi.audio import wake as audio_wake
     from voi.conversation import tools
     from voi.events import bus as event_bus
+    from voi.ipc import companion
     from voi.notifications import announcer
     from voi.notifications import voice as local_voice
     from voi.runtime import delegation
     from voi.runtime import foreground as runtime_foreground
+    from voi.runtime import wake as runtime_wake
     from voi.voice import gemini
     from voi.voice import session as voice_session
 
+    try:
+        phrase = audio_wake.WakePhrase(settings.audio.wake_word)
+    except ValueError as error:
+        typer.echo(f"Cannot start: {error}")
+        raise typer.Exit(code=1) from None
     model = settings.voice.model
     limits = settings.agents.claude
     helper: delegation.Setup | None = None
@@ -395,6 +453,7 @@ def start(
                     typer.echo,
                     permissions.emergency_engaged,
                     silent=settings.notifications.mode == "silent",
+                    wakes=lambda text: phrase.command_in(text) is not None,
                     window_seconds=settings.notifications.consolidation_window_seconds,
                 )
                 calling = asyncio.create_task(herald.run())
@@ -402,7 +461,31 @@ def start(
                 offered = runtime_foreground.TOOLS
                 if tasks:
                     offered += tools.DECLARATIONS
-                await runtime_foreground.Foreground(
+                microphone: backend.AudioBackend = backend.SoundDeviceBackend(
+                    settings.audio.input_device, settings.audio.output_device
+                )
+                stage: runtime_foreground.Foreground | None = None
+                line: companion.Companion | None = None
+                if settings.audio.wake_enabled:
+                    try:
+                        bundle = runtime_wake.find_app()
+                        socket = runtime_wake.socket_path(Path.home())
+                        line = await running.enter_async_context(
+                            companion.Companion(
+                                socket,
+                                phrase.words,
+                                settings.audio.input_device,
+                                lambda: stage.wake() if stage else None,
+                                typer.echo,
+                            )
+                        )
+                        await runtime_wake.start_app(bundle, socket)
+                        microphone = audio_companion.CompanionAudio(line, microphone)
+                        typer.echo(f'Say "{settings.audio.wake_word}" or press Enter.')
+                    except (runtime_wake.WakeError, companion.CompanionError) as error:
+                        line = None
+                        typer.echo(f"No wake listening, but Enter works: {error}")
+                stage = runtime_foreground.Foreground(
                     store,
                     gemini.GeminiProvider(
                         key,
@@ -412,9 +495,7 @@ def start(
                         ),
                         offered,
                     ),
-                    backend.SoundDeviceBackend(
-                        settings.audio.input_device, settings.audio.output_device
-                    ),
+                    microphone,
                     permissions,
                     typer.echo,
                     limits=voice_session.SessionLimits(
@@ -422,7 +503,9 @@ def start(
                     ),
                     tasks=tasks,
                     announcer=herald,
-                ).run(runtime_foreground.typed_commands(sys.stdin.readline))
+                    line=line,
+                )
+                await stage.run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
             await store.close()
 
