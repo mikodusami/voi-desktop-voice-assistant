@@ -138,6 +138,13 @@ def test_swapping_a_folder_for_a_link_never_leaks(root: Path) -> None:
         ".GIT",
         ".aws",
         "credentials.json",
+        ".zshrc",
+        ".bash_profile",
+        ".envrc",
+        ".gitconfig",
+        ".pgpass",
+        "voi.sqlite3",
+        "VOI.sqlite3-wal",
         ".netrc",
         ".e\u200bnv",
         "\uff0eenv",
@@ -210,3 +217,80 @@ def test_failed_write_changes_nothing(
         write_file(str(path), b"new", expected=content_hash(b"old"))
     assert path.read_bytes() == b"old"
     assert os.listdir(root) == ["a.txt"]
+
+
+@pytest.mark.parametrize("folder", ["Voi", "VOI", "v\u200boi"], ids=ascii)
+def test_tasks_cannot_touch_voi_itself(root: Path, folder: str) -> None:
+    """Voi's own folder is off limits; a project that is called Voi is fine."""
+    own = root / "Application Support" / folder
+    own.mkdir(parents=True)
+    (own / "config.toml").write_bytes(b"old")
+
+    for call in (read_file, list_directory):
+        with pytest.raises(FileAccessError, match="protected"):
+            call(str(own / "config.toml"))
+    with pytest.raises(FileAccessError, match="protected"):
+        list_directory(str(own))
+    with pytest.raises(FileAccessError, match="protected"):
+        write_file(str(own / "config.toml"), b"x", expected=content_hash(b"old"))
+    assert (own / "config.toml").read_bytes() == b"old"
+    assert not is_protected("/Projects/Voi/config.toml")
+
+
+def test_settings_exception_is_narrow(root: Path) -> None:
+    """Voi's settings code may enter its folder, but not its database or secrets."""
+    own = root / "Application Support" / "Voi"
+    own.mkdir(parents=True)
+    path = str(own / "config.toml")
+
+    write_file(path, b"a", expected=None, allow_voi_folder=True)
+    assert read_file(path, allow_voi_folder=True) == b"a"
+    for name in ("voi.sqlite3", ".env"):
+        with pytest.raises(FileAccessError, match="protected"):
+            write_file(str(own / name), b"", expected=None, allow_voi_folder=True)
+
+
+def test_temporary_name_clash_leaves_the_other_file_alone(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If somebody already owns that name, it is not ours to delete."""
+    monkeypatch.setattr("voi.security.files.secrets.token_hex", lambda _n: "same")
+    (root / ".voi-same.tmp").write_bytes(b"not ours")
+
+    with pytest.raises(FileAccessError, match="could not be written") as raised:
+        write_file(str(root / "a.txt"), b"x", expected=None)
+
+    assert not isinstance(raised.value, FileChangedError)
+    assert (root / ".voi-same.tmp").read_bytes() == b"not ours"
+    assert not (root / "a.txt").exists()
+
+
+def test_failed_clean_up_is_a_voi_error(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A temporary file that will not go away is reported, not leaked raw."""
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        """Fail as a broken disk would."""
+        raise PermissionError("disk")
+
+    monkeypatch.setattr(os, "unlink", broken)
+    with pytest.raises(FileAccessError, match="temporary"):
+        write_file(str(root / "a.txt"), b"x", expected=None)
+
+
+def test_failed_close_does_not_lose_the_content(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """We have already read everything, so a grumpy close changes nothing."""
+    (root / "a.txt").write_bytes(b"fine")
+    real = os.close
+
+    def grumpy(descriptor: int) -> None:
+        """Close, then complain about it."""
+        real(descriptor)
+        raise OSError("disk")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "close", grumpy)
+        assert read_file(str(root / "a.txt")) == b"fine"
