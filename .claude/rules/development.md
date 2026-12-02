@@ -15,9 +15,7 @@ Voi has two development modes. Fast mode is the current mode. Strict mode is the
 - Tests are written with each function, never deferred.
 - One project file per commit, with a conventional commit message (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`). Stage files by name. Hooks stay on. Never push.
 - Before each commit, on the working tree: `ruff check .`, `ruff format --check .`, `mypy src tests` and `pytest` with the coverage gate (`fail_under = 90`) all pass.
-- Docstrings and comments are in plain language: easy to understand, and funny where it helps (D-043). Sphinx fields are not needed. Every module, class, method and function still has one.
-- A joke never replaces a fact. Security warnings, errors, side effects, limits and requirement IDs stay, in plain words. Text that users see, such as `--help` and error messages, stays straightforward.
-- Existing files keep their Sphinx docstrings until the walkthrough reaches them.
+- Imports, comments and docstrings follow "Code Style" in `AGENTS.md` (D-043, D-044).
 - Every decision gets an entry in `docs/DECISIONS-LOG.md`.
 
 ### Rigor matches risk
@@ -199,6 +197,8 @@ A source file is complete only when:
 - The developer has reviewed and approved the implementation.
 
 ### 4. Python Documentation Standard
+
+"Code Style" in `AGENTS.md` replaces the Sphinx format and fields below (D-043). What must be documented still applies.
 
 Use Sphinx-compatible reStructuredText docstrings throughout the codebase.
 
