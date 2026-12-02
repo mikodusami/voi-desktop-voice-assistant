@@ -466,7 +466,8 @@ def start(
                 )
                 stage: runtime_foreground.Foreground | None = None
                 line: companion.Companion | None = None
-                if settings.audio.wake_enabled:
+                waking = settings.audio.wake_enabled
+                if runtime_wake.is_built() or waking:
                     try:
                         bundle = runtime_wake.find_app()
                         socket = runtime_wake.socket_path(Path.home())
@@ -480,11 +481,19 @@ def start(
                             )
                         )
                         await runtime_wake.start_app(bundle, socket)
-                        microphone = audio_companion.CompanionAudio(line, microphone)
-                        typer.echo(f'Say "{settings.audio.wake_word}" or press Enter.')
+                        offered += (runtime_foreground.PANEL_TOOL,)
+                        if waking:
+                            microphone = audio_companion.CompanionAudio(
+                                line, microphone
+                            )
+                            typer.echo(
+                                f'Say "{settings.audio.wake_word}" or press Enter.'
+                            )
                     except (runtime_wake.WakeError, companion.CompanionError) as error:
                         line = None
-                        typer.echo(f"No wake listening, but Enter works: {error}")
+                        typer.echo(
+                            f"No pill, panel or wake phrase. Enter works: {error}"
+                        )
                 stage = runtime_foreground.Foreground(
                     store,
                     gemini.GeminiProvider(
@@ -504,6 +513,7 @@ def start(
                     tasks=tasks,
                     announcer=herald,
                     line=line,
+                    wake_enabled=waking,
                 )
                 await stage.run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
