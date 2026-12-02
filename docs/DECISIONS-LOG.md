@@ -547,6 +547,62 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer approval message.
 
+### D-023: Config RED results
+
+- **Timestamp (UTC):** 2026-12-02T05:24:59Z (`date -u`, after the run)
+- **Task/step:** T01, `tests/unit/test_config.py` Phase 4 (RED), D-022
+  step 5
+- **Status:** Approved (recorded as part of the D-022 batch; awaiting the
+  independent review)
+- **Decision:** RED is confirmed for the revised contract (commit
+  `91a34d2`) and tests (commit `abfe37f`), with `src/voi/py.typed` present
+  (commit `8082c4d`). GREEN may start after review.
+- **Evidence:**
+  - Command:
+    `.venv/bin/pytest tests/unit/test_config.py -q -rA -p no:cacheprovider`,
+    repeated with `--junitxml` to classify each result by exception type.
+  - Environment: Python 3.12.14, pydantic 2.14.4, pytest 9.2.0,
+    hypothesis 6.170.27, macOS, effective UID 501 (not root).
+  - Result: 369 collected, **169 failed, 200 passed, 0 skipped, 0 errors**,
+    exit code 1, 3.38 s wall time. No hang; the FIFO tests failed at once
+    with `NotImplementedError`.
+  - All 169 failures are `NotImplementedError` raised at a
+    `src/voi/config.py` stub line (checked in the JUnit XML for every
+    failure). By the stub reached first:
+
+    | Stub | Failing tests |
+    |---|---|
+    | `ConfigError.__init__` | 7 |
+    | `default_config_path` | 4 |
+    | `_read_config_bytes` | 20 |
+    | `_parse_toml` | 20 |
+    | `_problems_from_validation_error` | 18 |
+    | `load_settings` | 100 |
+    | **Total** | **169** |
+
+  - The 200 passes are expected:
+
+    | Category | Passing tests |
+    |---|---|
+    | Declarative Pydantic constraints: defaults, bounds and MVP ceilings, `NonBlankStr`, strict typing, literals, unknown keys at model level, frozen models and hashing, no cross-field validation | 190 |
+    | Test-only TOML writer helpers (`_to_toml`, `_toml_string`) | 8 |
+    | `MAX_CONFIG_BYTES` value and `ConfigError` subclassing `Exception` | 2 |
+    | **Total** | **200** |
+
+  - Unexpected results: none. No assertion failure caused by anything
+    other than a stub, no import, collection or fixture error, no hang.
+  - Side observation, not caused by this step: pytest-asyncio prints a
+    `PytestDeprecationWarning` because `asyncio_default_fixture_loop_scope`
+    is unset in `pyproject.toml`. Left unchanged; a separate approved step
+    can set it.
+- **Rationale:** Phase 4 requires showing that the tests fail only because
+  the behaviour is not implemented.
+- **Alternatives considered:** None.
+- **Affected files:** `docs/DECISIONS-LOG.md` (this entry only).
+- **Supersedes / Superseded by:** None (replaces the RED prediction in
+  D-011, 119 pass / 79 fail, which was for the old contract) / None
+- **Source:** Test run in this session.
+
 ---
 
 ## Open items
