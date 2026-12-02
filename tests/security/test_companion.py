@@ -161,8 +161,10 @@ async def test_nonsense_is_hung_up_on(rubbish: bytes) -> None:
         app.raw(rubbish)
         await app.closed.wait()
         assert not a.end.is_connected
-        await FakeApp.connect(a.path)
+        # Kept in a variable: a caller nobody holds is thrown away, and hangs up.
+        next_caller = await FakeApp.connect(a.path)
         await eventually(lambda: a.end.is_connected)
+        assert not next_caller.closed.is_set()
 
 
 async def test_who_may_call(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,6 +243,20 @@ async def test_the_app_is_told_that_python_lives(
     async with line() as a:
         app = await FakeApp.connect(a.path)
         await eventually(lambda: app.last("ping") != {})
+
+
+async def test_panel_and_jobs_reach_the_app() -> None:
+    """Also if the app arrives later, and unchanged lists are not sent again."""
+    async with line() as a:
+        jobs = [{"title": "Login bug", "status": "running", "since": 1.5}]
+        assert a.end.show_panel(True) is False
+        a.end.show_jobs(jobs)
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: app.last("jobs").get("jobs") == jobs)
+        a.end.show_jobs(list(jobs))
+        assert a.end.show_panel(True) is True
+        await eventually(lambda: app.last("panel").get("visible") is True)
+        assert [m["type"] for m in app.told].count("jobs") == 1
 
 
 async def test_falling_back_to_the_usual_microphone() -> None:
@@ -405,3 +421,23 @@ def _run(*command: str) -> str:
         command, capture_output=True, text=True, timeout=60, check=False
     )
     return done.stdout.strip()
+
+
+@pytest.mark.macos
+async def test_real_vitals_are_plausible() -> None:
+    """The panel's numbers are within reason and agree with macOS."""
+    try:
+        app = wake.find_app()
+    except wake.WakeError as error:
+        pytest.skip(str(error))
+    vitals = json.loads(_run(str(app / "Contents" / "MacOS" / "Voi"), "--vitals"))
+    assert len(vitals["cores"]) == os.cpu_count()
+    assert all(0 <= load <= 1 for load in vitals["cores"])
+    assert vitals["memory_total"] == int(_run("/usr/sbin/sysctl", "-n", "hw.memsize"))
+    assert 0 < vitals["memory_used"] < vitals["memory_total"]
+    disk = os.statvfs("/")
+    assert vitals["disk_total"] == pytest.approx(
+        disk.f_blocks * disk.f_frsize, rel=0.05
+    )
+    assert -100 <= vitals.get("wifi_dbm", -50) <= -10
+    assert vitals.get("download", 0) >= 0
