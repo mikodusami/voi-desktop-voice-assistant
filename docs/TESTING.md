@@ -23,6 +23,7 @@ P09: one speaker at a time; duplicate/stale notifications suppressed; silent mod
 P10: task context remains fixed after foreground switch; drift blocks unsafe application (R10).
 P11: committed task/result/event and dedup updates atomic; failure rolls back (R11, R16).
 P12: emergency latch prevents new protected work without cloud connection (R14).
+P15: the companion shows only reported state, shows a lost connection, never takes focus and has no more authority than the CLI (R17).
 
 Generate task traces including simultaneous completion/cancel/redirect, malformed commands, duplicate delivery, permission revocation and worker failures. Use fake monotonic clock, seeded property tests on failure, isolated temporary DB and filesystem. Avoid sleep-based flaky tests where possible. Verify three asynchronous 5 s jobs overlap (~5 s, not 15 s) with tolerances; verify fourth queues. Record measured wake/response/barge-in/cancel acknowledgement latency per docs/PRD.md. Run 20 quiet wake trials, 30 min representative false-trigger trial and 60 min soak if feasible; preliminary only. Start with a small labelled conversational corpus (explicit delegation, ambiguity, compound, thinking aloud, permissions), expand toward 150; target >=95% intent/reference accuracy, no unauthorised actions in tested cases. No safety guarantees based solely on model evaluation.
 
@@ -36,4 +37,5 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 | Three assignments and ongoing voice | Pending | NOT RUN |
 | Context and source-backed report | Pending | NOT RUN |
 | Containment and emergency | Emergency latch, process stopping and file access pass automated tests on macOS 26.6.2 (D-038). Containment of external agents (F6) not run | PARTIAL |
+| Visual companion (R17) | Not built; planned for T08 and T15 | NOT RUN |
 | Golden workflow | Pending | NOT RUN |
