@@ -31,6 +31,7 @@
 | ADR-26 | One grant per task, created with the task from a local deny-all template; no session, workspace or persistent grant scopes. Fulfils the condition in ADR-25 | Departs from comp10 §4; narrower authority and fewer rules to verify. Log D-038 |
 | ADR-27 | Playback buffer of 120 s instead of 2 s; PortAudio resamples, so NumPy and soxr are not used; tool calls are refused after lost microphone audio until the turn completes | Departs from LLD §3: models send speech faster than real time, and a short buffer would drop answers or block receiving. Log D-039 |
 | ADR-28 | Hackathon build: local, single user, developer's own keys. Later product: paid subscription with provider access brokered by the developer's server; no provider key inside the app; credentials come from one replaceable source | Customers must not manage keys, and an embedded key can be extracted. On-device safety stays in both versions. Multi-user service remains out of MVP scope. Log D-040 |
+| ADR-29 | Native Swift visual companion: floating non-activating indicator (T08), then panel and menu bar icon (T15), connected over the private Unix IPC. Python keeps all state and decisions; the terminal stays | Users need to see that Voi hears them. Refines "terminal only for administration"; chat UI, web dashboard and focus changes stay excluded. Part of T12's IPC moves to T08. Not yet designed in detail or built. Log D-045 |
 
 ## Resolved inconsistencies
 - Risk nomenclature: READ_ONLY, REVERSIBLE, CONSEQUENTIAL, PRIVILEGED; P0/P1/P2 refer only to delivery priority.
