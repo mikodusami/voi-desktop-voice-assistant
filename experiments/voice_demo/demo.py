@@ -50,6 +50,7 @@ from voi.events.bus import EventBus
 from voi.memory.state_store import StateStore
 from voi.orchestration.executor import CancellationToken, ExecutorPolicy
 from voi.orchestration.orchestrator import CommandResult, Orchestrator
+from voi.security.engine import PermissionEngine
 
 _REQUEST = re.compile(
     r"(?:please |can you |could you |have claude |ask claude to )*"
@@ -300,6 +301,7 @@ async def run(options: argparse.Namespace, wake_phrase: str) -> None:
             {"simulated": ExecutorPolicy(SimulatedExecutor(options.seconds))},
             "simulated",
             load_settings(default_config_path(Path.home())).orchestration,
+            PermissionEngine(store),
         )
         voice = Voice(quiet=options.quiet)
         assistant = DemoAssistant(orchestrator, bus, wake_phrase, voice.speak)
