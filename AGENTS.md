@@ -2,11 +2,24 @@
 
 Read and comply with `.claude/rules/development.md` before creating or modifying any project file.
 
-The project follows strict contract-first Test-Driven Development with incremental human review.
+Voi has two development modes. `.claude/rules/development.md` defines both and names the current one, which is fast mode.
 
-Create or modify only one project file at a time.
+### Fast mode (current)
 
-The mandatory sequence is:
+1. Obtain developer approval for a batch: one module or a named set of steps.
+2. For permissions, process supervision, emergency stop and agent containment, show the design and obtain approval before coding, even inside an approved batch.
+3. Write each function together with its tests, and run them before moving on.
+4. Before each commit, pass ruff check, ruff format check, mypy and pytest with the coverage gate.
+5. Commit one project file at a time. Never push.
+6. End each batch with a plain-language explanation of what was built and how it works.
+
+Do not work outside the approved batch. Gemini, run by the developer, reviews at milestones.
+
+### Strict mode (when the developer requests it)
+
+Strict mode is contract-first Test-Driven Development with incremental human review. Create or modify only one project file at a time.
+
+The sequence is:
 
 1. Explain the file's design.
 2. Obtain developer approval.
@@ -21,7 +34,9 @@ The mandatory sequence is:
 11. Refactor and verify.
 12. Obtain final approval before proceeding to another file.
 
-Do not bypass approval checkpoints, batch multiple files or implement an entire component automatically.
+In strict mode, do not bypass approval checkpoints, batch multiple files or implement an entire component automatically.
+
+### Both modes
 
 Developer comprehension is an explicit engineering objective.
 
