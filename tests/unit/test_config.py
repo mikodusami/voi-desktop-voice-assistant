@@ -113,6 +113,9 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
             "max_concurrent_sessions": 2,
             "attempt_timeout_seconds": 900,
             "max_turns": 25,
+            "max_budget_usd": 1.0,
+            "folder": None,
+            "model": "sonnet",
         },
     },
     "voice": {
@@ -873,6 +876,9 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
                     st.integers(min_value=1, max_value=86_400)
                 ),
                 "max_turns": draw(st.integers(min_value=1, max_value=500)),
+                "max_budget_usd": draw(st.floats(min_value=0.01, max_value=100.0)),
+                "folder": draw(st.none() | _NON_BLANK_TEXT),
+                "model": draw(_NON_BLANK_TEXT),
             },
         },
         "voice": {
@@ -1017,6 +1023,10 @@ _REJECTED_BOUNDS = [
     pytest.param(ClaudeAgentSettings, "max_concurrent_sessions", 3, id="sessions-3"),
     pytest.param(ClaudeAgentSettings, "attempt_timeout_seconds", 0, id="attempt-0"),
     pytest.param(ClaudeAgentSettings, "max_turns", 0, id="turns-0"),
+    pytest.param(ClaudeAgentSettings, "max_budget_usd", 0.0, id="budget-0"),
+    pytest.param(ClaudeAgentSettings, "max_budget_usd", 100.1, id="budget-high"),
+    pytest.param(ClaudeAgentSettings, "max_budget_usd", float("nan"), id="budget-nan"),
+    pytest.param(ClaudeAgentSettings, "folder", " ", id="folder-blank"),
     pytest.param(VoiceSettings, "model", "", id="model-empty"),
     pytest.param(VoiceSettings, "inactivity_timeout_seconds", 0, id="inactivity-0"),
     pytest.param(
@@ -2788,6 +2798,9 @@ enabled = true
 max_concurrent_sessions = 2
 attempt_timeout_seconds = 3600
 max_turns = 10
+max_budget_usd = 2.5
+folder = "/project"
+model = "opus"
 
 [voice]
 provider = "gemini"
@@ -2838,6 +2851,9 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
                 "max_concurrent_sessions": 2,
                 "attempt_timeout_seconds": 3600,
                 "max_turns": 10,
+                "max_budget_usd": 2.5,
+                "folder": "/project",
+                "model": "opus",
             },
         },
         "voice": {
