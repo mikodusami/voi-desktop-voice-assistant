@@ -24,3 +24,9 @@ The mandatory sequence is:
 Do not bypass approval checkpoints, batch multiple files or implement an entire component automatically.
 
 Developer comprehension is an explicit engineering objective.
+
+## Decisions Log
+
+Read `docs/DECISIONS-LOG.md` before starting work. It records what was decided during implementation, when, why, and which files were affected.
+
+Append a new entry for every decision, following the entry format in that file. Timestamps are UTC (`date -u`). The log is append-only: never edit or delete a past entry; supersede it with a new entry instead. Decisions that change a specification contract also need an ADR in `docs/DECISIONS.md`.
