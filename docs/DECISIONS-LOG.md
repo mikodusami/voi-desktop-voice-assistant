@@ -1682,6 +1682,32 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message; test output.
 
+### D-053: Voi asks until it knows just enough; voice-first file access proposed
+
+- **Timestamp (UTC):** recorded 2026-12-02T23:14:13Z (`date -u`)
+- **Task/step:** Conversation behaviour (R04), start of T09, branch `feat/t09-files`
+- **Status:** Items 1 and 2 Approved (developer messages). Item 3 Pending.
+- **Decision:**
+  1. The voice instruction tells Voi to use what it knows, ask one short question at a
+     time, stop when it knows just enough, and then either say what it is doing or ask
+     for a yes. A spoken yes to the model never replaces an approval that the permission
+     engine requires (R12.2).
+  2. Voi should work out folders and files from what is said. Terminal commands such as
+     `voi claude-on` stay as options. This replaces the required folder choice of D-049
+     once item 3 is built.
+  3. Proposed, not approved and not built: one first-run question that allows Projects,
+     Documents and Desktop; local search of names and dates; a grant for only the
+     folder that a job needs; reading without Claude; Claude on by itself if its key
+     is present. Protected names stay refused, and nothing can be changed.
+- **Evidence:** 1091 tests pass. They check the text only. Whether Gemini follows it was
+  not tried, because that costs money.
+- **Alternatives considered:** Always confirming (rejected: tiring); never confirming
+  (rejected: jobs cost money and send code to Anthropic).
+- **Affected files:** `src/voi/voice/instruction.md`, `src/voi/voice/can_delegate.md`,
+  `tests/integration/test_foreground.py`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages.
+
 ---
 
 ## Open items
