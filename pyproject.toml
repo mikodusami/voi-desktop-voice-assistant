@@ -47,7 +47,8 @@ testpaths = ["tests"]
 pythonpath = ["tests/support", "experiments/voice_demo"]
 # Tests that need real Mac hardware/permissions or real network credentials are
 # deselected by default so the standard suite stays deterministic and offline.
-# Run them explicitly, e.g. `uv run pytest -m macos`.
+# Run them explicitly, e.g. `uv run pytest -m macos`. Paid tests (real_provider) are
+# also skipped by tests/conftest.py unless the developer approves the cost.
 addopts = [
     "--strict-markers",
     "-m",
