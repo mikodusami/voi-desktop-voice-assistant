@@ -14,9 +14,15 @@ from typing import Final
 
 import aiosqlite
 
-__all__ = ["SCHEMA_VERSION", "DatabaseError", "migrate", "open_connection"]
+__all__ = [
+    "SCHEMA_VERSION",
+    "DatabaseError",
+    "default_database_path",
+    "migrate",
+    "open_connection",
+]
 
-SCHEMA_VERSION: Final[int] = 1
+SCHEMA_VERSION: Final[int] = 2
 """The schema version this code reads and writes."""
 
 _PRAGMAS: Final[tuple[str, ...]] = (
@@ -29,6 +35,15 @@ _PRAGMAS: Final[tuple[str, ...]] = (
 
 class DatabaseError(Exception):
     """The database cannot be used. Startup must stop (fail closed)."""
+
+
+def default_database_path(home: Path) -> Path:
+    """Return the standard database location under ``home`` (comp9 section 13).
+
+    :param home: The user's home directory.
+    :returns: The path. Nothing is created.
+    """
+    return home / "Library" / "Application Support" / "Voi" / "voi.sqlite3"
 
 
 async def open_connection(
