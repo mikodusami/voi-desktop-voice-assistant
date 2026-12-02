@@ -552,6 +552,14 @@ def default_config_path(home: Path) -> Path:
     return home / "Library" / "Application Support" / "Voi" / "config.toml"
 
 
+_UNREADABLE: Final[str] = "configuration file could not be read"
+"""The fixed problem for any :class:`OSError` that has no more specific text.
+
+:func:`_read_config_bytes` uses it both for opening and for ``fstat``,
+reading or closing the open descriptor.
+"""
+
+
 def _read_config_bytes(path: Path) -> bytes | None:
     """Read the raw configuration bytes, or report that no file exists.
 
@@ -600,8 +608,9 @@ def _read_config_bytes(path: Path) -> bytes | None:
         * ``"a parent of the configuration path is not a directory"`` for
           :class:`NotADirectoryError`;
         * ``"configuration file could not be read"`` for any other
-          :class:`OSError` from opening, ``fstat`` or reading, for example
-          :class:`PermissionError` or a symbolic link loop (``ELOOP``);
+          :class:`OSError` from opening, ``fstat``, reading or closing, for
+          example :class:`PermissionError` or a symbolic link loop
+          (``ELOOP``);
         * ``"configuration path is not a regular file"`` when ``fstat``
           reports a directory, FIFO, device or other non-regular file;
         * ``"configuration file is larger than 65536 bytes"`` when more than
@@ -662,7 +671,7 @@ def _read_config_bytes(path: Path) -> bytes | None:
     except NotADirectoryError:
         problem = "a parent of the configuration path is not a directory"
     except OSError:
-        problem = "configuration file could not be read"
+        problem = _UNREADABLE
     if problem is not None:
         raise ConfigError(path, (problem,))
 
@@ -686,7 +695,7 @@ def _read_config_bytes(path: Path) -> bytes | None:
         finally:
             os.close(descriptor)
     except OSError:
-        problem = "configuration file could not be read"
+        problem = _UNREADABLE
     if problem is not None:
         raise ConfigError(path, (problem,))
     return b"".join(chunks)
@@ -804,11 +813,12 @@ def _problems_from_validation_error(error: ValidationError) -> tuple[str, ...]:
     ):
         location = detail["loc"]
         if detail["type"] == "extra_forbidden":
-            parent = ".".join(str(part) for part in location[:-1]) or "settings"
-            problems.append(f"{parent}: unknown key not allowed")
+            # Drop the unknown key itself; it may be a pasted secret.
+            location, message = location[:-1], "unknown key not allowed"
         else:
-            dotted = ".".join(str(part) for part in location) or "settings"
-            problems.append(f"{dotted}: {detail['msg']}")
+            message = detail["msg"]
+        dotted = ".".join(str(part) for part in location) or "settings"
+        problems.append(f"{dotted}: {message}")
     return tuple(problems)
 
 
