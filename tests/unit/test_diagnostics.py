@@ -486,7 +486,7 @@ def test_run_diagnostics_continues_after_failures() -> None:
         CheckStatus.FAIL,
         CheckStatus.NOT_CHECKED,
         CheckStatus.NOT_CHECKED,
-        *[CheckStatus.PASS] * 4,
+        *[CheckStatus.PASS] * (1 + len(CREDENTIAL_NAMES)),
     ]
 
 
