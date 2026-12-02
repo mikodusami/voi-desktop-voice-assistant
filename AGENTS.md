@@ -1,6 +1,6 @@
 ## Mandatory Development Workflow
 
-Read and comply with `.kiro/steering/development.md` before creating or modifying any project file.
+Read and comply with `.claude/rules/development.md` before creating or modifying any project file.
 
 The project follows strict contract-first Test-Driven Development with incremental human review.
 
