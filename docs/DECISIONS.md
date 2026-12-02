@@ -10,7 +10,7 @@
 | ADR-05 | Commands + committed events + SQLite current state | No full event sourcing |
 | ADR-06 | Configurable provider adapters | API access and model IDs not established |
 | ADR-07 | Gemini Live, headset first | Low latency; verify echo/barge-in |
-| ADR-08 | Local Porcupine wake | Verify custom phrase/access key/licensing |
+| ADR-08 | **Superseded by ADR-22.** Local Porcupine wake | Verify custom phrase/access key/licensing |
 | ADR-09 | Claude SDK, CLI fallback | Structured events; verify actual runtime auth |
 | ADR-10 | Dedicated worktrees/copies | Human change isolation, not OS sandbox |
 | ADR-11 | Scoped deterministic authorisation + tested containment | Disable unverified capability |
@@ -24,6 +24,10 @@
 | ADR-19 | **Superseded by ADR-21.** MVP config ceilings: 3 concurrent tasks, 50 queued, 3 Claude sessions; lowering allowed | Matches R05 and LLD §2; raising a ceiling needs a superseding ADR plus F4 concurrency-probe evidence (FEASIBILITY.md). Log D-017, D-021. *Superseded note: the 3-session ceiling did not match LLD §2, which sets 2 Claude sessions; ADR-21 corrects it.* |
 | ADR-20 | Config errors never echo input values or file key names; unknown keys report parent table only; TOML syntax errors use fixed text with line/column; ConfigError not chained | Secrets pasted as values or keys must not reach terminal/logs (R13.4); only first TOML syntax error reported. Log D-014, D-021 |
 | ADR-21 | Supersedes ADR-19. MVP capacity ceilings: 3 concurrent tasks, 50 queued, 2 Claude sessions until the F4 concurrency probe passes; lowering allowed. Finiteness ceilings: task timeout and Claude attempt timeout ≤ 86,400 s, voice inactivity ≤ 3,600 s, notification consolidation ≤ 60 s, log retention ≤ 3,650 days, Claude max turns ≤ 500 | Capacity ceilings follow R05, LLD §2 (3 tasks, 2 Claude sessions, 50 queued) and ROADMAP (more sessions only after capacity validation); raising one needs a superseding ADR plus F4 evidence (FEASIBILITY.md). Finiteness ceilings do not tune behaviour; they keep values finite and sane: a 4,000-digit timeout loaded and then overflowed float conversion, and `retention_days = 999999999999` overflowed timedelta. Consolidation follows LLD §11 (deferral about 60 s at most). Log D-025 |
+| ADR-22 | Supersedes ADR-08. No Picovoice. Wake detection runs on-device with no access key; F2 chooses the engine: Apple SpeechAnalyzer (transcribe locally, match the phrase), then sherpa-onnx, then openWakeWord. The wake phrase is provisional | Picovoice's FAQ offers no personal or non-commercial plan. Offline check with synthetic voices on macOS 26.6.2: "Hey Voi" was transcribed as "Hey boy" in 6 of 6 voices, with or without contextual strings; "Hey Voyager" was correct in 4 of 4 with SpeechTranscriber. Not yet tested with a real voice, live microphone, CPU use or false triggers. SpeechAnalyzer needs macOS 26 and a Swift helper. Log D-035 |
+| ADR-23 | State tables store each record as JSON plus the columns SQL needs for constraints and lookups | Departs from comp9 §6 (preliminary): less mapping code; no query needs more columns. Log D-034 |
+| ADR-24 | The event bus wakes subscribers, which read committed events from the store by sequence; no per-subscriber queue | Departs from comp1 §11 (`asyncio.Queue`): bounded memory and no loss for slow subscribers; in order, at least once as LLD §1 requires. Log D-034 |
+| ADR-25 | `permission_grant_id` and `context_id` are optional and unlinked until T05 and T10 add their tables | Departs from comp9 §6.1. T05 must make the grant mandatory before any real executor is enabled (R12). Log D-034 |
 
 ## Resolved inconsistencies
 - Risk nomenclature: READ_ONLY, REVERSIBLE, CONSEQUENTIAL, PRIVILEGED; P0/P1/P2 refer only to delivery priority.
