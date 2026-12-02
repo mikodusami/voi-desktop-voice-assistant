@@ -257,3 +257,30 @@ async def test_job_requests_need_claude_switched_on(
         assert "no such function" in (await d.app._handle_tool(call))["error"]
         d.app._tasks = tools.TaskTools(store, None)  # type: ignore[arg-type]
         assert "details" in (await d.app._handle_tool(call))["error"]
+
+
+async def test_announcer_is_quiet_during_a_conversation(
+    store: state_store.StateStore,
+) -> None:
+    """Held before the microphone opens, and released afterwards, whatever happened."""
+    calls: list[str] = []
+
+    class Herald:
+        """Notes when it is told to be quiet."""
+
+        async def hold(self) -> None:
+            """Be quiet."""
+            calls.append(f"hold, microphone open: {d.audio.push is not None}")
+
+        def release(self) -> None:
+            """Carry on."""
+            calls.append("release")
+
+    async with desk(store) as d:
+        d.app._announcer = Herald()  # type: ignore[assignment]
+        d.type("")
+        await d.saw("[connected]")
+        assert calls == ["hold, microphone open: False"]
+        d.type("")
+        await d.saw("Conversation over")
+        await eventually(lambda: calls[-1] == "release")
