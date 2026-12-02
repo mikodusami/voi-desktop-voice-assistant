@@ -12,13 +12,15 @@ from importlib import metadata
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from voi.cli import app as app_module
 from voi.cli.diagnostics import DoctorEnvironment
-from voi.config import VoiSettings, load_settings
+from voi.config import VoiSettings, default_config_path, load_settings
 from voi.memory.database import default_database_path
 from voi.memory.state_store import StateStore
+from voi.security.credentials import CredentialError
 from voi.security.engine import PermissionEngine
 
 _CANARY = "sk-test-SECRET-1234567890"
@@ -162,6 +164,80 @@ def test_emergency_stop_and_reset() -> None:
     assert (declined.exit_code, _latch_is_engaged()) == (1, True)
     accepted = runner.invoke(app_module.app, ["emergency-reset"], input="y\n")
     assert (accepted.exit_code, _latch_is_engaged()) == (0, False)
+
+
+def test_start_needs_the_foreground_option() -> None:
+    """Background operation is not pretended to exist."""
+    assert CliRunner().invoke(app_module.app, ["start"]).exit_code == 2
+
+
+def _configure(content: str) -> None:
+    """Write a configuration file in the test's home folder."""
+    path = default_config_path(Path.home())
+    path.parent.mkdir(parents=True)
+    path.write_text(content)
+
+
+def _key(_name: str) -> SecretStr:
+    """Return a fake key instead of reading the Keychain."""
+    return SecretStr(_CANARY)
+
+
+def _no_key(_name: str) -> SecretStr:
+    """Behave as if the Keychain had no key."""
+    raise CredentialError("GEMINI_API_KEY is not in the Keychain; run: voi doctor")
+
+
+@pytest.mark.parametrize(
+    ("config", "key", "expected"),
+    [
+        ("", _key, "No voice model is set"),
+        ("[voice]\nmodel = 5\n", _key, "Cannot start"),
+        ('[voice]\nmodel = "m"\n', _no_key, "not in the Keychain"),
+    ],
+    ids=["no-model", "bad-config", "no-key"],
+)
+def test_start_explains_what_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    config: str,
+    key: Callable[[str], SecretStr],
+    expected: str,
+) -> None:
+    """Each missing part stops the start with a reason."""
+    _configure(config)
+    monkeypatch.setattr(app_module, "read_credential", key)
+
+    result = CliRunner().invoke(app_module.app, ["start", "--foreground"])
+
+    assert result.exit_code == 1
+    assert expected in result.output
+
+
+def test_start_runs_until_quit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With everything in place it waits for commands and shows no key."""
+    _configure('[voice]\nmodel = "m"\n')
+    monkeypatch.setattr(app_module, "read_credential", _key)
+
+    result = CliRunner().invoke(
+        app_module.app, ["start", "--foreground"], input="m\nq\n"
+    )
+
+    assert result.exit_code == 0
+    assert "sent to Google Gemini" in result.output
+    assert "already closed" in result.output
+    assert _CANARY not in result.output
+
+
+def test_start_refuses_a_broken_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a usable store, Voi does not start (fail closed)."""
+    _configure('[voice]\nmodel = "m"\n')
+    default_database_path(Path.home()).write_bytes(b"not a database" * 100)
+    monkeypatch.setattr(app_module, "read_credential", _key)
+
+    result = CliRunner().invoke(app_module.app, ["start", "--foreground"], input="q\n")
+
+    assert result.exit_code == 1
+    assert "cannot open database" in result.output
 
 
 def test_emergency_stop_reports_failure() -> None:
