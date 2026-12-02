@@ -35,6 +35,8 @@ from voi.core.models import (
 from voi.memory.state_store import CommandConflictError, StateStore
 from voi.orchestration.executor import CancellationToken, ExecutorPolicy
 from voi.orchestration.orchestrator import CommandResult, Orchestrator
+from voi.security.engine import PermissionEngine
+from voi.security.models import GrantTemplate
 
 _Payload = CreateTask | ModifyTask | CancelTask | RetryTask | CancelAllTasks
 
@@ -50,6 +52,7 @@ class Harness:
         self.store = store
         self.executor = FakeExecutor()
         policy = options.get("policy", {})
+        clock = options.get("clock", lambda: NOW)
         self.orchestrator = Orchestrator(
             store,
             {
@@ -58,9 +61,10 @@ class Harness:
             },
             "fake",
             OrchestrationSettings(**options.get("settings", {})),
+            PermissionEngine(store, options.get("template"), clock=clock),
             grace_seconds=0.02,
             force_seconds=0.02,
-            clock=options.get("clock", lambda: NOW),
+            clock=clock,
         )
 
     async def send(self, payload: _Payload) -> CommandResult:
@@ -213,7 +217,9 @@ async def test_unknown_executor_and_task_are_refused(store: StateStore) -> None:
         assert (missing.accepted, missing.reason) == (False, "no such task")
         assert await h.orchestrator.list_tasks() == ()
     with pytest.raises(ValueError, match="not registered"):
-        Orchestrator(store, {}, "fake", OrchestrationSettings())
+        Orchestrator(
+            store, {}, "fake", OrchestrationSettings(), PermissionEngine(store)
+        )
 
 
 @pytest.mark.asyncio
@@ -577,6 +583,128 @@ async def test_token_reports_cancellation() -> None:
     assert token.is_cancelled
 
 
+# ---------------------------------------------------------------------------
+# Permissions and emergency stop (R12.3, R14, P12)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_task_without_usable_grant_never_starts(store: StateStore) -> None:
+    """A queued task whose permission was revoked stays queued."""
+    async with _harness(store, settings={"max_concurrent_tasks": 1}) as h:
+        await h.create("work 1")
+        queued = await h.create("work 2")
+        async with store.transaction("test", CORRELATION) as tx:
+            await h.orchestrator._permissions.revoke_grant(
+                tx, await tx.get_task(queued)
+            )
+        h.executor.release("work 1")
+        await h.until(lambda: _is_idle(h))
+
+        assert (await store.get_task(queued)).status is TaskStatus.QUEUED
+
+
+@pytest.mark.asyncio
+async def test_revoking_stops_the_execution(store: StateStore) -> None:
+    """Revocation cancels the running task and blocks a retry of a failed one."""
+    async with _harness(store) as h:
+        running = await h.create("work")
+        failed = await h.create("crash")
+        await h.reach(failed, TaskStatus.FAILED)
+
+        assert (await h.orchestrator.revoke_permission(running)).accepted
+        await h.reach(running, TaskStatus.CANCELLED)
+        assert not (await h.orchestrator.revoke_permission(failed)).accepted
+        refused = await h.send(RetryTask(task_id=failed))
+        assert refused.reason == "its permission has expired or was revoked"
+
+
+@pytest.mark.asyncio
+async def test_execution_does_not_outlive_its_grant(store: StateStore) -> None:
+    """When the permission runs out, the execution is stopped."""
+    template = GrantTemplate(lifetime_seconds=1)
+    async with _harness(store, template=template) as h:
+        task_id = await h.create("work")
+
+        assert await h.reach(task_id, TaskStatus.FAILED)
+
+
+@pytest.mark.asyncio
+async def test_emergency_stop_blocks_and_stops(store: StateStore) -> None:
+    """Everything stops, new work is refused, and only a reset allows more."""
+    async with _harness(store, settings={"max_concurrent_tasks": 1}) as h:
+        running = await h.create("work 1")
+        queued = await h.create("work 2")
+        await h.running("work 1")
+        await h.orchestrator.emergency_stop()
+
+        await h.reach(running, TaskStatus.CANCELLED)
+        await h.reach(queued, TaskStatus.CANCELLED)
+        refused = await h.send(CreateTask(title="work 3", objective="x"))
+        assert refused.reason == "emergency stop is active"
+        assert (await h.send(CancelAllTasks())).accepted
+
+        await h.orchestrator._permissions.reset_emergency()
+        await h.create("work 4")
+        assert [task.title for task in h.executor.started] == ["work 1", "work 4"]
+
+
+@pytest.mark.asyncio
+async def test_nothing_starts_before_the_latch_is_noticed(store: StateStore) -> None:
+    """A slot that frees up under an engaged latch is not filled."""
+    async with _harness(store, settings={"max_concurrent_tasks": 1}) as h:
+        await h.create("work 1")
+        queued = await h.create("work 2")
+        await h.orchestrator._permissions.engage_emergency()
+        h.executor.release("work 1")
+        await h.until(lambda: _is_idle(h))
+
+        assert (await store.get_task(queued)).status is TaskStatus.QUEUED
+
+
+@pytest.mark.asyncio
+async def test_emergency_stop_from_another_process(
+    store: StateStore, tmp_path: Path
+) -> None:
+    """A latch stored by ``voi emergency-stop`` is noticed, every time."""
+    async with _harness(store) as h:
+        watcher = asyncio.ensure_future(h.orchestrator.watch_emergency(0.005))
+        other_store = await StateStore.open(tmp_path / "voi.sqlite3")
+        other = PermissionEngine(other_store)
+        try:
+            for title in ("work 1", "work 2"):
+                task_id = await h.create(title)
+                await h.running(title)
+                await other.engage_emergency()
+                await h.reach(task_id, TaskStatus.CANCELLED)
+                await other.reset_emergency()
+                await asyncio.sleep(0.03)
+        finally:
+            watcher.cancel()
+            await other_store.close()
+
+
+@pytest.mark.asyncio
+async def test_emergency_stop_works_when_the_database_fails(
+    store: StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Executions stop and new work stays blocked even if nothing can be saved."""
+    async with _harness(store) as h:
+        await h.create("work")
+        await h.running("work")
+        with monkeypatch.context() as patch:
+
+            def broken(*_args: object) -> Any:
+                """Fail as a broken database would."""
+                raise OSError("disk")
+
+            patch.setattr(store, "transaction", broken)
+            await h.orchestrator.emergency_stop()
+            await h.running()
+        refused = await h.send(CreateTask(title="work", objective="x"))
+        assert refused.reason == "emergency stop is active"
+
+
 async def _is_idle(harness: Harness) -> bool:
     """Return whether the orchestrator has no executions or jobs left."""
     return not harness.orchestrator._executions and not harness.orchestrator._jobs
@@ -592,16 +720,9 @@ async def test_restart_never_replays(store: StateStore) -> None:
     """Live tasks of an earlier process become interrupted; queued ones start."""
     old, _ = await start(store, executor_id="fake", title="work old")
     unknown, _ = await start(store, executor_id="gone", title="work unknown")
-    async with store.transaction("test", CORRELATION) as tx:
-        queued = await tx.add_task(
-            old.evolve(
-                id=uuid4(),
-                title="work queued",
-                status=TaskStatus.QUEUED,
-                active_attempt_id=None,
-                state_version=1,
-            )
-        )
+    previous = Harness(store, settings={"max_concurrent_tasks": 2})
+    queued = await store.get_task(await previous.create("work queued"))
+    assert queued.status is TaskStatus.QUEUED
     async with _harness(store) as h:
         await h.orchestrator.reconcile()
         await h.running("work queued")
