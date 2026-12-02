@@ -35,6 +35,11 @@ class WakePhrase:
             raise ValueError("the wake phrase contains no words")
         self._accepted = [{word} | _HEARD_AS.get(word, frozenset()) for word in words]
 
+    @property
+    def words(self) -> list[list[str]]:
+        """The phrase word by word, each with its accepted mishearings."""
+        return [sorted(accepted) for accepted in self._accepted]
+
     def command_in(self, heard: str) -> str | None:
         """Return what follows the first wake phrase in ``heard``.
 
