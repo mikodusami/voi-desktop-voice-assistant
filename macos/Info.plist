@@ -10,6 +10,10 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Only to show the name of your Wi-Fi network. Voi does not read, store or send your location.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Only to show the name of your Wi-Fi network. Voi does not read, store or send your location.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Voi listens for "Hey Voi" on this Mac. After that, the conversation is sent to Google Gemini.</string>
 </dict>
