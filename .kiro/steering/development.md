@@ -4,7 +4,53 @@ inclusion: always
 
 # Development Methodology
 
-## 1. Governing Principles
+Voi has two development modes. Fast mode is the current mode. Strict mode is the full methodology below it and is used when the developer requests it.
+
+## Current mode: fast mode (approved 2026-12-02T06:06Z, D-029)
+
+### How work proceeds
+
+- Per function: write it to the file, write its tests (thorough edge cases, proper unit tests, integration tests where components meet), run them and move on.
+- No approval stops between files or functions. The developer approves a batch (one module or a named set of steps) and the batch then runs to completion.
+- No separate stub, RED or approval phases.
+
+### Rules that still apply
+
+- Tests are written with each function, never deferred.
+- One project file per commit, with a conventional commit message (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `test:`). Stage files by name. Hooks stay on. Never push.
+- Before each commit, on the working tree: `ruff check .`, `ruff format --check .`, `mypy src tests` and `pytest` with the coverage gate (`fail_under = 90`) all pass.
+- Docstrings are concise Sphinx reStructuredText (`:param:`, `:returns:`, `:raises:`, and `:requirements:`, `:side effects:` or `:thread safety:` where they say something meaningful).
+- Every decision gets an entry in `docs/DECISIONS-LOG.md`.
+
+### Rigor matches risk
+
+- Full rigor, including adversarial tests, for security-critical code: permissions, path validation, process supervision, IPC, emergency stop and secret handling.
+- Plumbing (CLI, doctor, models, wiring) gets focused tests of Voi's own behaviour, without re-testing library behaviour.
+
+### Reviews
+
+External reviews (Claude Code and Gemini, run by the developer) happen at milestones only: the end of T01, the end of T03/T04, and the T08 vertical slice.
+
+### Relation to strict mode
+
+These strict-mode sections still apply in fast mode:
+
+- Section 4 (Python Documentation Standard), with docstrings kept concise.
+- Section 5 (Testing Standards), in full.
+- Section 7 (Prohibited Development Behaviour), except "Proceeding beyond a developer approval checkpoint" and "Writing production logic before corresponding tests". Fast mode has no checkpoints inside an approved batch, and a function and its tests are written together without a separate stub or RED step. Approval of a batch counts as permission for the files that batch names.
+
+Fast mode relaxes these strict-mode items:
+
+- Section 1: per-step approval is replaced by batch approval and milestone reviews.
+- Section 2: one project file per commit is kept; the explanations before and after each file and the approval stop after each step are dropped.
+- Section 3: Phases 1 to 6 collapse into "write the function, write its tests, run them". Phase 7 gates (tests, type checking, linting, documentation, requirements, invariants) still apply before each commit; the developer's approval moves to the milestone reviews.
+- Section 6: explanations are given in the batch report and on request instead of for every file.
+
+The developer can switch back to strict mode at any time by saying so.
+
+## Strict mode (used when the developer requests it)
+
+### 1. Governing Principles
 
 Voi shall be developed using strict Test-Driven Development (TDD), contract-first design and incremental human review.
 
@@ -12,7 +58,7 @@ The developer must understand and approve the code being introduced into the rep
 
 Prioritise correctness, readability, maintainability and developer comprehension over implementation speed.
 
-## 2. Single-File Development Policy
+### 2. Single-File Development Policy
 
 - Create or modify only one project file per development step.
 - Do not generate multiple source files simultaneously.
@@ -23,11 +69,11 @@ Prioritise correctness, readability, maintainability and developer comprehension
 - Do not interpret approval of one file as approval to implement an entire component.
 - Do not automatically fix unrelated files.
 
-## 3. Mandatory Development Lifecycle
+### 3. Mandatory Development Lifecycle
 
 Every Python source file must follow this sequence:
 
-### Phase 1 — Design
+#### Phase 1 — Design
 
 Explain:
 
@@ -42,7 +88,7 @@ Explain:
 
 Await developer approval.
 
-### Phase 2 — Contract and Stub Creation
+#### Phase 2 — Contract and Stub Creation
 
 Create only the source file.
 
@@ -69,7 +115,7 @@ Abstract methods and protocol definitions should use the appropriate Python conv
 
 Await developer review and approval.
 
-### Phase 3 — Test Creation
+#### Phase 3 — Test Creation
 
 Create one corresponding test file.
 
@@ -100,7 +146,7 @@ Do not implement production logic during this phase.
 
 Await developer review and approval.
 
-### Phase 4 — RED
+#### Phase 4 — RED
 
 Run the newly created tests.
 
@@ -112,7 +158,7 @@ Explain the results.
 
 Await developer approval.
 
-### Phase 5 — GREEN
+#### Phase 5 — GREEN
 
 Implement one method or logically indivisible behaviour at a time.
 
@@ -126,7 +172,7 @@ Explain the implementation and test results.
 
 Await developer approval before implementing the next method.
 
-### Phase 6 — REFACTOR
+#### Phase 6 — REFACTOR
 
 Once the tests pass:
 
@@ -141,7 +187,7 @@ Run the relevant tests again.
 
 Do not modify multiple files without explicit approval.
 
-### Phase 7 — Verification
+#### Phase 7 — Verification
 
 A source file is complete only when:
 
@@ -153,7 +199,7 @@ A source file is complete only when:
 - Relevant security and correctness invariants hold.
 - The developer has reviewed and approved the implementation.
 
-## 4. Python Documentation Standard
+### 4. Python Documentation Standard
 
 Use Sphinx-compatible reStructuredText docstrings throughout the codebase.
 
@@ -194,7 +240,7 @@ Do not add irrelevant documentation fields merely to satisfy a template.
 
 Docstrings must accurately describe the intended behaviour and must be updated when the approved contract changes.
 
-## 5. Testing Standards
+### 5. Testing Standards
 
 - Use pytest as the primary testing framework.
 - Use Hypothesis for property-based testing.
@@ -214,7 +260,7 @@ Target at least 90% line and branch coverage for core application modules, while
 
 Every excluded or untested behaviour must have an explicit justification.
 
-## 6. Developer Education
+### 6. Developer Education
 
 For each newly introduced file or implementation, explain:
 
@@ -229,7 +275,7 @@ For each newly introduced file or implementation, explain:
 
 The developer must be able to understand, explain and maintain the code independently.
 
-## 7. Prohibited Development Behaviour
+### 7. Prohibited Development Behaviour
 
 - Implementing an entire component in one operation.
 - Creating multiple project files without permission.
