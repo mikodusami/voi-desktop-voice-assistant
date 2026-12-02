@@ -282,6 +282,14 @@ class _Reader:
         )
         return tuple(Artifact.model_validate_json(row) for row in rows)
 
+    async def last_sequence(self) -> int:
+        """Return the newest event's number, or 0 if nothing has ever happened."""
+        async with self.connection.execute(
+            "SELECT COALESCE(MAX(sequence), 0) FROM events"
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row[0]) if row is not None else 0
+
     async def events_after(self, sequence: int, limit: int = 100) -> tuple[Event, ...]:
         """Return committed events that follow ``sequence``, in order.
 
