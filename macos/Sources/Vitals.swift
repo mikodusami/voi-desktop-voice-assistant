@@ -16,6 +16,8 @@ struct Vitals {
     var memoryUsed: Double?  // bytes
     var memoryTotal = Double(ProcessInfo.processInfo.physicalMemory)
     var gpu: Double?  // 0...1
+    /// macOS tells us the network's name only if the user allowed location.
+    var wifiName: String?
     var wifiSignal: Int?  // dBm: -30 is superb, -90 is hopeless
     var wifiSpeed: Double?  // Mbit/s agreed with the router, not the internet speed
     var download: Double?  // bytes per second
@@ -53,6 +55,7 @@ final class VitalsReader {
         vitals.gpu = gpu()
         if let interface = wifi.interface(), interface.powerOn(), interface.rssiValue() != 0 {
             vitals.wifiSignal = interface.rssiValue()
+            vitals.wifiName = interface.ssid()
             vitals.wifiSpeed = interface.transmitRate() > 0 ? interface.transmitRate() : nil
         }
         if let (down, up) = traffic() {
