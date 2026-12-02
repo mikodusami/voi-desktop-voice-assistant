@@ -1,0 +1,212 @@
+"""Adversarial tests for :mod:`voi.security.files` (R07.1, R10.4, P06)."""
+
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from voi.security import files
+from voi.security.files import (
+    FileAccessError,
+    FileChangedError,
+    content_hash,
+    is_protected,
+    list_directory,
+    read_file,
+    write_file,
+)
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """Return a real folder, reached without symbolic links."""
+    return tmp_path.resolve()
+
+
+def test_write_then_read(root: Path) -> None:
+    """A new file is written whole and leaves no temporary file."""
+    path = root / "a.txt"
+    digest = write_file(str(path), b"one", expected=None)
+
+    assert (read_file(str(path)), digest) == (b"one", content_hash(b"one"))
+    path.chmod(0o750)
+    write_file(str(path), b"two", expected=digest)
+    assert path.read_bytes() == b"two"
+    assert path.stat().st_mode & 0o777 == 0o750
+    assert list_directory(str(root)) == ("a.txt",)
+
+
+def test_write_never_overwrites_unexpected_content(root: Path) -> None:
+    """Human edits, deletions and existing files are all respected."""
+    path = root / "a.txt"
+    path.write_bytes(b"human")
+
+    for expected in (None, content_hash(b"old")):
+        with pytest.raises(FileChangedError):
+            write_file(str(path), b"voi", expected=expected)
+    assert path.read_bytes() == b"human"
+    with pytest.raises(FileChangedError, match="no longer exists"):
+        write_file(str(root / "gone"), b"voi", expected=content_hash(b""))
+    assert os.listdir(root) == ["a.txt"]
+
+
+@pytest.mark.parametrize("where", ["file", "folder", "ancestor"])
+def test_symbolic_links_are_never_followed(root: Path, where: str) -> None:
+    """A link anywhere in the path is refused for reading, listing and writing."""
+    outside = root / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "secret").write_bytes(b"secret")
+    (outside / "sub" / "secret").write_bytes(b"secret")
+    inside = root / "inside"
+    inside.mkdir()
+    if where == "file":
+        (inside / "link").symlink_to(outside / "secret")
+        path = inside / "link"
+    else:
+        (inside / "link").symlink_to(outside)
+        path = inside / "link" / ("secret" if where == "folder" else "sub/secret")
+
+    with pytest.raises(FileAccessError):
+        read_file(str(path))
+    with pytest.raises(FileAccessError):
+        write_file(str(path), b"x", expected=None)
+    with pytest.raises(FileAccessError):
+        write_file(str(path), b"x", expected=content_hash(b"secret"))
+    if where != "file":
+        with pytest.raises(FileAccessError):
+            list_directory(str(path.parent))
+    assert (outside / "secret").read_bytes() == b"secret"
+
+
+def test_hard_link_to_outside_is_refused(root: Path) -> None:
+    """A second name for a file elsewhere must not expose or change it."""
+    (root / "secret").write_bytes(b"secret")
+    os.link(root / "secret", root / "innocent")
+
+    with pytest.raises(FileAccessError, match="hard link"):
+        read_file(str(root / "innocent"))
+    with pytest.raises(FileAccessError, match="hard link"):
+        write_file(str(root / "innocent"), b"x", expected=content_hash(b"secret"))
+
+
+def test_swapping_a_folder_for_a_link_never_leaks(root: Path) -> None:
+    """An attacker swapping paths during thousands of reads gets nothing out."""
+    (root / "outside").mkdir()
+    (root / "outside" / "f").write_bytes(b"SECRET")
+    (root / "real").mkdir()
+    (root / "real" / "f").write_bytes(b"fine")
+    (root / "link").symlink_to(root / "outside")
+    target = root / "real"
+    stop = threading.Event()
+
+    def swap() -> None:
+        """Exchange the folder and the link as fast as possible."""
+        while not stop.is_set():
+            os.rename(target, root / "parked")
+            os.rename(root / "link", target)
+            os.rename(target, root / "link")
+            os.rename(root / "parked", target)
+
+    attacker = threading.Thread(target=swap)
+    attacker.start()
+    seen: set[bytes] = set()
+    try:
+        for _ in range(5000):
+            try:
+                seen.add(read_file(str(target / "f")))
+            except FileAccessError:
+                continue
+    finally:
+        stop.set()
+        attacker.join()
+    assert seen <= {b"fine"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".env",
+        ".ENV",
+        ".env.local",
+        "server.pem",
+        "Server.PEM",
+        "id_rsa",
+        "id_ed25519.pub",
+        ".ssh",
+        ".git",
+        ".GIT",
+        ".aws",
+        "credentials.json",
+        ".netrc",
+        ".e\u200bnv",
+        "\uff0eenv",
+        ".\u017fsh",
+    ],
+    ids=ascii,
+)
+def test_credential_locations_are_refused(root: Path, name: str) -> None:
+    """Protected names are refused as a file, as a folder and in listings."""
+    assert is_protected(f"/project/{name}/deep/file")
+    with pytest.raises(FileAccessError, match="protected"):
+        read_file(str(root / name))
+    with pytest.raises(FileAccessError, match="protected"):
+        write_file(str(root / name / "x"), b"", expected=None)
+    (root / name).touch()
+    assert list_directory(str(root)) == ()
+
+
+@pytest.mark.parametrize("name", ["environment.py", ".env.example", "keyboard", "git"])
+def test_ordinary_names_are_not_protected(name: str) -> None:
+    """Similar but harmless names still work."""
+    assert not is_protected(f"/project/{name}")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", "a", "/", "//a", "/a/../b", "/a/", "/a/./b", "/a\nb", "/a\0b"],
+    ids=repr,
+)
+def test_unusual_paths_are_refused(path: str) -> None:
+    """Anything but a plain absolute path is refused."""
+    for call in (read_file, list_directory):
+        with pytest.raises(FileAccessError):
+            call(path)
+
+
+def test_special_and_missing_files_are_refused(root: Path) -> None:
+    """Pipes do not block, folders are not files, and absence is reported."""
+    os.mkfifo(root / "pipe")
+    (root / "folder").mkdir()
+    for name in ("pipe", "folder", "missing", "missing/deep"):
+        with pytest.raises(FileAccessError):
+            read_file(str(root / name))
+
+
+def test_size_limits(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Content over the limit is neither read nor written."""
+    monkeypatch.setattr(files, "MAX_FILE_BYTES", 4)
+    (root / "big").write_bytes(b"12345")
+    with pytest.raises(FileAccessError, match="too large"):
+        read_file(str(root / "big"))
+    with pytest.raises(FileAccessError, match="too large"):
+        write_file(str(root / "new"), b"12345", expected=None)
+    write_file(str(root / "new"), b"1234", expected=None)
+
+
+def test_failed_write_changes_nothing(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the last step fails, the old file stays and no debris is left."""
+    path = root / "a.txt"
+    path.write_bytes(b"old")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        """Fail as a full disk would."""
+        raise OSError("disk")
+
+    monkeypatch.setattr(os, "replace", broken)
+    with pytest.raises(FileAccessError, match="could not be written"):
+        write_file(str(path), b"new", expected=content_hash(b"old"))
+    assert path.read_bytes() == b"old"
+    assert os.listdir(root) == ["a.txt"]
