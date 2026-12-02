@@ -189,6 +189,8 @@ def _configure(content: str) -> None:
     """Write a configuration file in the test's home folder."""
     path = config.default_config_path(Path.home())
     path.parent.mkdir(parents=True)
+    if "[files]" not in content and "[voice]" in content:
+        content += "\n[files]\nplaces = []\n"  # Already asked: nowhere.
     path.write_text(content)
 
 
@@ -374,16 +376,28 @@ def test_claude_on_and_off(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("ready", [True, False])
 def test_start_with_claude(monkeypatch: pytest.MonkeyPatch, ready: bool) -> None:
     """Claude joins if everything is in place. Otherwise Voi says so and still chats."""
-    _configure('[voice]\nmodel = "m"\n\n[agents.claude]\nenabled = true\n')
+    project = Path.home() / "Projects"
+    project.mkdir()
+    _configure(
+        '[voice]\nmodel = "m"\n\n[agents.claude]\nenabled = true\n\n'
+        '[files]\nplaces = ["~/Projects", "~/gone"]\n'
+    )
     monkeypatch.setattr(credentials, "read_credential", _key)
+
+    def missing() -> delegation.Setup:
+        """Pretend that Claude Code is not installed."""
+        raise delegation.DelegationError("Claude Code is not installed")
+
+    monkeypatch.setattr(delegation, "prepare", missing)
     if ready:
-        setup = delegation.Setup("/project", "/claude", SecretStr(_CANARY))
-        monkeypatch.setattr(delegation, "prepare", lambda _settings: setup)
+        setup = delegation.Setup("/claude", SecretStr(_CANARY))
+        monkeypatch.setattr(delegation, "prepare", lambda: setup)
 
     result = CliRunner().invoke(app_module.app, ["start", "--foreground"], input="q\n")
 
     assert result.exit_code == 0
-    assert ("may read a copy of: /project" in result.output) is ready
+    assert f"may look in: {project.resolve()}\n" in result.output
+    assert ("one folder only" in result.output) is ready
     assert ("chat only" in result.output) is not ready
     assert _CANARY not in result.output
 
@@ -446,6 +460,60 @@ def test_start_refuses_an_empty_wake_phrase(monkeypatch: pytest.MonkeyPatch) -> 
     result = CliRunner().invoke(app_module.app, ["start", "--foreground"])
     assert result.exit_code == 1
     assert "no words" in result.output
+
+
+@pytest.mark.parametrize(
+    ("answer", "places", "claude"),
+    [
+        ("\n", ("~/Projects", "~/Desktop"), True),
+        ("n\n", (), False),
+        ("~/Projects, ~/gone, ~\n", ("~/Projects",), True),
+    ],
+)
+def test_first_start_asks_once(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    places: tuple[str, ...],
+    claude: bool,
+) -> None:
+    """Yes, no or other folders. The answer is kept, and Claude joins at once."""
+    for name in ("Projects", "Desktop"):
+        (Path.home() / name).mkdir()
+    path = config.default_config_path(Path.home())
+    path.parent.mkdir(parents=True)
+    path.write_text('[voice]\nmodel = "m"\n')
+    monkeypatch.setattr(credentials, "read_credential", _key)
+    setup = delegation.Setup("/claude", SecretStr(_CANARY))
+    monkeypatch.setattr(delegation, "prepare", lambda: setup)
+    run = CliRunner().invoke
+
+    first = run(app_module.app, ["start", "--foreground"], input=f"{answer}q\n")
+    assert first.exit_code == 0
+    saved = config.load_settings(path)
+    assert (saved.files.places, saved.agents.claude.enabled) == (places, claude)
+    assert ("Claude is on" in first.output) is claude
+    again = run(app_module.app, ["start", "--foreground"], input="q\n")
+    assert "May Voi look" not in again.output
+
+
+def test_changing_places_keeps_claude_off() -> None:
+    """Somebody who switched Claude off does not get it back by the side door."""
+    (Path.home() / "Projects").mkdir()
+    _configure("[files]\nplaces = []\n\n[agents.claude]\nenabled = false\n")
+    assert CliRunner().invoke(app_module.app, ["places"], input="y\n").exit_code == 0
+    saved = config.load_settings(config.default_config_path(Path.home()))
+    assert (saved.files.places, saved.agents.claude.enabled) == (("~/Projects",), False)
+
+
+def test_nobody_to_ask_means_nowhere() -> None:
+    """No answer, or one that cannot be saved, allows nothing."""
+    path = config.default_config_path(Path.home())
+    assert CliRunner().invoke(app_module.app, ["places"], input="").exit_code == 0
+    assert not path.exists()
+    path.parent.mkdir(parents=True)
+    path.write_text("[broken")
+    failed = CliRunner().invoke(app_module.app, ["places"], input="y\n")
+    assert "not saved" in failed.output
 
 
 def test_emergency_stop_reports_failure() -> None:
