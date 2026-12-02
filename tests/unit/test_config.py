@@ -126,6 +126,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     "audio": {
         "wake_word": "Hey Voi",
         "wake_word_sensitivity": 0.5,
+        "wake_enabled": False,
         "input_device": "default",
         "output_device": "default",
     },
@@ -890,6 +891,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         },
         "audio": {
             "wake_word": draw(_NON_BLANK_TEXT),
+            "wake_enabled": draw(st.booleans()),
             "wake_word_sensitivity": draw(
                 st.floats(
                     min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False
@@ -2810,6 +2812,7 @@ inactivity_timeout_seconds = 45
 [audio]
 wake_word = " Hey Computer "
 wake_word_sensitivity = 0.75
+wake_enabled = true
 input_device = "MacBook Pro Microphone"
 output_device = "External Headphones"
 
@@ -2864,6 +2867,7 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
         "audio": {
             "wake_word": " Hey Computer ",
             "wake_word_sensitivity": 0.75,
+            "wake_enabled": True,
             "input_device": "MacBook Pro Microphone",
             "output_device": "External Headphones",
         },
