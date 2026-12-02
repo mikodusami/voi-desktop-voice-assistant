@@ -18,7 +18,8 @@ dependencies = [
     "typer",
 ]
 
-# [project.scripts] is intentionally omitted until src/voi/cli/app.py exists.
+[project.scripts]
+voi = "voi.cli.app:app"
 
 [dependency-groups]
 dev = [
