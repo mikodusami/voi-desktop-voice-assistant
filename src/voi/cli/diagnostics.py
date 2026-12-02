@@ -84,7 +84,6 @@ KEYCHAIN_SERVICE: Final[str] = "Voi"
 CREDENTIAL_NAMES: Final[tuple[str, ...]] = (
     "GEMINI_API_KEY",
     "ANTHROPIC_API_KEY",
-    "PICOVOICE_ACCESS_KEY",
 )
 """Credentials Voi looks up, in report order. Each is a Keychain account name."""
 
