@@ -24,7 +24,7 @@ from importlib import resources
 from typing import Any, Final
 
 from voi.audio import backend, mic_check
-from voi.conversation import tools
+from voi.conversation import file_tools, tools
 from voi.ipc import companion
 from voi.memory import state_store
 from voi.notifications import announcer as notifications
@@ -32,7 +32,7 @@ from voi.security import engine
 from voi.voice import provider as voice_provider
 from voi.voice import session as voice_session
 
-__all__ = ["PANEL_TOOL", "TOOLS", "Foreground", "load_instruction"]
+__all__ = ["PANEL_TOOL", "TOOLS", "VITALS_TOOL", "Foreground", "load_instruction"]
 
 _log = logging.getLogger(__name__)
 
@@ -62,25 +62,34 @@ PANEL_TOOL: Final[Mapping[str, Any]] = {
         "required": ["visible"],
     },
 }
-"""Offered only while the Swift app is in use. It moves pixels, not data: the numbers
-stay on this Mac and never reach Gemini."""
+"""Offered only while the Swift app is in use. It moves pixels, not data."""
+
+VITALS_TOOL: Final[Mapping[str, Any]] = {
+    "name": "check_computer",
+    "description": (
+        "Measure how the user's computer is doing now: processor, memory, graphics,"
+        " Wi-Fi, network speed, battery, heat level, disk and busiest apps. Call it"
+        " only when the user asks about the computer. Missing values could not be"
+        " measured. Shares are from 0 to 1, sizes in bytes, speeds in bytes per second."
+    ),
+    "parameters": {"type": "object", "properties": {}},
+}
+"""Also needs the Swift app. These numbers and app names do reach Gemini, so this is for
+questions only (D-056)."""
 
 
-def load_instruction(*, can_delegate: bool = False) -> str:
+def load_instruction(*, can_delegate: bool = False, can_look: bool = False) -> str:
     """Fetch the pep talk Gemini gets before every conversation.
 
-    ``can_delegate`` picks the honest ending: what Voi can do with Claude switched on,
-    or what it cannot do without.
+    It ends honestly: with what Voi can do right now, and without what it cannot.
 
-    It lives in ``voice/instruction.md``, under version control, so nobody can quietly
-    change Voi's personality on a Friday night.
+    It lives in ``voice/``, under version control, so nobody can quietly change Voi's
+    personality on a Friday night.
     """
     folder = resources.files("voi.voice")
-    ending = "can_delegate.md" if can_delegate else "chat_only.md"
-    return "\n".join(
-        (folder / name).read_text(encoding="utf-8")
-        for name in ("instruction.md", ending)
-    )
+    names = ["instruction.md", "can_look.md" if can_look else "cannot_look.md"]
+    names.append("can_delegate.md" if can_delegate else "chat_only.md")
+    return "\n".join((folder / name).read_text(encoding="utf-8") for name in names)
 
 
 class Foreground:
@@ -101,6 +110,7 @@ class Foreground:
         announcer: notifications.Announcer | None = None,
         line: companion.Companion | None = None,
         wake_enabled: bool = True,
+        looking: file_tools.FileTools | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -120,6 +130,7 @@ class Foreground:
         - ``announcer``: says when jobs end, and is kept quiet during conversations.
         - ``line``: the line to the Swift app, for "Hey Voi", the pill and the panel.
         - ``wake_enabled``: whether the app may listen for "Hey Voi" at all.
+        - ``looking``: finds and reads files, if the user allowed any places.
         """
         self._store = store
         self._provider = provider
@@ -133,6 +144,7 @@ class Foreground:
         self._announcer = announcer
         self._line = line
         self._wake_enabled = wake_enabled
+        self._looking = looking
         self._deaf = False
         self._heard_at: float | None = None
         self._trouble_until = 0.0
@@ -371,6 +383,8 @@ class Foreground:
         """
         if self._tasks is not None and call.name in self._tasks.names:
             return await self._tasks.handle(call)
+        if self._looking is not None and call.name in self._looking.names:
+            return await self._looking.handle(call)
         if self._line is not None and call.name == PANEL_TOOL["name"]:
             visible = call.arguments.get("visible")
             if not isinstance(visible, bool) or len(call.arguments) != 1:
@@ -381,6 +395,9 @@ class Foreground:
         if call.arguments:
             return {"error": "This function takes no arguments."}
         match call.name:
+            case "check_computer" if self._line is not None:
+                vitals = await self._line.ask_vitals()
+                return vitals or {"error": "The computer could not be measured now."}
             case "list_tasks":
                 tasks = await self._store.list_tasks(limit=20)
                 return {
