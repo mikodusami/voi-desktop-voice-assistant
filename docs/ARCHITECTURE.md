@@ -8,6 +8,7 @@ flowchart TD
     C --> D[Task Orchestrator]
     C --> E[Context Manager]
     CLI[Local CLI / IPC] --> D
+    UI[Swift companion, planned T08] <--> CLI
     D --> G[Execution Gateway]
     G --> P[Permission Engine]
     P --> H[Registered Tools / Agents]
@@ -31,6 +32,7 @@ Voice and task lifecycles are independent. A provider tool call acknowledges dur
 | Coding | Claude Agent SDK worker; CLI fallback after validation |
 | Research | Grounded model search or explicit search API, provider to be validated |
 | Context | PyObjC AppKit, Accessibility, ScreenCaptureKit; optional Swift helper |
+| Visual companion | Swift (SwiftUI/AppKit), private Unix IPC; planned for T08 and T15 (ADR-29) |
 | Persistence | SQLite + aiosqlite; WAL; Keychain for secrets |
 | Isolation | Dedicated worktrees/copies for edits; tested OS containment or isolated demo environment |
 | Test | pytest, pytest-asyncio, Hypothesis, fake providers, macOS hardware integration |
