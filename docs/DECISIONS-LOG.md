@@ -1431,6 +1431,31 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; test output.
 
+### D-045: Voi gets a native Swift visual companion
+
+- **Timestamp (UTC):** recorded 2026-12-02T21:45:51Z (`date -u`)
+- **Task/step:** Planning for T08 and the new T15, branch `fix/microphone-check`
+- **Status:** Approved as a plan (developer: "okay make sure you insert this new
+  feature additon into the correct place so other agents know, and yes"). Not built.
+- **Decision:**
+  1. T08 adds a floating indicator that shows when Voi hears the user. T15 adds a
+     panel with live values and a menu bar icon, after T09 and before T13.
+  2. It is written in Swift. Python keeps all state and decisions. The terminal
+     stays.
+  3. It connects over the private Unix socket. T08 builds the part it needs; T12
+     completes it.
+  4. New requirement R17, property P15 and ADR-29. Existing task IDs do not change.
+- **Still needs approval before coding:** the socket design and the STOP control.
+- **Rationale:** The developer wants to see that Voi hears them, and live activity.
+- **Alternatives considered:** Rewriting Voi in Swift (rejected: the tested engine is
+  in Python); a web or Electron window (rejected: product and technical rules).
+- **Affected files:** `.claude/specs/voi-mvp/`, `.claude/rules/product.md`,
+  `.claude/rules/structure.md`, `.claude/rules/tech.md`, `docs/DECISIONS.md`,
+  `docs/ARCHITECTURE.md`, `docs/VISION.md`, `docs/PRD.md`, `docs/TESTING.md`,
+  `docs/SECURITY.md`, `README.md`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages.
+
 ---
 
 ## Open items
