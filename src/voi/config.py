@@ -1,80 +1,66 @@
 """Load and validate Voi's non-sensitive local settings.
 
-Voi reads one optional TOML file, normally
-``~/Library/Application Support/Voi/config.toml``, and turns it into an
-immutable, fully validated :class:`VoiSettings` object. Every key in the file
-has a safe default, so a missing file means "first run" and yields the
-defaults. A file that exists but cannot be read, parsed or validated rejects
-startup with a :class:`ConfigError` (comp12 section 5: "Invalid configuration:
-reject startup").
+Voi reads one optional TOML file, normally ``~/Library/Application
+Support/Voi/config.toml``, and turns it into an immutable, fully validated
+:class:`VoiSettings` object. Every key in the file has a safe default, so a missing file
+means "first run" and yields the defaults. A file that exists but cannot be read, parsed
+or validated rejects startup with a :class:`ConfigError` (comp12 section 5: "Invalid
+configuration: reject startup").
 
 Loading is split into three private steps, each testable on its own, which
 :func:`load_settings` composes:
 
-1. :func:`_read_config_bytes` opens the path without blocking, checks that it
-   is a regular file and reads a bounded number of bytes in a loop.
-2. :func:`_parse_toml` decodes UTF-8 and parses TOML.
-3. Pydantic validates the document against :class:`VoiSettings`, and
-   :func:`_problems_from_validation_error` turns any failure into sanitized
-   problems.
+1. :func:`_read_config_bytes` opens the path without blocking, checks that it is a
+regular file and reads a bounded number of bytes in a loop. 2. :func:`_parse_toml`
+decodes UTF-8 and parses TOML. 3. Pydantic validates the document against
+:class:`VoiSettings`, and :func:`_problems_from_validation_error` turns any failure into
+sanitized problems.
 
 .. important::
 
-   **Credentials never live here, and errors never repeat file content.**
-   Provider API keys and other secrets are stored in the macOS Keychain. The
-   settings schema forbids unknown keys, so a pasted ``api_key`` is rejected
-   rather than silently stored. :class:`ConfigError` never contains an input
-   value or a key name taken from the file, because a user may paste a
-   secret as either (R13.4).
+   **Credentials never live here, and errors never repeat file content.** Provider API
+   keys and other secrets are stored in the macOS Keychain. The settings schema forbids
+   unknown keys, so a pasted ``api_key`` is rejected rather than silently stored.
+   :class:`ConfigError` never contains an input value or a key name taken from the file,
+   because a user may paste a secret as either (R13.4).
 
 .. note::
 
-   This module is synchronous. Call :func:`load_settings` once during startup,
-   before the asyncio event loop starts, never from inside a running loop.
+   This module is synchronous. Call :func:`load_settings` once during startup, before
+   the asyncio event loop starts, never from inside a running loop.
 
 .. note::
 
-   The module depends only on Pydantic and the standard library. It does not
-   read environment variables and does not use ``pydantic-settings`` or
-   ``keyring``.
+   The module depends only on Pydantic and the standard library. It does not read
+   environment variables and does not use ``pydantic-settings`` or ``keyring``.
 
 .. note::
 
-   The schema follows the comp12 section 12 sample configuration with
-   deliberate departures, each documented on the affected model:
-   ``agents.claude.enabled`` defaults to ``False``; there are no
-   ``allow_arbitrary_shell``, ``allow_privileged_operations`` or
-   ``[application] environment`` settings; ``voice.model`` has no default;
-   and comp12's ``default_timeout_seconds`` is renamed
-   ``default_task_timeout_seconds``.
+   The schema follows the comp12 section 12 sample configuration with deliberate
+   departures, each documented on the affected model: ``agents.claude.enabled`` defaults
+   to ``False``; there are no ``allow_arbitrary_shell``, ``allow_privileged_operations``
+   or ``[application] environment`` settings; ``voice.model`` has no default; and
+   comp12's ``default_timeout_seconds`` is renamed ``default_task_timeout_seconds``.
 
-:requirements: comp12 section 5 (invalid configuration rejects startup; the
-    primary source for failing on any invalid file), R14.3 (controlled
-    startup and diagnostics), R13.4 (no secret values in audit or error
-    output), R05 (bounded concurrency and queue limits). R12.4 (fail closed)
-    supports the same behaviour but concerns unavailable security
-    enforcement, so it is not the primary source.
+:requirements: comp12 section 5 (invalid configuration rejects startup; the primary
+source for failing on any invalid file), R14.3 (controlled startup and diagnostics),
+R13.4 (no secret values in audit or error output), R05 (bounded concurrency and queue
+limits). R12.4 (fail closed) supports the same behaviour but concerns unavailable
+security enforcement, so it is not the primary source.
 
 .. seealso::
 
    ``docs/product-and-systemdesign-docs/LLD/comp12-processsupervisorapplicatonlifecycle.md``
-      Section 5 (startup rejects invalid configuration), section 12
-      (configuration management and the sample configuration) and section 17
-      (repository structure, which places this module at
-      ``src/voi/config.py``).
-   ``docs/product-and-systemdesign-docs/LLD/comp9-state-store-memory.md``
-      Section 13 (application data directory layout).
-   ``docs/LLD.md``
-      Section 2 (3 active tasks, 2 Claude sessions, at most 50 queued) and
-      section 11 (notification deferral of about 60 seconds at most).
-   ``docs/DECISIONS.md``
-      ADR-17, ADR-18, ADR-20 and ADR-21 (configuration ceilings; ADR-21
-      supersedes ADR-19).
-   ``docs/SECURITY.md``
-      Why unverified executable capabilities default to disabled.
-   ``docs/DECISIONS-LOG.md``
-      Entries D-009, D-013, D-014, D-015, D-016, D-017, D-019, D-021 and
-      D-025.
+   Section 5 (startup rejects invalid configuration), section 12 (configuration
+   management and the sample configuration) and section 17 (repository structure, which
+   places this module at ``src/voi/config.py``).
+   ``docs/product-and-systemdesign-docs/LLD/comp9-state-store-memory.md`` Section 13
+   (application data directory layout). ``docs/LLD.md`` Section 2 (3 active tasks, 2
+   Claude sessions, at most 50 queued) and section 11 (notification deferral of about 60
+   seconds at most). ``docs/DECISIONS.md`` ADR-17, ADR-18, ADR-20 and ADR-21
+   (configuration ceilings; ADR-21 supersedes ADR-19). ``docs/SECURITY.md`` Why
+   unverified executable capabilities default to disabled. ``docs/DECISIONS-LOG.md``
+   Entries D-009, D-013, D-014, D-015, D-016, D-017, D-019, D-021 and D-025.
 """
 
 import os
@@ -93,6 +79,7 @@ __all__ = [
     "AudioSettings",
     "ClaudeAgentSettings",
     "ConfigError",
+    "FilesSettings",
     "LoggingSettings",
     "NonBlankStr",
     "NotificationSettings",
@@ -450,6 +437,18 @@ class AudioSettings(_SettingsSection):
     output_device: NonBlankStr = "default"
 
 
+class FilesSettings(_SettingsSection):
+    """Where Voi may look for files (TOML ``[files]``).
+
+    ``places`` is ``None`` until the user has been asked. An empty list is an answer
+    too: nowhere.
+    """
+
+    places: (
+        Annotated[tuple[NonBlankStr, ...], Field(strict=False, max_length=20)] | None
+    ) = None
+
+
 class NotificationSettings(_SettingsSection):
     """Spoken notification preferences (TOML ``[notifications]``).
 
@@ -501,6 +500,8 @@ class VoiSettings(_SettingsSection):
     :vartype voice: VoiceSettings
     :ivar audio: Wake word and audio device settings.
     :vartype audio: AudioSettings
+    :ivar files: Where Voi may look for files.
+    :vartype files: FilesSettings
     :ivar notifications: Spoken notification preferences.
     :vartype notifications: NotificationSettings
     :ivar logging: Log verbosity and retention.
@@ -543,6 +544,7 @@ class VoiSettings(_SettingsSection):
     agents: AgentsSettings = Field(default_factory=AgentsSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     audio: AudioSettings = Field(default_factory=AudioSettings)
+    files: FilesSettings = Field(default_factory=FilesSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
 
