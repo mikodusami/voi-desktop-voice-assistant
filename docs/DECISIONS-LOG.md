@@ -794,6 +794,95 @@ Verified time sources:
   contract and tests) / None
 - **Source:** Test run in this session.
 
+### D-028: Config GREEN, refactor and Phase 7 verification
+
+- **Timestamp (UTC):** 2026-12-02T05:50:22Z (`date -u`, after the
+  mutation run)
+- **Task/step:** T01, `src/voi/config.py` Phases 5 to 7, D-026 steps 7
+  to 13
+- **Status:** Approved (part of the D-026 batch; awaiting the Claude Code
+  and Gemini reviews)
+- **Decision:** `src/voi/config.py` is implemented, one function per
+  commit, then tidied. Every step ran the whole
+  `tests/unit/test_config.py` (419 tests) plus ruff check, ruff format
+  check and `mypy src tests`, all clean. Every remaining failure at each
+  step was `NotImplementedError` from a not-yet-implemented stub (JUnit
+  XML classification); no other failure occurred.
+- **Evidence:**
+  - GREEN progression:
+
+    | Step | Function | Commit | Passed | Failed (all `NotImplementedError`) |
+    |---|---|---|---|---|
+    | 7 | `ConfigError.__init__`, `__str__` | `d3d0b6d` | 244 | 175 |
+    | 8 | `default_config_path` | `9bf5c3a` | 248 | 171 |
+    | 9 | `_read_config_bytes` | `6371bec` | 297 | 122 |
+    | 10 | `_parse_toml` | `206d423` | 318 | 101 |
+    | 11 | `_problems_from_validation_error` | `4b896b3` | 336 | 83 |
+    | 12 | `load_settings` | `f7d42a7` | 419 | 0 |
+    | 13 | Refactor (no behaviour change) | `5cbee43` | 419 | 0 |
+
+  - Refactor (`5cbee43`): the duplicated "could not be read" text became
+    the private constant `_UNREADABLE`; the two location-formatting
+    branches in `_problems_from_validation_error` share one join; the
+    `_read_config_bytes` docstring now says that an `OSError` from closing
+    the descriptor also maps to "could not be read", which is what the
+    nested `try`/`finally` inside `try`/`except OSError` does.
+  - Phase 7: `.venv/bin/pytest --cov=voi --cov-branch
+    --cov-report=term-missing` gives 419 passed; `src/voi/config.py`
+    139 statements, 26 branches, **100% line and branch coverage**, total
+    100%; the `fail_under = 90` gate passes.
+  - Mutation spot-check (each applied alone to the committed file, whole
+    test file run, then restored with `git checkout -- src/voi/config.py`;
+    the tree was clean afterwards):
+
+    | Mutation | Result |
+    |---|---|
+    | R1 catch only `PermissionError` on open | caught (2 failed) |
+    | R2 close only on success (leak when `fstat`/`read` raise) | caught (3 failed) |
+    | R3 `os.read(fd, 16 * MAX_CONFIG_BYTES)` | caught (15 failed) |
+    | R4 single `os.read` call | caught (7 failed) |
+    | R5 unanchored TOML position regex | caught (2 failed) |
+    | M6 drop `include_input=False` | **survived** |
+    | M7 remove `os.close` from `finally` | caught (8 failed) |
+    | M8 catch `ValueError` before `TOMLDecodeError` | caught (22 failed) |
+    | M9 drop the dangling-ancestor check | caught (4 failed) |
+    | M10 raise `ConfigError` inside the `except` block | caught (6 failed) |
+    | M11 loop bound `total < MAX` instead of `<= MAX` | caught (1 failed: 4096-byte short reads of a MAX+1 file) |
+    | M12 skip the `lexists` broken-link check | caught (2 failed) |
+
+    M6 survives because the problems are built only from `loc`, `type`
+    and `msg`, so dropping `include_input=False` changes no observable
+    output. The option is defence in depth against a future formatter
+    that reads more fields. No test was added in this step; a test would
+    have to inspect the `errors()` call itself.
+  - Observed behaviour (Python 3.12.14, pydantic 2.14.4, macOS):
+    - `tomllib` reports `Cannot declare ('(at line 77, column 88)',) twice
+      (at line 2, column 27)`; only the anchored suffix gives 2/27.
+    - `x = ` gives `Invalid value (at end of document)`, which has no
+      line/column suffix, so the problem is `invalid TOML syntax`.
+    - `os.open` on a self-referencing link raises plain `OSError` with
+      `ELOOP`.
+    - For a path under a dangling parent link, `os.open` raises
+      `FileNotFoundError`, `os.path.lexists(path)` is `False`, and
+      `os.path.islink(parent)` is `True` with `os.path.exists(parent)`
+      `False`.
+    - A 4,000-digit integer against `le=86400` gives
+      `Input should be less than or equal to 86400`, without echoing the
+      input.
+  - Test-design note: the `os.read`/`os.fstat` wrappers in the tests patch
+    the attributes of the `os` module, which is the same object as
+    `voi.config.os`. Patching through `voi.config.os` by name would have
+    failed during RED, when `voi.config` did not yet import `os`.
+- **Rationale:** Phases 5 to 7 require one behaviour per step, passing
+  tests, clean linting and typing, and evidence that the tests detect
+  known faults.
+- **Alternatives considered:** Adding a test for M6 (deferred: out of
+  scope for a refactor step, which must not change tests).
+- **Affected files:** `src/voi/config.py` (steps 7 to 13);
+  `docs/DECISIONS-LOG.md` (this entry).
+- **Supersedes / Superseded by:** None / None
+- **Source:** Test, coverage and mutation runs in this session.
+
 ---
 
 ## Open items
@@ -820,3 +909,5 @@ Resolved items stay listed with the entry that resolved them.
   Resolved by D-022 step 10 (`70f87f4`).
 - Raising the Claude session ceiling above 2 (ADR-21): open until the F4
   concurrency probe passes (`docs/FEASIBILITY.md`).
+- Surviving mutant M6 (D-028): dropping `include_input=False` is not
+  detected by any test. Decide in review whether a test is wanted.
