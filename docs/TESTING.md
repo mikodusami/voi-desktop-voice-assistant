@@ -31,7 +31,7 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 
 | Gate | Evidence | Status |
 |---|---|---|
-| Voice and wake | F1 provider, 2026-12-02: 3 of 3 real `gemini-3.8-live` runs with generated speech passed (answer about 1.2 s after speech ended; interruption; tool call). Real microphone, speaker and barge-in time not tested. Wake: synthetic speech only (D-035). Log D-041 | PARTIAL |
+| Voice and wake | F1 provider, 2026-12-02: 3 of 3 real `gemini-3.8-live` runs with generated speech passed (answer about 1.2 s after speech ended; interruption; tool call). Real microphone, 2026-12-02: the developer held one spoken conversation of several turns through `voi start --foreground` (D-043). Echo without headphones and barge-in time not tested. Wake: synthetic speech only (D-035). Log D-041 | PARTIAL |
 | Claude and cancellation | Pending | NOT RUN |
 | Three assignments and ongoing voice | Pending | NOT RUN |
 | Context and source-backed report | Pending | NOT RUN |
