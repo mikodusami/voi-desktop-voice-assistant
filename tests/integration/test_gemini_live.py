@@ -3,7 +3,7 @@
 Deselected by default because it uses the network, the Keychain and paid API
 credit. It uses neither the microphone nor the speaker. Run it with::
 
-    uv run pytest -m real_provider -s
+    VOI_SPEND_MONEY=yes uv run pytest -m real_provider -s
 
 Set ``VOI_TEST_MODEL`` to try another model.
 """
