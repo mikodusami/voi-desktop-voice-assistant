@@ -15,6 +15,7 @@ import pytest
 from pydantic import SecretStr
 from typer.testing import CliRunner
 
+from voi.audio.mic_check import MicrophoneLevel
 from voi.cli import app as app_module
 from voi.cli.diagnostics import DoctorEnvironment
 from voi.config import VoiSettings, default_config_path, load_settings
@@ -238,6 +239,31 @@ def test_start_refuses_a_broken_database(monkeypatch: pytest.MonkeyPatch) -> Non
 
     assert result.exit_code == 1
     assert "cannot open database" in result.output
+
+
+def test_mic_check_compares_microphones(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every microphone gets a verdict, and the loudest is recommended."""
+    peaks: dict[str, int | None] = {"Headset": 0, "Desk": 9000, "Gone": None}
+    monkeypatch.setattr(
+        app_module,
+        "list_microphones",
+        lambda: tuple((name, name == "Headset") for name in peaks),
+    )
+    monkeypatch.setattr(
+        app_module,
+        "measure",
+        lambda name, _audio: MicrophoneLevel(name, peaks[name]),
+    )
+
+    result = CliRunner().invoke(app_module.app, ["mic-check"])
+
+    assert result.exit_code == 0
+    assert "Headset (system default)" in result.output
+    assert 'input_device = "Desk"' in result.output
+    peaks["Desk"] = 0
+    silent = CliRunner().invoke(app_module.app, ["mic-check"])
+    assert silent.exit_code == 1
+    assert "Privacy & Security" in silent.output
 
 
 def test_emergency_stop_reports_failure() -> None:
