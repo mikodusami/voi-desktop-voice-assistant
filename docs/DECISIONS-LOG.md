@@ -7,7 +7,8 @@ sessions. It lets Claude Code and future contributors see what was decided,
 when, why, which alternatives were rejected, and which files were affected.
 
 It complements `docs/DECISIONS.md`, which holds the architecture ADR table
-(ADR-01 to ADR-16) and the "Resolved inconsistencies" list. This log does not
+(ADR-01 to ADR-21 as of D-025; ADR-19 is superseded by ADR-21) and the
+"Resolved inconsistencies" list. This log does not
 replace ADRs. An entry marked **ADR candidate** changes a specification
 contract and still needs an ADR in `docs/DECISIONS.md`, added as a separate
 approved step.
@@ -515,7 +516,7 @@ Verified time sources:
 - **Affected files:** `src/voi/config.py`, `tests/unit/test_config.py`,
   `docs/DECISIONS.md` (ADRs in D-022 step 9).
 - **Supersedes / Superseded by:** None (resolves the pending parts of
-  D-014, D-016, D-017 and D-019) / None
+  D-014, D-016, D-017 and D-019) / D-025 (item 1 session ceiling only)
 - **Source:** Developer approval message.
 
 ### D-022: Approve a 10-step single-file batch
@@ -603,6 +604,137 @@ Verified time sources:
   D-011, 119 pass / 79 fail, which was for the old contract) / None
 - **Source:** Test run in this session.
 
+### D-024: D-022 batch complete; explanation of commit `3de5d38`
+
+- **Timestamp (UTC):** recorded 2026-12-02T05:44:30Z (`date -u`); the
+  last D-022 step was committed at 2026-12-02T05:26:09Z (`70f87f4`).
+- **Task/step:** T01, D-022 batch
+- **Status:** Approved (record of completed work)
+- **Decision:** All ten D-022 steps are complete. Step-to-commit mapping
+  (commit times UTC):
+
+  | D-022 step | File | Commit | Time |
+  |---|---|---|---|
+  | 1 | `docs/DECISIONS-LOG.md` | `a03b211` | 05:14:21Z |
+  | 2 | `src/voi/config.py` | `91a34d2` | 05:16:37Z |
+  | 3 | `tests/unit/test_config.py` | `abfe37f` | 05:24:17Z |
+  | 4 | `src/voi/py.typed` | `8082c4d` | 05:24:26Z |
+  | 5 | `docs/DECISIONS-LOG.md` (D-023, RED) | `8f9a5f9` | 05:25:25Z |
+  | 6 | `.env.example` | `e454338` | 05:25:31Z |
+  | 7 | `pyproject.toml` | `540df10` | 05:25:44Z |
+  | 8 | `requirements.md` (deleted) | `28bffed` | 05:25:47Z |
+  | 9 | `docs/DECISIONS.md` (ADR-17 to ADR-20) | `877bf42` | 05:26:04Z |
+  | 10 | `AGENTS.md` | `70f87f4` | 05:26:09Z |
+
+  Commit `3de5d38` (2026-12-02T05:14:48Z) is not part of the batch plan.
+  It was made unexpectedly, under the developer's identity, with the
+  placeholder title "Implement feature X to enhance user experience and
+  fix bug Y in module Z". It adds the old-contract
+  `tests/unit/test_config.py` (1,829 lines, written before the D-013 to
+  D-021 revisions). Commit `abfe37f` then replaced that file with the
+  revised tests. `3de5d38` is left unreworded: rewriting it would change
+  every later hash, and this log and the review cite those hashes.
+- **Rationale:** The batch needs a verifiable record, and the history
+  should explain the stray commit instead of hiding it.
+- **Alternatives considered:** Rewording or squashing `3de5d38` with an
+  interactive rebase (rejected: it rewrites cited hashes).
+- **Affected files:** `docs/DECISIONS-LOG.md` (this entry only).
+- **Supersedes / Superseded by:** None / None
+- **Source:** `git log`; D-022.
+
+### D-025: Second independent review accepted
+
+- **Timestamp (UTC):** recorded 2026-12-02T05:44:30Z (`date -u`); the
+  developer accepted the review on or before
+  2026-12-02T05:40:03Z (commit `9c375f7`, the first change it caused).
+- **Task/step:** T01, `src/voi/config.py` and `tests/unit/test_config.py`
+- **Status:** Approved by developer. **ADR candidate**, recorded as
+  ADR-21 (commit `2269ee1`).
+- **Decision:** The developer accepted review 2 (Claude Code) with these
+  decisions:
+  1. Claude session ceiling: `max_concurrent_sessions` `le=2`, not 3, until
+     the F4 concurrency probe passes. `docs/LLD.md` section 2 says
+     "2 Claude sessions" and ROADMAP allows more "only after capacity
+     validation". ADR-19's claim that 3 matches LLD section 2 was wrong.
+  2. Ceilings that keep the remaining numbers finite and sane (they do not
+     tune behaviour): `default_task_timeout_seconds` `le=86400`,
+     `attempt_timeout_seconds` `le=86400`, `inactivity_timeout_seconds`
+     `le=3600`, `consolidation_window_seconds` `le=60` (LLD section 11:
+     maximum deferral about 60 s), `retention_days` `le=3650`,
+     `max_turns` `le=500`.
+  3. A dangling symbolic link among the ancestors of the configuration
+     path (for example `Voi/` pointing to an unmounted drive) raises
+     `ConfigError` with the fixed text
+     `a parent of the configuration path is a broken symbolic link`. Only
+     a path with no directory entry and no dangling ancestor link returns
+     the defaults.
+  4. `ConfigError` is picklable and copyable: `__init__` calls
+     `super().__init__(path, problems_tuple)` so `args == (path, problems)`,
+     and formatting moves to `__str__`. `pickle` round trips and
+     `copy.copy` preserve `path`, `problems` and `str()`.
+  5. The two duplicate `_LOAD_FAILURES` tests are merged, keeping all
+     coverage.
+  Test gaps to close, each a broken implementation that passed all 369
+  earlier tests: catching only `PermissionError` (closed by a symlink-loop
+  test, `ELOOP`); leaking the descriptor when `os.fstat` or `os.read`
+  raises; reading far more than `MAX_CONFIG_BYTES + 1`; a single `os.read`
+  call truncating on a short read; taking the TOML position from anywhere
+  in the message (closed by a table named `"(at line 77, column 88)"`).
+  Contract wording added: `_read_config_bytes` reads in a loop until end
+  of file or until more than `MAX_CONFIG_BYTES` bytes have been read, and
+  the bytes already read plus the bytes requested never exceed
+  `MAX_CONFIG_BYTES + 1`; the TOML position comes only from the trailing
+  `(at line L, column C)` (anchored pattern). Interpretation recorded:
+  "never requests more than `MAX_CONFIG_BYTES + 1` bytes in total" is
+  enforced as "bytes already read plus bytes requested never exceed
+  `MAX_CONFIG_BYTES + 1`" on every `os.read` call. A literal sum of all
+  requested lengths cannot stay within the budget for a correct loop that
+  needs a final end-of-file read or meets short reads.
+  Low items: the stale ADR range in this file's header, finished open
+  items still listed as scheduled, no entry recording D-022 completion
+  (D-024), an explanation of `3de5d38` (D-024), and setting
+  `asyncio_default_fixture_loop_scope` in its own step.
+  Accepted preference: exact Pydantic message assertions are acceptable
+  because `uv.lock` pins pydantic.
+- **Rationale:** Review evidence: a 4,000-digit timeout loaded and then
+  overflowed float conversion, and `retention_days = 999999999999`
+  overflowed `timedelta`. The gap tests make each known broken variant
+  fail. A dangling `Voi` link is a misconfiguration; falling back to
+  defaults would silently ignore the user's settings.
+- **Alternatives considered:** Keeping the session ceiling at 3 (rejected:
+  contradicts LLD section 2 before F4 evidence); no ceilings on
+  non-capacity numbers (rejected: overflow evidence); treating a dangling
+  parent link as a first run (rejected: fails open).
+- **Affected files:** `src/voi/config.py` (`9c375f7`),
+  `tests/unit/test_config.py` (`70fd17c`), `docs/DECISIONS.md`
+  (`2269ee1`), `pyproject.toml` (a later step).
+- **Supersedes / Superseded by:** D-021 item 1 (session ceiling 3) and
+  ADR-19 / None
+- **Source:** Developer message containing review 2.
+
+### D-026: Approve a 20-step batch including GREEN
+
+- **Timestamp (UTC):** recorded 2026-12-02T05:44:30Z (`date -u`); the
+  developer approved the batch on or before 2026-12-02T05:40:03Z (commit
+  `9c375f7`, its first step).
+- **Task/step:** T01
+- **Status:** Approved
+- **Decision:** The developer pre-approved 20 sequential single-file
+  steps, each committed separately. Unlike D-022, the batch includes test
+  execution and implementation (GREEN), one function per step, followed
+  by REFACTOR and Phase 7 verification of `src/voi/config.py` and then
+  the doctor/diagnostics work. Claude Code and Gemini review the work
+  independently after each few steps. This pre-approval plus those
+  reviews replaces the developer's separate review of the test file
+  before GREEN.
+- **Rationale:** The contract and tests have had two independent reviews;
+  two reviewers after every few steps keep the human review loop while
+  letting GREEN proceed.
+- **Alternatives considered:** Approving each GREEN step separately.
+- **Affected files:** The files of the 20 steps.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer approval message.
+
 ---
 
 ## Open items
@@ -613,8 +745,8 @@ Resolved items stay listed with the entry that resolved them.
 - D-008: location of diagnostics (`src/voi/cli/diagnostics.py` per comp12
   section 17, or elsewhere), decided at the doctor step.
 - D-011: add `src/voi/py.typed` (or set `mypy_path`), and revise
-  `tests/unit/test_config.py` after the contract revision. Scheduled as
-  D-022 steps 3 and 4.
+  `tests/unit/test_config.py` after the contract revision. Resolved by
+  D-022 steps 3 and 4 (`abfe37f`, `8082c4d`; see D-024).
 - D-014: exact redaction wording for problems and TOML syntax errors.
   Resolved by D-021 (items 4 and 5).
 - D-016: whether a valid symlink to a regular file is allowed. Resolved by
@@ -623,6 +755,9 @@ Resolved items stay listed with the entry that resolved them.
   recorded in `docs/DECISIONS.md`). Resolved by D-021 (item 1).
 - ADR entries in `docs/DECISIONS.md` for the ADR candidates: D-009
   (departures from the comp12 sample config) and D-013 (cross-field limits
-  moved to runtime). Scheduled as D-022 step 9.
+  moved to runtime). Resolved by D-022 step 9 (`877bf42`, ADR-17 to
+  ADR-20). ADR-19 is superseded by ADR-21 (`2269ee1`, D-025).
 - Whether `AGENTS.md` should reference this log so Claude Code reads it.
-  Scheduled as D-022 step 10.
+  Resolved by D-022 step 10 (`70f87f4`).
+- Raising the Claude session ceiling above 2 (ADR-21): open until the F4
+  concurrency probe passes (`docs/FEASIBILITY.md`).
