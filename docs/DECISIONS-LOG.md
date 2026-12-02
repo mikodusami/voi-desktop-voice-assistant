@@ -1088,6 +1088,40 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message ("start T03").
 
+### D-035: Drop Picovoice; record ADR-22 to ADR-25
+
+- **Timestamp (UTC):** recorded 2026-12-02T15:21:01Z (`date -u`)
+- **Task/step:** T01/T02 (wake engine) and T03 (ADRs)
+- **Status:** Approved. The wake engine and the wake phrase stay Pending
+  until F2.
+- **Decision:** Picovoice is removed from the specifications, `.env.example`
+  and the `voi doctor` credential checks. Candidates, in test order, are
+  Apple SpeechAnalyzer (the developer's preference), sherpa-onnx and
+  openWakeWord. ADR-22 records this; ADR-23 to ADR-25 record the D-034
+  choices.
+- **Evidence:** Offline transcription of macOS `say` clips on macOS 26.6.2
+  with the en_US models already installed; no microphone and no download.
+  - "Hey Voi" (spoken as "Voy"): "Hey boy" in 6 of 6 voices, with
+    SpeechTranscriber and DictationTranscriber. Contextual strings changed
+    nothing.
+  - "Okay Voi" and "Hello Voi": "boy" in 4 of 4 voices each.
+  - "Hey Voyager": correct in 4 of 4 with SpeechTranscriber, 2 of 4 with
+    DictationTranscriber. "Hey Voice": correct in 2 of 4 with
+    SpeechTranscriber.
+  Synthetic speech does not predict results for the developer's voice. Live
+  microphone, false triggers, CPU and battery were not tested.
+- **Rationale:** Picovoice's FAQ offers no plan for personal or
+  non-commercial use, and third-party reports say the free tier ended.
+- **Alternatives considered:** Keep Porcupine as a candidate (rejected: no
+  confirmed access).
+- **Affected files:** `docs/DECISIONS.md`, `docs/ARCHITECTURE.md`,
+  `docs/FEASIBILITY.md`, `README.md`, `.env.example`,
+  `src/voi/cli/diagnostics.py`, `src/voi/cli/app.py`,
+  `tests/unit/test_diagnostics.py`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None (ADR-08 is superseded by ADR-22) /
+  None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
