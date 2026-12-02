@@ -1,10 +1,9 @@
 """The ``voi`` command: Voi's administrative terminal interface.
 
 It provides ``voi doctor``, ``voi version`` (T01), ``voi emergency-stop``,
-``voi emergency-reset`` (T05), ``voi start --foreground`` and ``voi mic-check``
-(T06). The other
-commands in comp12 section 10 are added by the tasks that implement their
-behaviour, so no command here is a placeholder.
+``voi emergency-reset`` (T05), ``voi start --foreground``, ``voi mic-check`` and
+``voi choose-mic`` (T06). The other commands in comp12 section 10 are added by
+the tasks that implement their behaviour, so no command here is a placeholder.
 
 .. important::
 
@@ -42,14 +41,17 @@ from voi.cli.diagnostics import (
     has_failures,
     run_diagnostics,
 )
+from voi.cli.settings_file import save_microphone
 from voi.config import ConfigError, default_config_path, load_settings
 from voi.memory.database import DatabaseError, default_database_path
 from voi.memory.state_store import StateStore
 from voi.security.credentials import CredentialError, read_credential
 from voi.security.engine import PermissionEngine
+from voi.security.files import FileAccessError
 
 __all__ = [
     "app",
+    "choose_mic",
     "doctor",
     "emergency_reset",
     "emergency_stop",
@@ -185,8 +187,45 @@ def mic_check() -> None:
         typer.echo("Settings > Privacy & Security > Microphone, then reopen it.")
         raise typer.Exit(code=1)
     best = max(heard, key=lambda level: level.peak or 0)
-    typer.echo(f"Loudest: {best.name}. To use it, put this in config.toml:")
-    typer.echo(f'[audio]\ninput_device = "{best.name}"')
+    typer.echo(f"Loudest: {best.name}. To use it, run: voi choose-mic")
+
+
+@app.command("choose-mic")
+def choose_mic() -> None:
+    """Pick the microphone Voi listens to, then try it.
+
+    \f
+
+    :raises typer.Abort: If the user leaves without choosing.
+    :raises typer.Exit: With code 1 if the choice cannot be saved or the
+        microphone does not hear the user. In the second case it stays saved.
+
+    :side effects: Saves the choice in the configuration file, then opens that
+        microphone for three seconds. Nothing heard is stored or sent.
+    """
+    path = default_config_path(Path.home())
+    try:
+        current = load_settings(path).audio.input_device
+        names = ["default", *(name for name, _ in list_microphones())]
+        for number, name in enumerate(names):
+            label = "Same as the Mac (System Settings > Sound)" if not number else name
+            typer.echo(f"  {number}. {label}{'  <- now' if name == current else ''}")
+        numbers = {str(number): name for number, name in enumerate(names)}
+        while (answer := typer.prompt("Type a number").strip()) not in numbers:
+            typer.echo(f"Please type a number from 0 to {len(names) - 1}.")
+        chosen = numbers[answer]
+        save_microphone(path, chosen)
+    except (AudioUnavailableError, ConfigError, FileAccessError) as error:
+        typer.echo(f"Nothing was changed: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo("Saved. Now talk for three seconds. Nothing is recorded or sent.")
+    level = measure(chosen, SoundDeviceBackend(chosen, "default"))
+    typer.echo(f"Result: {describe(level)}")
+    if not level.hears:
+        typer.echo("Try another number: voi choose-mic. If none work, allow your")
+        typer.echo("terminal app in System Settings > Privacy & Security > Microphone.")
+        raise typer.Exit(code=1)
+    typer.echo("Ready. Run: voi start --foreground")
 
 
 @app.command()

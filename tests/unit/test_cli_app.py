@@ -259,11 +259,73 @@ def test_mic_check_compares_microphones(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert result.exit_code == 0
     assert "Headset (system default)" in result.output
-    assert 'input_device = "Desk"' in result.output
+    assert "Loudest: Desk. To use it, run: voi choose-mic" in result.output
     peaks["Desk"] = 0
     silent = CliRunner().invoke(app_module.app, ["mic-check"])
     assert silent.exit_code == 1
     assert "Privacy & Security" in silent.output
+
+
+@pytest.fixture
+def two_microphones(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Offer a deaf and a working microphone, and return what was listened to."""
+    tried: list[str] = []
+
+    def listen(name: str, _audio: object) -> MicrophoneLevel:
+        """Hear speech only on the desk microphone."""
+        tried.append(name)
+        return MicrophoneLevel(name, 9000 if name == "Desk" else 0)
+
+    monkeypatch.setattr(
+        app_module, "list_microphones", lambda: (("Headset", True), ("Desk", False))
+    )
+    monkeypatch.setattr(app_module, "measure", listen)
+    return tried
+
+
+def test_choose_mic_saves_and_tries_the_choice(two_microphones: list[str]) -> None:
+    """Out-of-range and non-numeric answers are asked again, and 0 goes back."""
+    _configure('[voice]\nmodel = "m"\n')
+    path = default_config_path(Path.home())
+
+    desk = CliRunner().invoke(app_module.app, ["choose-mic"], input="9\n-1\nx\n2\n")
+    assert desk.exit_code == 0
+    assert "hears you" in desk.output
+    assert load_settings(path).audio.input_device == "Desk"
+    assert load_settings(path).voice.model == "m"
+
+    again = CliRunner().invoke(app_module.app, ["choose-mic"], input="0\n")
+    assert "2. Desk  <- now" in again.output
+    assert load_settings(path).audio.input_device == "default"
+    assert two_microphones == ["Desk", "default"]
+
+
+def test_choose_mic_reports_a_deaf_choice(two_microphones: list[str]) -> None:
+    """A saved microphone that hears nothing is not called ready."""
+    result = CliRunner().invoke(app_module.app, ["choose-mic"], input="1\n")
+
+    assert result.exit_code == 1
+    assert "Saved." in result.output
+    assert "Privacy & Security" in result.output
+    assert "Ready" not in result.output
+    assert two_microphones == ["Headset"]
+
+
+def test_choose_mic_changes_nothing_without_a_valid_choice(
+    two_microphones: list[str],
+) -> None:
+    """Leaving the prompt or a broken file saves nothing and opens nothing."""
+    path = default_config_path(Path.home())
+    left = CliRunner().invoke(app_module.app, ["choose-mic"], input="")
+    assert (left.exit_code, path.exists()) == (1, False)
+
+    _configure(f"[audio\n{_CANARY}")
+    broken = CliRunner().invoke(app_module.app, ["choose-mic"], input="2\n")
+    assert broken.exit_code == 1
+    assert "Nothing was changed" in broken.output
+    assert _CANARY not in broken.output
+    assert path.read_text() == f"[audio\n{_CANARY}"
+    assert two_microphones == []
 
 
 def test_emergency_stop_reports_failure() -> None:

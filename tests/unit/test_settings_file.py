@@ -1,0 +1,131 @@
+"""Tests for :mod:`voi.cli.settings_file`."""
+
+import tomllib
+from pathlib import Path
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from voi.cli.settings_file import _with_microphone, save_microphone
+from voi.config import ConfigError, load_settings
+from voi.security.files import FileAccessError
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", '[audio]\ninput_device = "Desk"\n'),
+        (
+            '[voice]\nmodel = "m"',
+            '[voice]\nmodel = "m"\n\n[audio]\ninput_device = "Desk"\n',
+        ),
+        (
+            '[audio] # sound\nwake_word = "Hey"\ninput_device="Old"\n[voice]\n',
+            '[audio] # sound\nwake_word = "Hey"\ninput_device = "Desk"\n[voice]\n',
+        ),
+        (
+            '[audio]\n\n[voice]\nmodel = "m" # mine\n',
+            '[audio]\ninput_device = "Desk"\n\n[voice]\nmodel = "m" # mine\n',
+        ),
+        (
+            '# input_device = "x"\r\n[audio]\r\n# input_device = "y"\r\n',
+            '# input_device = "x"\r\n[audio]\r\ninput_device = "Desk"\n'
+            '# input_device = "y"\r\n',
+        ),
+    ],
+    ids=["empty", "no-section", "replace", "add", "comments"],
+)
+def test_only_the_microphone_changes(tmp_path: Path, before: str, after: str) -> None:
+    """Comments and other settings survive, byte for byte."""
+    path = tmp_path / "config.toml"
+    path.write_bytes(before.encode())
+
+    save_microphone(path, "Desk")
+
+    assert path.read_bytes() == after.encode()
+    assert load_settings(path).audio.input_device == "Desk"
+
+
+def test_first_run_creates_a_private_folder(tmp_path: Path) -> None:
+    """No folder or file is needed beforehand, and saving again replaces."""
+    path = tmp_path / "Application Support" / "Voi" / "config.toml"
+
+    save_microphone(path, "Café iPhone")
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    assert load_settings(path).audio.input_device == "Café iPhone"
+    save_microphone(path, "default")
+    assert path.read_text() == '[audio]\ninput_device = "default"\n'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'audio.input_device = "Old"\n',
+        'audio = { input_device = "Old" }\n',
+        '["audio"]\ninput_device = "Old"\n',
+        '[audio]\nwake_word = """\ninput_device = 1\n"""\n',
+        '[voice]\nmodel = """\n[audio]\n"""\n',
+        '[audio]\ninput_device = """\nOld"""\n',
+    ],
+    ids=["dotted", "inline", "quoted", "in-value", "header-in-value", "multiline"],
+)
+def test_unusual_layout_is_left_alone(tmp_path: Path, content: str) -> None:
+    """A valid file that a line edit would damage is refused unchanged."""
+    path = tmp_path / "config.toml"
+    path.write_text(content)
+    load_settings(path)
+
+    with pytest.raises(FileAccessError, match="cannot edit safely"):
+        save_microphone(path, "Desk")
+
+    assert path.read_text() == content
+
+
+def test_invalid_file_and_name_are_refused(tmp_path: Path) -> None:
+    """A broken file is reported, and a blank name is never stored."""
+    path = tmp_path / "config.toml"
+    with pytest.raises(FileAccessError):
+        save_microphone(path, "  ")
+    assert not path.exists()
+
+    path.write_text("[audio\n")
+    with pytest.raises(ConfigError):
+        save_microphone(path, "Desk")
+    assert path.read_text() == "[audio\n"
+
+
+def test_symbolic_link_is_not_replaced(tmp_path: Path) -> None:
+    """A linked configuration file stays a link, and its target is untouched."""
+    target = tmp_path / "real.toml"
+    target.write_text("[audio]\n")
+    path = tmp_path / "config.toml"
+    path.symlink_to(target)
+
+    with pytest.raises(FileAccessError):
+        save_microphone(path, "Desk")
+
+    assert path.is_symlink()
+    assert target.read_text() == "[audio]\n"
+
+
+def test_folder_that_cannot_be_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure to create the folder is explained without a raw error."""
+
+    def refuse(*_args: object, **_options: object) -> None:
+        """Fail like a read-only disk."""
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "mkdir", refuse)
+    with pytest.raises(FileAccessError, match="could not be created"):
+        save_microphone(tmp_path / "Voi" / "config.toml", "Desk")
+
+
+@given(st.text(st.characters(exclude_characters="\x7f", exclude_categories=["Cs"])))
+def test_any_device_name_survives(name: str) -> None:
+    """Quotes, backslashes and line breaks in a name cannot add settings."""
+    assert tomllib.loads(_with_microphone("", name)) == {
+        "audio": {"input_device": name}
+    }
