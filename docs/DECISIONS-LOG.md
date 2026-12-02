@@ -1646,6 +1646,42 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message; `docs/LLD.md` section 11; test output.
 
+### D-052: T08 part 2: "Hey Voi", the pill and the private socket
+
+- **Timestamp (UTC):** recorded 2026-12-02T23:04:43Z (`date -u`)
+- **Task/step:** T08, branch `feat/t08-wake`
+- **Status:** Approved (developer: "approve swift design, ive added the key. dont cut
+  anything."). Final approval Pending.
+- **Decision:**
+  1. `macos/` holds the Swift app: wake listening, microphone and the floating pill.
+     `scripts/build_companion.sh` builds it from source and signs it for this Mac only.
+  2. `ipc/` holds the socket. Each capture has a number, so audio spoken before a mute
+     cannot arrive after it. This was added to the approved design.
+  3. `audio/companion.py` falls back to the usual microphone if the app is missing or
+     dies during a conversation.
+  4. The pill shows states derived from facts. `m` between conversations also turns
+     the wake phrase off.
+  5. The announcer never says a sentence that contains the wake phrase.
+  6. The app is always started with `open -g`. Started directly, macOS brought it to the
+     front; the focus test found this.
+  7. Scope: the developer does not want any planned feature cut.
+- **Evidence:** 1090 tests pass, 98% coverage. Six tests with real programs passed three
+  more times. The real app woke for "Hey Voi" in 6 of 6 voices about 1 s after the
+  audio began, handed over only the words after the phrase and ignored similar
+  sentences. Its own process used about 0.2 s of CPU in 20 s of silence and 45 MB;
+  Apple's recognition may use more in another process. All with generated speech.
+- **Not verified:** a real microphone or room, false wake-ups over time, battery use,
+  the macOS permission request, choosing a microphone in the app, full-screen apps,
+  echo without headphones, and the pill in a real conversation.
+- **Alternatives considered:** Opening a second microphone after the wake phrase
+  (rejected: it would miss the next words).
+- **Affected files:** `macos/`, `scripts/build_companion.sh`, `src/voi/ipc/`,
+  `src/voi/audio/`, `src/voi/runtime/`, `src/voi/voice/session.py`,
+  `src/voi/notifications/announcer.py`, `src/voi/config.py`, `src/voi/cli/app.py`,
+  `tests/`, `docs/`, `README.md`, `.gitignore`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message; test output.
+
 ---
 
 ## Open items
