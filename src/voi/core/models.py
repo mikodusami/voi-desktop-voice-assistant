@@ -79,6 +79,11 @@ Title = Annotated[str, StringConstraints(min_length=1, max_length=200, pattern=r
 Text = Annotated[str, StringConstraints(min_length=1, max_length=20_000, pattern=r"\S")]
 """Long non-blank text, bounded so that one record cannot grow without limit."""
 
+Folder = Annotated[
+    str, StringConstraints(min_length=2, max_length=4096, pattern=r"^/[^\x00]*$")
+]
+"""An absolute path, chosen by Voi and never by a model."""
+
 Constraints = Annotated[tuple[Text, ...], Field(max_length=50)]
 """Restrictions the user attached to an objective."""
 
@@ -180,6 +185,8 @@ class Task(Record):
     :ivar permission_grant_id: Grant assigned by the application. The grants
         table arrives with T05.
     :ivar context_id: Originating context. The context tables arrive with T10.
+    :ivar folder: The one folder this task is about. It never changes, so the task
+        cannot wander off to another one (R10.3).
 
     :invariant: ``RUNNING`` and ``CANCELLING`` have an active attempt.
     :invariant: ``QUEUED``, ``CANCELLED``, ``COMPLETED`` and ``FAILED`` have
@@ -202,6 +209,7 @@ class Task(Record):
     state_version: Positive = 1
     active_attempt_id: UUID | None = None
     redirect_pending: bool = False
+    folder: Folder | None = None
     created_at: UtcDatetime
     updated_at: UtcDatetime
     completed_at: UtcDatetime | None = None
@@ -344,6 +352,7 @@ class CreateTask(Record):
     constraints: Constraints = ()
     priority: TaskPriority = TaskPriority.NORMAL
     preferred_executor: Title | None = None
+    folder: Folder | None = None
 
 
 class ModifyTask(Record):
