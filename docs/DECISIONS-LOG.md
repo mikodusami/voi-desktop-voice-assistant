@@ -957,6 +957,72 @@ Verified time sources:
 - **Source:** Orchestrator plan for the first fast-mode batch, applying
   D-029.
 
+### D-031: Claude Code becomes the implementing agent
+
+- **Timestamp (UTC):** recorded 2026-12-02T14:55:52Z (`date -u`)
+- **Task/step:** Process; T01 onwards
+- **Status:** Approved (role change and copy). Pending: which copy is
+  authoritative, and who reviews at milestones.
+- **Decision:** Claude Code replaces Kiro as the implementing agent. The
+  developer asked for a Claude equivalent of `.kiro/`, created as:
+  - `.kiro/steering/*.md` -> `.claude/rules/*.md`
+  - `.kiro/specs/voi-mvp/*.md` -> `.claude/specs/voi-mvp/*.md`
+  - `.kiro/hooks/README.md` -> `.claude/hooks/README.md` (a setup note; no
+    hook is active)
+
+  Differences from the originals: Kiro `inclusion` frontmatter removed,
+  `.kiro/` paths repointed to `.claude/`, two "use Kiro" instructions in
+  `tasks.md` changed to Claude Code, and the hooks note rewritten for
+  Claude Code. Requirements and design are identical. `.kiro/` is
+  unchanged.
+- **Rationale:** Claude Code loads `.claude/rules/` in each session, as
+  Kiro does for `inclusion: always` steering. Keeping `.kiro/` preserves
+  the record of Kiro use that T14 and `docs/DEMO.md` refer to.
+- **Alternatives considered:** None recorded.
+- **Affected files:** `.claude/` (8 new files); `docs/DECISIONS-LOG.md`
+  (this entry).
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
+### D-032: Finish T01 in fast mode; authority and reviewer settled
+
+- **Timestamp (UTC):** recorded 2026-12-02T15:02:41Z (`date -u`)
+- **Task/step:** T01, diagnostics tests and CLI
+- **Status:** Approved; awaiting the Gemini end-of-T01 review
+- **Decision:**
+  1. `.claude/` is authoritative. `.kiro/` is kept only as the hackathon's
+     record of the original Kiro planning and is not updated. Links in
+     `README.md`, `AGENTS.md`, `docs/PRD.md` and `src/voi/__init__.py` now
+     point to `.claude/`. This settles the pending parts of D-031.
+  2. Gemini is the milestone reviewer. Claude Code writes the code, so it
+     does not review it.
+  3. The rest of T01 runs in fast mode. For permissions, process
+     supervision, emergency stop and agent containment, the design is shown
+     to the developer and approved before coding.
+  4. `src/voi/cli/app.py` provides only `voi doctor` and `voi version`.
+     Other comp12 section 10 commands arrive with the tasks that implement
+     them, so no placeholder command can appear to work.
+     `pretty_exceptions_show_locals` is explicitly `False` (R13.4).
+  5. Diagnostics stay in `src/voi/cli/diagnostics.py` (comp12 section 17).
+- **Evidence:** ruff check, ruff format check and `mypy src tests` clean;
+  522 tests passed; 100% line and branch coverage. `voi version` printed
+  `voi 0.1.0`. `voi doctor` exited 0 with 4 pass, 5 warn, 0 fail: the voice
+  model is unset, Claude is disabled, and the three credentials are not in
+  the Keychain. The Keychain search list is identical under the lookup's
+  minimal environment. A lookup of a credential that exists was not run
+  against the real Keychain, because none is stored yet.
+- **Rationale:** Commit `b27fca0` added `diagnostics.py` without tests,
+  which dropped coverage to 45% and failed the gate.
+- **Alternatives considered:** Placeholder commands for the rest of comp12
+  section 10 (rejected: they would misreport capability).
+- **Affected files:** `tests/unit/test_diagnostics.py`,
+  `src/voi/cli/app.py`, `tests/unit/test_cli_app.py`, `pyproject.toml`,
+  `.claude/rules/development.md`, `README.md`, `AGENTS.md`, `docs/PRD.md`,
+  `src/voi/__init__.py`, `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** D-029 (Claude Code as a milestone
+  reviewer only) / None
+- **Source:** Developer messages.
+
 ---
 
 ## Open items
@@ -965,7 +1031,8 @@ This section is a status list, not an entry, so it is updated in place.
 Resolved items stay listed with the entry that resolved them.
 
 - D-008: location of diagnostics (`src/voi/cli/diagnostics.py` per comp12
-  section 17, or elsewhere), decided at the doctor step.
+  section 17, or elsewhere), decided at the doctor step. Resolved by D-032
+  item 5.
 - D-011: add `src/voi/py.typed` (or set `mypy_path`), and revise
   `tests/unit/test_config.py` after the contract revision. Resolved by
   D-022 steps 3 and 4 (`abfe37f`, `8082c4d`; see D-024).
