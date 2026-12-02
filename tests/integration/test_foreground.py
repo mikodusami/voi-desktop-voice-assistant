@@ -1,0 +1,178 @@
+"""Tests for :mod:`voi.runtime.foreground` with fake audio and provider."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import pytest
+from fake_voice import FakeAudio, FakeProvider, eventually
+from store_builders import start
+
+from voi.memory.state_store import StateStore
+from voi.runtime.foreground import TOOLS, Foreground, load_instruction, typed_commands
+from voi.security.engine import PermissionEngine
+from voi.voice.provider import (
+    InputText,
+    OutputText,
+    ProviderError,
+    ToolCall,
+    TurnComplete,
+)
+
+pytestmark = pytest.mark.asyncio
+
+
+class Desk:
+    """A running foreground app that is typed at."""
+
+    def __init__(self, store: StateStore, *failures: ProviderError) -> None:
+        """Create the app."""
+        self.audio = FakeAudio()
+        self.provider = FakeProvider(*failures)
+        self.permissions = PermissionEngine(store)
+        self.shown: list[str] = []
+        self._typed: asyncio.Queue[str | None] = asyncio.Queue()
+        self.app = Foreground(
+            store,
+            self.provider,
+            self.audio,
+            self.permissions,
+            self.shown.append,
+            latch_seconds=0.005,
+        )
+
+    def type(self, line: str) -> None:
+        """Type one line."""
+        self._typed.put_nowait(line)
+
+    async def lines(self) -> AsyncIterator[str]:
+        """Yield typed lines."""
+        while (line := await self._typed.get()) is not None:
+            yield line
+
+    async def saw(self, text: str) -> None:
+        """Wait until a line containing ``text`` is shown."""
+        await eventually(lambda: any(text in line for line in self.shown))
+
+
+@asynccontextmanager
+async def desk(store: StateStore, *failures: ProviderError) -> AsyncIterator[Desk]:
+    """Yield a running app, then quit it."""
+    made = Desk(store, *failures)
+    running = asyncio.ensure_future(made.app.run(made.lines()))
+    try:
+        yield made
+    finally:
+        made.type("q")
+        async with asyncio.timeout(5):
+            await running
+    assert made.audio.push is None
+
+
+async def test_enter_opens_and_closes_the_microphone(store: StateStore) -> None:
+    """The microphone is open only between two presses of Enter."""
+    async with desk(store) as d:
+        await d.saw("Enter")
+        assert d.audio.push is None
+        d.type("\n")
+        await d.saw("connected")
+        assert d.audio.push is not None
+        d.provider.connections[0].emit(
+            InputText("hello "), OutputText("Hi "), OutputText("there."), TurnComplete()
+        )
+        await d.saw("Voi: Hi there.")
+        assert "You: hello" in d.shown
+        d.type("\n")
+        await d.saw("Conversation over (requested)")
+        assert d.audio.push is None
+        d.type("\n")
+        await eventually(lambda: len(d.provider.connections) == 2)
+
+
+async def test_mute_command(store: StateStore) -> None:
+    """``m`` closes and reopens the microphone, and other input is harmless."""
+    async with desk(store) as d:
+        d.type("m")
+        await d.saw("already closed")
+        d.type("\n")
+        await d.saw("connected")
+        d.type("M")
+        await d.saw("Muted")
+        assert d.audio.push is None
+        d.audio.broken = "microphone"
+        d.type("m")
+        await d.saw("Still muted")
+        d.audio.broken = ""
+        d.type("m")
+        await d.saw("Listening again")
+        d.type("what?")
+        await d.saw("Unknown command")
+
+
+async def test_tools_answer_with_stored_facts(store: StateStore) -> None:
+    """Tasks come from the database; anything else is refused."""
+    await start(store, title="Research")
+    async with desk(store) as d:
+        d.type("\n")
+        await d.saw("connected")
+        line = d.provider.connections[0]
+        line.emit(
+            ToolCall("1", "list_tasks"),
+            ToolCall("2", "run_shell"),
+            ToolCall("3", "list_tasks", {"path": "/etc"}),
+        )
+        await eventually(lambda: len(line.responses) == 3)
+
+        answers = dict(line.responses)
+        assert answers["1"] == {"tasks": [{"title": "Research", "status": "running"}]}
+        assert "error" in answers["2"]
+        assert "error" in answers["3"]
+
+
+async def test_model_can_end_the_conversation(store: StateStore) -> None:
+    """Saying goodbye returns Voi to standby."""
+    async with desk(store) as d:
+        d.type("\n")
+        await d.saw("connected")
+        d.provider.connections[0].emit(ToolCall("1", "end_conversation"))
+        await d.saw("Conversation over (requested)")
+
+
+async def test_emergency_stop_closes_audio_and_blocks_talking(
+    store: StateStore,
+) -> None:
+    """The latch works without the provider, and talking needs a reset."""
+    async with desk(store) as d:
+        d.type("\n")
+        await d.saw("connected")
+        await d.permissions.engage_emergency()
+        await d.saw("Emergency stop: the microphone")
+        await eventually(lambda: d.audio.push is None)
+        d.type("\n")
+        await d.saw("Emergency stop is active")
+        assert len(d.provider.connections) == 1
+
+
+async def test_failures_are_explained(store: StateStore) -> None:
+    """A refusal or missing hardware is shown, and the app keeps running."""
+    async with desk(store, ProviderError("no credit", retryable=False)) as d:
+        d.type("\n")
+        await d.saw("Conversation failed: no credit.")
+        d.audio.broken = "speaker"
+        d.type("\n")
+        await d.saw("Conversation failed: the speaker cannot be used.")
+        d.audio.broken = ""
+        d.type("\n")
+        await d.saw("connected")
+
+
+async def test_typed_commands_end_with_the_input() -> None:
+    """Lines are passed on until the terminal closes."""
+    lines = iter(["\n", "m\n", ""])
+    assert [line async for line in typed_commands(lambda: next(lines))] == ["\n", "m\n"]
+
+
+async def test_instruction_matches_the_offered_tools() -> None:
+    """The shipped instruction is readable and names a function that exists."""
+    assert "end_conversation" in load_instruction()
+    assert {tool["name"] for tool in TOOLS} == {"list_tasks", "end_conversation"}
