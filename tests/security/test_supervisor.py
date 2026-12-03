@@ -447,6 +447,28 @@ async def test_reused_pid_is_never_signalled(runner: Runner, strays: list[int]) 
 
 
 @pytest.mark.asyncio
+async def test_an_unknown_start_proves_nothing(
+    runner: Runner, strays: list[int]
+) -> None:
+    """Without a noted start, a live process may be ours or not.
+
+    It is never signalled, and never called ended while its group lives.
+    """
+    unknown = subprocess.Popen(  # noqa: ASYNC220, S603
+        [PYTHON, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    strays.append(unknown.pid)
+    await runner.supervisor._record(unknown.pid, None, runner.context)
+
+    assert not await runner.supervisor.stop_attempt(runner.context.attempt_id)
+    await asyncio.sleep(0.1)
+    assert unknown.poll() is None
+    unknown.kill()
+    unknown.wait()
+    assert await runner.supervisor.stop_attempt(runner.context.attempt_id)
+
+
+@pytest.mark.asyncio
 async def test_orphans_without_a_leader_are_reported_not_signalled(
     runner: Runner, strays: list[int]
 ) -> None:
