@@ -1851,6 +1851,40 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; test output.
 
+### D-059: Design of running tests and web research, written before coding
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:12:25Z (`date -u`)
+- **Task/step:** T09 part 2, branch `feat/t09-tests-research`
+- **Status:** Approved in advance (D-058 item 3).
+- **Decision:**
+  1. **Tests run as untrusted code.** They run on a copy of the folder, without protected
+     names, inside a macOS sandbox with no network at all. They may write only to the
+     room, and read only the room, the project's own installed packages, the language's
+     own folder and macOS system files. No Keychain, no other programs' signals.
+  2. **Voi chooses the command**, from two fixed templates: the project's own Python with
+     `-m pytest`, or Node with npm's `test` script. The model names only a folder ticket.
+     A project's npm script may use a shell; that shell is inside the sandbox. Voi still
+     offers no shell (R13.3).
+  3. **The verdict comes from the exit code**, never from the output's text.
+  4. **Research** asks Gemini with Google Search, not the live voice model. A report is
+     saved only if Google returned sources, and lists only those. No source, no report
+     (R08). Voi does not open the pages itself.
+  5. **Each kind of job has an allowance** (tools, servers, risk). A task's grant is cut
+     down to its executor's allowance and its folder. Research gets no folder at all.
+- **Accepted limits:** tests that need the network, a local server or secret files fail in
+  the sandbox, and Voi says so. Tests can use processor, memory and disk until the time
+  limit. A process that leaves the group and closes its output is not seen, but stays in
+  the sandbox.
+- **Cost note:** https://aistudio.google.com/docs/google-search (read 2026-12-02): 5,000
+  searches a month are free for Gemini 3 and newer, then $14 per 1,000; text is billed
+  as usual. No live call is made while building (D-050).
+- **Alternatives considered:** Running tests in the real folder (rejected: they could
+  change or delete it); letting tests use localhost (rejected: other programs listen
+  there).
+- **Affected files:** to be listed when built.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; R07, R08, R12, R13.
+
 ---
 
 ## Open items
