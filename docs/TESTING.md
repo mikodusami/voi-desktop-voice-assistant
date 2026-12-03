@@ -42,4 +42,5 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 | Visual companion (R17) | Indicator and private socket built: focus check, attacks on the socket and app exit pass on this Mac (D-052). Not seen in a real conversation. Panel with computer vitals: readings agree with macOS, focus stays put, 0% CPU hidden and 0.65% of one core open on this Mac after the redesign (D-055). Location permission, dragging and the close button not tried by hand. Mute and STOP controls are not built | PARTIAL |
 | Background browser (R18) | Planned for T17 | NOT RUN |
 | Model choice and cost (R19) | Planned for T18 | NOT RUN |
+| Review hardening (ADR-44) | 2026-12-03: 1,408 tests and all 20 free Mac tests pass (D-073). Headphone changes, sleep, locking by hand and the first microphone question not tried | PARTIAL |
 | Golden workflow | Pending | NOT RUN |
