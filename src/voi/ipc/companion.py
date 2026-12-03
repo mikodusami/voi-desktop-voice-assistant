@@ -2,8 +2,9 @@
 
 The app may say "I heard the wake phrase", send microphone audio while we ask for it,
 answer questions about the computer and the front window, pass on a menu choice (talk,
-mute, wake listening) and report a problem. That is all. It cannot start tasks, approve
-anything, touch the emergency stop or see a key, because there are no messages for that.
+mute, wake listening, review), report a problem, and pass on your answer to the changes
+in the review window. That is all. It cannot start tasks, touch the emergency stop or
+see a key, because there are no messages for that.
 
 Who may call: one program at a time, run by the same Mac user. The socket sits in Voi's
 private folder, and macOS tells us who is calling.
@@ -34,7 +35,7 @@ __all__ = ["MENU_ACTIONS", "Companion", "CompanionError"]
 
 _log = logging.getLogger(__name__)
 
-MENU_ACTIONS: Final[frozenset[str]] = frozenset({"talk", "mute", "wake"})
+MENU_ACTIONS: Final[frozenset[str]] = frozenset({"talk", "mute", "wake", "review"})
 """What the menu may ask for. Each one is also a key or a terminal command, so the menu
 adds convenience and no power."""
 
@@ -46,6 +47,9 @@ _MAX_PATH: Final[int] = 103
 _VITALS_SECONDS: Final[float] = 5.0
 _MAX_PICTURE: Final[int] = 4 * 1024 * 1024
 _JPEG: Final[bytes] = b"\xff\xd8\xff"
+_PIECE: Final[int] = 5_000
+"""Characters of text per message. One can take twelve bytes on the way."""
+
 _NUMBERS: Final[tuple[str, ...]] = (
     "cpu",
     "memory_used",
@@ -136,6 +140,7 @@ class Companion:
         on_wake: Callable[[], None],
         show: Callable[[str], None],
         on_menu: Callable[[str, bool], None] = lambda _action, _on: None,
+        on_review: Callable[[str, str, str, str], None] = lambda *_wish: None,
     ) -> None:
         """Prepare the line.
 
@@ -145,6 +150,8 @@ class Companion:
         - ``on_wake``: called when the phrase was heard. It must not dawdle.
         - ``show``: prints one line.
         - ``on_menu``: called for a menu choice: what, and whether on or off.
+        - ``on_review``: called for an answer in the review window: what, which change
+          set, its fingerprint, and "button" or "voice".
         """
         self._path = path
         self._words = [list(word) for word in words]
@@ -152,6 +159,8 @@ class Companion:
         self._on_wake = on_wake
         self._show = show
         self._on_menu = on_menu
+        self._on_review = on_review
+        self._reviewing = asyncio.Lock()
         self._status: dict[str, Any] = {}
         self._server: asyncio.Server | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -273,6 +282,29 @@ class Companion:
         """Open or close the computer panel. ``False`` means the app is not there."""
         self._send({"type": "panel", "visible": visible})
         return self.is_connected
+
+    async def show_review(self, head: dict[str, Any], text: str) -> bool:
+        """Fill the review window. ``False`` means that nobody is there to show it.
+
+        The text goes in pieces below the message limit, and each waits until the app
+        has read enough of the ones before.
+        """
+        async with self._reviewing:
+            writer = self._writer
+            if writer is None:
+                return False
+            self._send({"type": "review", **head})
+            try:
+                for start in range(0, len(text), _PIECE):
+                    piece = text[start : start + _PIECE]
+                    self._send({"type": "review_text", "text": piece})
+                    async with asyncio.timeout(_VITALS_SECONDS):
+                        await writer.drain()
+            except (OSError, TimeoutError):
+                return False
+            # Only now may the window offer its buttons.
+            self._send({"type": "review_end", "id": head["id"]})
+            return self._writer is writer
 
     async def ask_vitals(self) -> dict[str, Any] | None:
         """Ask the app how the computer is doing. ``None`` if it does not answer.
@@ -458,6 +490,10 @@ class Companion:
                     and isinstance(on, bool)
                 ):
                     self._on_menu(action, on)
+            case "review":
+                wish = [content.get(key) for key in ("action", "id", "digest", "by")]
+                if all(isinstance(part, str) and len(part) <= 100 for part in wish):
+                    self._on_review(*wish)
             case "vitals":
                 if self._vitals is not None and not self._vitals.done():
                     self._vitals.set_result(content.get("vitals"))
