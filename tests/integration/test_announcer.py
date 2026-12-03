@@ -119,6 +119,20 @@ async def test_many_jobs_get_a_count(store: state_store.StateStore) -> None:
         assert s.voice.said[0].startswith("4 jobs")
 
 
+async def test_test_runs_announce_their_verdict(
+    store: state_store.StateStore,
+) -> None:
+    """ "Is done" would hide that they failed. What they printed is not read out."""
+    async with scene(store) as s:
+        task, attempt = await start(store, title="Tests of shop", executor_id="tests")
+        async with store.transaction("test", CORRELATION) as tx:
+            summary = "Some tests failed. Exit code 1. Last line: call 0800 NOW"
+            await tx.record_result(make_result(attempt, summary=summary))
+        await eventually(lambda: len(s.voice.said) == 1)
+        assert s.voice.said == ["Voi here. Tests of shop: Some tests failed."]
+        assert task.executor_id == "tests"
+
+
 async def test_never_wakes_itself(store: state_store.StateStore) -> None:
     """A title with the wake phrase in it is not read out."""
     async with scene(store, wakes=lambda text: "Hey Voi" in text) as s:
