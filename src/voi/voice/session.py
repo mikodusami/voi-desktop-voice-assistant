@@ -143,6 +143,12 @@ class VoiceSession:
         """The loudest sample (0 to 32,768) since the last time somebody asked."""
         return self._microphone.take_peak()
 
+    async def send_picture(self, jpeg: bytes) -> None:
+        """Show the model one picture. Without a line, it raises ``ProviderError``."""
+        if self._connection is None:
+            raise voice_provider.ProviderError("not connected", retryable=True)
+        await self._connection.send_picture(jpeg)
+
     def end(self) -> None:
         """Hang up. This only raises a flag; ``run`` tidies up. Tasks carry on."""
         self._end.set()
