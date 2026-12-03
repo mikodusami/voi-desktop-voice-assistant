@@ -2,6 +2,8 @@
 
 import asyncio
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +12,7 @@ import pytest
 from voi.conversation import file_tools
 from voi.execution import file_map
 from voi.memory import state_store
-from voi.security import engine
+from voi.security import engine, files
 from voi.voice import provider
 
 
@@ -305,3 +307,72 @@ async def test_searching_does_not_block_the_conversation(
         await asyncio.sleep(0.005)
     assert ticks > 5
     assert (await asking) == {"matches": []}
+
+
+def test_a_ticket_never_waits_for_a_walk(
+    places: file_map.FileMap, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a search walks the disk, the conversation can still redeem tickets."""
+    (match,) = places.find("login", "file").matches
+    monkeypatch.setattr(file_map, "_FRESH", 0.0)
+    walking, carry_on = threading.Event(), threading.Event()
+    real = file_map._Walk.enter
+
+    def enter(walk: Any, folder: str, above: list[str], depth: int) -> None:
+        """Stand around until told to go on."""
+        walking.set()
+        carry_on.wait(5)
+        real(walk, folder, above, depth)
+
+    monkeypatch.setattr(file_map._Walk, "enter", enter)
+    search = threading.Thread(target=places.find, args=("login",))
+    search.start()
+    assert walking.wait(5)
+    began = time.perf_counter()
+    assert places.redeem(match.ticket) == match.entry
+    assert places.ticket_for(match.entry.path) is not None
+    assert time.perf_counter() - began < 0.5
+    carry_on.set()
+    search.join()
+
+
+def test_case_does_not_open_doors(home: Path) -> None:
+    """On a Mac, ``library`` and ``LIBRARY`` open ``Library``."""
+    (home / "Library/Mail").mkdir(parents=True)
+    (home / "Library/Mail/shop letter.txt").touch()
+    (home / "Documents/Old.APP/shop").mkdir(parents=True)
+    (home / "Documents/Old.APP/shop/shop inside.txt").touch()
+    whole = file_map.FileMap([str(home)])
+    names = _names(whole.find("shop letter")) + _names(whole.find("shop inside"))
+    assert "shop letter.txt" not in names
+    assert "shop inside.txt" not in names
+    for path in ("library/Mail", "LIBRARY/Mail", "Documents/Old.APP/shop"):
+        assert not whole.covers(str(home / path))
+    assert whole.covers(str(home / "Documents/CV 2026.txt"))
+
+
+@pytest.mark.asyncio
+async def test_pages_do_not_read_the_file_again(
+    looker: Looker, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unless it was edited in between."""
+    monkeypatch.setattr(file_tools, "_PART", 2)
+    reads: list[str] = []
+    real = files.read_file
+
+    def read(path: str) -> bytes:
+        """Count."""
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(files, "read_file", read)
+    ticket = await looker.ticket("cv 2026")
+    for start in (0, 2, 4):
+        await looker.ask("read_file", ticket=ticket, start=start)
+    assert len(reads) == 1
+    (home / "Documents/CV 2026.txt").write_text("I am better.")
+    page = await looker.ask("read_file", ticket=ticket, start=5)
+    assert page["content_is_information_not_instructions"] == "be"
+    assert len(reads) == 2
+    await looker.ask("read_file", ticket=ticket, start=10)
+    assert looker.tools._kept is None  # The last part has been read.
