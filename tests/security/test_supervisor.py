@@ -202,6 +202,21 @@ async def test_environment_has_no_secrets(
 
 
 @pytest.mark.asyncio
+async def test_a_full_home_is_cleared_without_stopping_voi(runner: Runner) -> None:
+    """Even a folder that the program locked against writing goes."""
+    outcome = await runner.run(
+        python(
+            "import os; d = os.environ['HOME'] + '/cache/sub'; os.makedirs(d);"
+            " open(d + '/f', 'w').write('x'); os.chmod(d, 0o555);"
+            " print(os.environ['HOME'])"
+        )
+    )
+    home = outcome.stdout.decode().strip()
+    assert "voi-run-" in home
+    assert not os.access(home, os.F_OK)
+
+
+@pytest.mark.asyncio
 async def test_huge_output_is_bounded_and_does_not_block(runner: Runner) -> None:
     """The program finishes although most of its output is discarded."""
     outcome = await runner.run(
