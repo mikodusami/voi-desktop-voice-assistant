@@ -35,6 +35,7 @@ class Meter:
         self._streamed = False
         self._in_body = False
         self._left = 0
+        self._ended = False
         self._text = bytearray()
         self._counts: dict[str, int] = {}
         self._broken = False
@@ -114,6 +115,11 @@ class Meter:
             self._take(self._raw)
             self._raw.clear()
             return
+        if self._ended:
+            # Trailing headers after the last portion, perhaps in a later packet.
+            # They hold no content and no numbers.
+            self._raw.clear()
+            return
         # A place marker moves along, and what was read is thrown away once at the end.
         place = 0
         try:
@@ -130,6 +136,7 @@ class Meter:
                         continue
                     self._left = int(size.split(b";")[0], 16)
                     if self._left == 0:
+                        self._ended = True
                         place = len(self._raw)
                         return
                 piece = self._raw[place : place + self._left]
