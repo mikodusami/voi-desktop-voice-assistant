@@ -384,7 +384,10 @@ def _name(rung: config.Rung) -> str:
 
 
 def _fixed(model: str, known: Sequence[config.Rung]) -> config.Rung:
-    """Return the rung for a model the user fixed, even one without a known price."""
+    """Return the rung for a model the user fixed. It may be a nickname like "opus".
+
+    The gatekeeper only lets models through that have a price on the ladder.
+    """
     for rung in known:
         if rung.model == model:
             return rung
