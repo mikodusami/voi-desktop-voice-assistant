@@ -70,18 +70,27 @@ enum Spoken: String {
     /// it, so a word's beginning is worked out from its end.
     static let longestWord = 0.7
 
+    /// Whether an answer makes sense for changes in this state.
+    func fits(_ state: String) -> Bool {
+        self == .undo ? state == "applied" || state == "applying" : state == "waiting"
+    }
+
     /// Finds a phrase at the very end of finished speech. `last` is when the speech before
     /// it ended. Words without times count as no.
     static func find(in heard: [HeardWord], after last: Double?) -> (answer: Spoken, start: Double, end: Double)? {
         let words = heard.filter { !WakeMatcher.clean($0.text).isEmpty }
         for (phrase, answer) in phrases where words.count >= phrase.count {
             let tail = words.suffix(phrase.count)
-            guard tail.map({ WakeMatcher.clean($0.text) }) == phrase, let said = tail.first?.start, let over = tail.first?.end, let end = tail.last?.end
+            guard tail.map({ WakeMatcher.clean($0.text) }) == phrase, let said = tail.first?.start, let end = tail.last?.end,
+                said.isFinite, end.isFinite, said <= end
             else { continue }
-            let start = max(said, over - longestWord)
+            // Without an end for its first word, the earliest possible moment counts. That is
+            // the careful choice: more of Voi's own speech can overlap with it.
+            let start = tail.first?.end.map { $0.isFinite ? max(said, $0 - longestWord) : said } ?? said
             let before = words.dropLast(phrase.count)
             if !before.isEmpty && before.last?.end == nil { return nil }
-            if let silence = before.last?.end ?? last, start - silence < pause { return nil }
+            // "At least", not "less than", so that a broken number counts as no.
+            if let silence = before.last?.end ?? last, !(start - silence >= pause) { return nil }
             return (answer, start, end)
         }
         return nil
@@ -274,7 +283,11 @@ final class ReviewWindow {
         panel.appearance = name.flatMap(NSAppearance.init(named:))
     }
 
+    /// Counts messages, so that an old "try again" cannot wake up a newer window.
+    private var turn = 0
+
     func begin(_ review: Review) {
+        turn += 1
         model.ready = false
         text = ""
         model.lines = []
@@ -310,7 +323,7 @@ final class ReviewWindow {
     /// `began` and `ended` say how many seconds ago the phrase was spoken, so that Python can
     /// check that Voi itself was silent then.
     func hear(_ answer: Spoken, began: Double, ended: Double) {
-        guard isVisible, model.ready, model.review.canHear else { return }
+        guard isVisible, model.ready, model.review.canHear, answer.fits(model.review.state) else { return }
         reply(answer.rawValue, by: "voice", began: began, ended: ended)
     }
 
@@ -320,5 +333,13 @@ final class ReviewWindow {
             "type": "review", "action": action, "id": model.review.id, "digest": model.review.digest, "by": by,
             "began": began, "ended": ended,
         ])
+        // One answer at a time. Python shows the result, and that brings the buttons back. If
+        // nothing comes, they return by themselves, because a dead window helps nobody.
+        model.ready = false
+        let mine = turn
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.turn == mine, self.isVisible else { return }
+            self.model.ready = true
+        }
     }
 }
