@@ -108,6 +108,18 @@ final class Microphone: SoundSource {
         return devices.first { Self.name(of: $0) == name && Self.hasInput($0) }
     }
 
+    /// The name of the Mac's own choice, if there is one.
+    static var usualName: String {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr, device != 0
+        else { return "No microphone" }
+        return name(of: device) ?? "Unknown"
+    }
+
     private static func name(of device: AudioDeviceID) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal,
