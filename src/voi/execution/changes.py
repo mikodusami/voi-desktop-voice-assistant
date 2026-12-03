@@ -50,6 +50,7 @@ __all__ = [
     "Kind",
     "compare",
     "diff_of",
+    "facts_about",
     "visible",
 ]
 
@@ -148,7 +149,19 @@ class ChangeSet(models.Record):
     def is_calm(self) -> bool:
         """Whether a standing approval may apply it: tested, complete, nothing odd."""
         odd = self.refused or any(change.runs for change in self.files)
-        return self.tests_passed and not odd
+        return self.tests_passed and not odd and not self.changes_tests
+
+    @property
+    def changes_tests(self) -> bool:
+        """Whether existing tests were edited or deleted.
+
+        Green tests prove little if the one who had to pass them also wrote the marks.
+        Adding new tests is fine.
+        """
+        return any(
+            change.kind is not Kind.ADDED and _is_test(change.path)
+            for change in self.files
+        )
 
 
 def _is_risky(path: str) -> bool:
@@ -159,6 +172,42 @@ def _is_risky(path: str) -> bool:
         or parts[-1].endswith(_RISKY_ENDINGS)
         or not _RISKY_FOLDERS.isdisjoint(parts[:-1])
     )
+
+
+def _is_test(path: str) -> bool:
+    """Return whether a file looks like a test or a recorded test result."""
+    parts = [part.casefold() for part in PurePosixPath(path).parts]
+    name = parts[-1]
+    return (
+        not {"test", "tests", "__tests__", "spec", "__snapshots__"}.isdisjoint(parts)
+        or name.startswith("test_")
+        or any(mark in name for mark in ("_test.", ".test.", ".spec.", "tests."))
+    )
+
+
+def facts_about(found: ChangeSet) -> str:
+    """Describe changes in Voi's own words. The first sentence can be read aloud."""
+    if not found.files:
+        return "Claude changed nothing."
+    count = len(found.files)
+    files_word = "file" if count == 1 else "files"
+    verdict = found.tests.rstrip(".").partition(".")[0]
+    verdict = verdict[:1].lower() + verdict[1:]
+    added = sum(change.added for change in found.files)
+    removed = sum(change.removed for change in found.files)
+    parts = [
+        f"{count} {files_word} changed, and {verdict}.",
+        f"{added} lines added, {removed} removed. Nothing is applied yet.",
+    ]
+    if found.changes_tests:
+        parts.append("Careful: existing tests were changed or deleted.")
+    if any(change.runs for change in found.files):
+        parts.append("Careful: files that make something run were changed.")
+    if found.refused:
+        parts.append(
+            f"{len(found.refused)} things were refused and will not be applied."
+        )
+    return " ".join(parts)
 
 
 def visible(text: str) -> str:
@@ -222,7 +271,10 @@ def compare(
 
     Raises ``ChangeError`` if there are far too many or too big changes.
     """
-    old, _ = _scan(before)
+    old, unreadable = _scan(before)
+    if unreadable:
+        # Otherwise old files would look new, and the list would be wrong.
+        raise ChangeError("the untouched copy cannot be read")
     new, refused = _scan(after)
     changes: list[FileChange] = []
     contents: dict[str, bytes] = {}
@@ -402,6 +454,8 @@ class ChangeStore:
         for change in found.files:
             target = work / change.path
             now = files.content_hash(target.read_bytes()) if target.is_file() else None
+            if now == change.new:
+                continue  # Already applied.
             if now != change.old:
                 skipped.append(change.path)
                 continue
