@@ -365,6 +365,58 @@ async def test_announcer_survives_forgotten_task_in_batch(
         assert kept.title == "Kept"
 
 
+async def test_live_delivery_batches_multiple_completions_and_failure_reasons(
+    store: state_store.StateStore,
+) -> None:
+    """During a call, concurrent completions and failures reach Gemini with reasons."""
+    delivered: list[str] = []
+
+    async def deliver(text: str, _tasks: tuple[models.Task, ...]) -> bool:
+        delivered.append(text)
+        return True
+
+    async with scene(store, window_seconds=0.04) as s:
+        s.herald.deliver_live = deliver
+        await s.herald.hold()
+        first = await s.finish("Research A")
+        second = await s.finish("Research B")
+        task, attempt = await start(store, title="Visit site")
+        async with store.transaction("test", CORRELATION) as tx:
+            await tx.record_result(
+                make_result(attempt, success=False, error="window is still open")
+            )
+        await eventually(lambda: len(delivered) == 1)
+        note = delivered[0]
+        assert "Research A" in note and str(first.id) in note
+        assert "Research B" in note and str(second.id) in note
+        assert "Visit site" in note and "window is still open" in note
+        assert task.title == "Visit site"
+        # Delivered live updates are ticked so offline speech will not repeat them.
+        s.herald.release()
+        await asyncio.sleep(0.08)
+        assert s.voice.said == []
+        assert await notices.Notices(store).untold() == ()
+
+
+async def test_live_delivery_falls_back_to_offline_voice_when_unavailable(
+    store: state_store.StateStore,
+) -> None:
+    """If the active session cannot take a note, the offline voice speaks later."""
+
+    async def unavailable(_text: str, _tasks: tuple[models.Task, ...]) -> bool:
+        return False
+
+    async with scene(store, window_seconds=0.02) as s:
+        s.herald.deliver_live = unavailable
+        await s.herald.hold()
+        await s.finish("Background job")
+        await eventually(lambda: len(s.shown) == 1)
+        await asyncio.sleep(0.06)
+        assert s.voice.said == []
+        s.herald.release()
+        await eventually(lambda: s.voice.said == ["Voi here. Background job is done."])
+
+
 def _exists(path: Path) -> bool:
     """Return whether a file exists."""
     return path.exists()
