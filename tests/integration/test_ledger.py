@@ -123,3 +123,41 @@ async def test_purse_is_settled_however_the_job_ends(
         pass
     month = await book.ledger.month()
     assert (month.known, month.held, month.unknown) == (0.2, 0.0, 0)
+
+
+@pytest.mark.parametrize("step", ["reserve", "settle"])
+async def test_cancelling_never_leaves_money_locked(
+    store: state_store.StateStore, step: str
+) -> None:
+    """Somebody presses stop exactly while the book is being written."""
+    book = Book(store)
+    writing: asyncio.Future[object]
+    if step == "reserve":
+        writing = asyncio.ensure_future(book.ledger.reserve("job", None, 1.0))
+    else:
+        entry = await book.ledger.reserve("job", None, 1.0)
+        writing = asyncio.ensure_future(book.ledger.settle(entry, ("m",), 5, 0.25))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    writing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await writing
+    month = await book.ledger.month()
+    assert (month.known, month.held) == (0.25 if step == "settle" else 0, 0)
+
+
+async def test_costs_of_many_tasks_in_one_query(store: state_store.StateStore) -> None:
+    """The panel asks for all its jobs at once."""
+    book = Book(store, None)
+    first, _ = await start(store)
+    second, _ = await start(store)
+    for task, cost in ((first, 0.5), (first, 0.25), (second, None)):
+        entry = await book.ledger.reserve("job", task.id, 1.0)
+        await book.ledger.settle(entry, ("m",), 10, cost)
+    found = await book.ledger.of_tasks([first.id, second.id, uuid4()])
+    assert {key: entry.cost for key, entry in found.items()} == {
+        first.id: 0.75,
+        second.id: None,
+    }
+    assert found[first.id].tokens == 20
+    assert await book.ledger.of_tasks([]) == {}
