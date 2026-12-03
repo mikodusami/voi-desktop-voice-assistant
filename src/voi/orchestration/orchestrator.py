@@ -409,6 +409,7 @@ class Orchestrator:
                 priority=payload.priority,
                 executor_id=executor_id,
                 folder=payload.folder,
+                context=payload.context,
                 budget=ExecutionBudget(
                     max_duration_seconds=self._settings.default_task_timeout_seconds
                 ),
