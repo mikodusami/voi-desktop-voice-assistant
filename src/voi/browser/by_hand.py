@@ -4,6 +4,10 @@ This window is an ordinary Chrome with Voi's separate profile. No AI and no pipe
 connected to it, so nothing you type there can be seen by Voi, least of all a password.
 While it is open, browser jobs wait.
 
+It opens only after your click. The window has no gate: it is signed in wherever you
+signed in, and any site in it could act with those sign-ins. So a voice model that was
+talked into it by some web page must not be able to open it at a place of its choosing.
+
 Requirements: R18.2, R18.8.
 """
 
@@ -40,6 +44,11 @@ def _open_window(program: str, profile: Path, url: str) -> None:
     )
 
 
+async def _never(_where: str) -> bool:
+    """Allow nothing, when nobody said how to ask."""
+    return False
+
+
 class BrowserDesk:
     """Knows who has the browser: nobody, a job or you."""
 
@@ -48,11 +57,17 @@ class BrowserDesk:
         profile: Path,
         program: str = chrome.CHROME,
         open_window: Callable[[str, Path, str], None] = _open_window,
+        may_open: Callable[[str], Awaitable[bool]] = _never,
     ) -> None:
-        """Remember the profile and the program."""
+        """Remember the profile and the program.
+
+        ``may_open`` asks you, and checks the emergency stop, with the place the window
+        would show. Without it, nothing opens.
+        """
         self.profile = profile
         self._program = program
         self._open_window = open_window
+        self._may_open = may_open
         self.hand_over: Callable[[], Awaitable[str]] | None = None
         """Set by a running job. It puts the browser down and returns the page's
         address. The job then waits in ``until_free``."""
@@ -61,14 +76,17 @@ class BrowserDesk:
         """Open the window and say what happened.
 
         A running job is paused and shown where it is. Raises ``SiteError`` or
-        ``ChromeError``.
+        ``ChromeError``. Without your yes, nothing happens and that is said.
         """
         url = f"https://{gate.clean_site(site)}/" if site else "about:blank"
-        if self.hand_over is not None:
-            url = await self.hand_over()
-            said = "The job is paused. Close the window and it carries on."
-        elif await asyncio.to_thread(chrome.is_open, self.profile):
+        busy = self.hand_over is not None
+        if not busy and await asyncio.to_thread(chrome.is_open, self.profile):
             return "Voi's browser window is already open."
+        if not await self._may_open("the page of the running job" if busy else url):
+            return "The window stays closed, because it was not allowed."
+        if (hand_over := self.hand_over) is not None:
+            url = await hand_over()
+            said = "The job is paused. Close the window and it carries on."
         else:
             said = "Voi's browser is open. Sign in by hand, then close the window."
         try:
