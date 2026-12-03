@@ -195,7 +195,13 @@ async def test_environment_has_no_secrets(
     names, home = outcome.stdout.decode().splitlines()
     # macOS itself adds __CF_USER_TEXT_ENCODING; Python may add LC_CTYPE.
     added = {"__CF_USER_TEXT_ENCODING", "LC_CTYPE"}
-    assert set(eval(names)) - added == {"HOME", "LANG", "PATH", "TMPDIR"}  # noqa: S307
+    assert set(eval(names)) - added == {  # noqa: S307
+        "HOME",
+        "LANG",
+        "PATH",
+        "TMPDIR",
+        "VOI_RUN_ID",
+    }
     assert home != os.environ["HOME"]
     assert "voi-run-" in home
     assert not os.access(home, os.F_OK)
@@ -272,10 +278,10 @@ async def test_child_left_behind_after_a_normal_exit_is_stopped(
 
 
 @pytest.mark.asyncio
-async def test_escaped_child_holding_output_is_reported(
+async def test_escaped_setsid_child_is_caught_and_killed(
     runner: Runner, strays: list[int]
 ) -> None:
-    """A child in its own session is out of reach, so the stop is not verified."""
+    """A child that starts its own session is caught by the sweep and killed."""
     outcome = await runner.run(
         python(
             _WITH_CHILD.format(
@@ -285,9 +291,143 @@ async def test_escaped_child_holding_output_is_reported(
     )
 
     strays.append(int(outcome.stdout))
+    assert not _alive(strays[0])
+    assert outcome.verified
+    assert await runner.unended() == []
+
+
+@pytest.mark.asyncio
+async def test_double_forked_setsid_daemon_is_caught_by_run_tag(
+    runner: Runner, strays: list[int]
+) -> None:
+    """A double-forked child reparented to PID 1 with closed pipes is still caught."""
+    # Spawn an intermediate process that spawns a stubborn grandchild in its own
+    # session with DEVNULL, prints the grandchild PID, and exits immediately.
+    code = f"""
+import os, subprocess, sys
+mid = subprocess.Popen(
+    [sys.executable, "-c",
+     "import subprocess, sys; "
+     "gc = subprocess.Popen([sys.executable, '-c', {_STUBBORN!r}], "
+     "start_new_session=True, stdin=subprocess.DEVNULL, "
+     "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+     "print(gc.pid, flush=True)"],
+    stdout=subprocess.PIPE,
+)
+pid_bytes, _ = mid.communicate()
+print(pid_bytes.decode().strip(), flush=True)
+"""
+    outcome = await runner.run(python(code))
+
+    strays.append(int(outcome.stdout.strip()))
+    assert not _alive(strays[0])
+    assert outcome.verified
+    assert await runner.unended() == []
+
+
+@pytest.mark.asyncio
+async def test_clearenv_escaped_child_in_private_home_is_caught_by_cwd(
+    runner: Runner, strays: list[int]
+) -> None:
+    """An escaped child that wiped its env is caught if its CWD is the run home."""
+    code = f"""
+import os, subprocess, sys
+child = subprocess.Popen(
+    [sys.executable, "-c", {_STUBBORN!r}],
+    start_new_session=True,
+    cwd=os.environ["HOME"],
+    env={{}},
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+print(child.pid, flush=True)
+"""
+    outcome = await runner.run(python(code))
+
+    strays.append(int(outcome.stdout.strip()))
+    assert not _alive(strays[0])
+    assert outcome.verified
+    assert await runner.unended() == []
+
+
+@pytest.mark.asyncio
+async def test_fully_cloaked_child_holding_output_is_reported_unverified(
+    runner: Runner, strays: list[int]
+) -> None:
+    """A fully cloaked child that keeps stdout open still fails verification."""
+    # Even when a process defeats every unprivileged identifier on macOS, keeping the
+    # output pipe open still prevents Voi from falsely claiming verification.
+    code = f"""
+import os, subprocess, sys
+child = subprocess.Popen(
+    [sys.executable, "-c", {_STUBBORN!r}],
+    start_new_session=True,
+    cwd="/",
+    env={{}},
+)
+print(child.pid, flush=True)
+"""
+    # Let the parent exit before Voi sweeps so parent-tree ancestry is also broken.
+    outcome = await runner.run(python(code))
+
+    strays.append(int(outcome.stdout.strip()))
     assert _alive(strays[0])
     assert not outcome.verified
     assert len(await runner.unended()) == 1
+
+
+@pytest.mark.asyncio
+async def test_escaped_sweep_never_touches_unrelated_process(
+    runner: Runner, strays: list[int]
+) -> None:
+    """An unrelated same-user process running alongside a job is left alone."""
+    bystander = subprocess.Popen(  # noqa: ASYNC220, S603
+        [PYTHON, "-c", "import time; time.sleep(60)"], start_new_session=True
+    )
+    strays.append(bystander.pid)
+    outcome = await runner.run(
+        python(
+            _WITH_CHILD.format(
+                child=_STUBBORN, options="start_new_session=True", after=""
+            )
+        )
+    )
+    strays.append(int(outcome.stdout))
+    assert not _alive(strays[1])
+    assert bystander.poll() is None
+    bystander.kill()
+    bystander.wait()
+
+
+@pytest.mark.asyncio
+async def test_escaped_child_is_stopped_after_restart_by_run_tag(
+    runner: Runner, strays: list[int]
+) -> None:
+    """After a simulated restart, ``stop_attempt`` sweeps tagged escaped survivors."""
+    run_id = uuid4().hex
+    leader = subprocess.Popen(  # noqa: ASYNC220, S603
+        [PYTHON, "-c", "import time; time.sleep(60)"],
+        start_new_session=True,
+        env={**os.environ, "VOI_RUN_ID": run_id},
+    )
+    strays.append(leader.pid)
+    identity = process_start(leader.pid)
+    escaped = subprocess.Popen(  # noqa: ASYNC220, S603
+        [PYTHON, "-c", _STUBBORN],
+        start_new_session=True,
+        env={**os.environ, "VOI_RUN_ID": run_id},
+    )
+    strays.append(escaped.pid)
+    await runner.supervisor._record(leader.pid, identity, runner.context, run_id=run_id)
+    # Kill only the leader first, simulating a crash where the leader died but a
+    # setsid() child survived.
+    leader.kill()
+    leader.wait()
+
+    assert await runner.supervisor.stop_attempt(runner.context.attempt_id)
+    assert not _alive(escaped.pid)
+    assert await runner.unended() == []
 
 
 @pytest.mark.asyncio
@@ -323,11 +463,11 @@ async def test_cancellation_during_cleanup_is_not_lost(
     finished: list[bool] = []
     real = runner.supervisor._finish
 
-    async def slow(*arguments: Any) -> bool:
+    async def slow(*arguments: Any, **keywords: Any) -> bool:
         """Announce the clean-up, give the test time to cancel, then do it."""
         cleaning.set()
         await asyncio.sleep(0.05)
-        finished.append(await real(*arguments))
+        finished.append(await real(*arguments, **keywords))
         return finished[0]
 
     monkeypatch.setattr(runner.supervisor, "_finish", slow)
@@ -397,7 +537,7 @@ async def test_unrecordable_process_is_stopped(
     pids: list[int] = []
 
     async def broken(
-        pid: int, _identity: str | None, _context: ExecutionContext
+        pid: int, _identity: str | None, _context: ExecutionContext, **_extra: Any
     ) -> ManagedProcess:
         """Fail as a full disk would."""
         pids.append(pid)
@@ -530,3 +670,83 @@ async def test_output_can_be_watched_as_it_comes(runner: Runner) -> None:
         broken,
     )
     assert (again.exit_code, again.stdout) == (0, b"fine\n")
+
+
+# ---------------------------------------------------------------------------
+# Disk quota watchdog
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_disk_quota_kills_runaway_writer(
+    runner: Runner, store: StateStore
+) -> None:
+    """A process that fills its temporary home past the byte cap is stopped."""
+    supervisor = ProcessSupervisor(
+        store,
+        term_seconds=0.2,
+        kill_seconds=0.8,
+        max_disk_bytes=64 * 1024,
+        quota_poll_seconds=0.03,
+    )
+    context = ExecutionContext(task_id=uuid4(), attempt_id=uuid4(), revision=1)
+    token = CancellationToken()
+    code = (
+        "import os, time\n"
+        "p = os.path.join(os.environ['HOME'], 'blob')\n"
+        "with open(p, 'wb') as f:\n"
+        "    f.write(b'x' * (256 * 1024))\n"
+        "    f.flush()\n"
+        "    os.fsync(f.fileno())\n"
+        "print(os.environ['HOME'], flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    outcome = await supervisor.run(python(code), runner.workspace, context, token)
+
+    home = outcome.stdout.decode().strip()
+    assert (outcome.stopped, outcome.quota_exceeded, outcome.timed_out) == (
+        True,
+        True,
+        False,
+    )
+    assert outcome.verified
+    assert not token.is_cancelled
+    assert home and not os.access(home, os.F_OK)
+
+
+@pytest.mark.asyncio
+async def test_disk_quota_kills_inode_bomb_in_private_root(
+    runner: Runner, store: StateStore
+) -> None:
+    """Creating too many files inside a private root triggers the quota watchdog."""
+    room = f"{runner.workspace}/room"
+    os.mkdir(room)
+    supervisor = ProcessSupervisor(
+        store,
+        term_seconds=0.2,
+        kill_seconds=0.8,
+        max_disk_entries=25,
+        quota_poll_seconds=0.03,
+    )
+    context = ExecutionContext(task_id=uuid4(), attempt_id=uuid4(), revision=1)
+    token = CancellationToken()
+    code = (
+        f"import os, time\n"
+        f"for i in range(60):\n"
+        f"    open(os.path.join({room!r}, f'f{{i}}'), 'w').close()\n"
+        f"time.sleep(30)\n"
+    )
+    outcome = await supervisor.run(
+        python(code),
+        room,
+        context,
+        token,
+        private_roots=(room,),
+    )
+
+    assert (outcome.stopped, outcome.quota_exceeded, outcome.timed_out) == (
+        True,
+        True,
+        False,
+    )
+    assert outcome.verified
