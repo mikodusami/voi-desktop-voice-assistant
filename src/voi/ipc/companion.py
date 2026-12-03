@@ -156,6 +156,7 @@ class Companion:
             [str, str, str, tuple[float, float] | None], None
         ] = lambda *_wish: None,
         on_asked: Callable[[str, bool], None] = lambda _number, _yes: None,
+        language: str = "en_US",
     ) -> None:
         """Prepare the line.
 
@@ -169,6 +170,7 @@ class Companion:
           set, its fingerprint, and for a spoken one, how many seconds ago it began and
           ended.
         - ``on_asked``: called for a click on a question about one step.
+        - ``language``: in which the wake phrase is listened for.
         """
         self._path = path
         self._words = [list(word) for word in words]
@@ -178,6 +180,7 @@ class Companion:
         self._on_menu = on_menu
         self._on_review = on_review
         self._on_asked = on_asked
+        self._language = language
         self._reviewing = asyncio.Lock()
         self._status: dict[str, Any] = {}
         self._server: asyncio.Server | None = None
@@ -454,6 +457,7 @@ class Companion:
             {
                 "type": "standby",
                 "words": self._words if self._standby else None,
+                "language": self._language,
                 "device": self._device,
             }
         )
