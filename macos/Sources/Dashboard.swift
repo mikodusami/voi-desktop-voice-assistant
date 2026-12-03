@@ -493,6 +493,7 @@ final class Dashboard {
         show(true)
         guard !model.stopping.isOn else { return }
         model.stopping.pressed = Date()
+        model.stopping.written = nil
         press { [weak self] written in
             DispatchQueue.main.async { self?.model.stopping.written = written }
         }
