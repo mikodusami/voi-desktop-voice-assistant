@@ -85,7 +85,8 @@ _BARRED: Final[tuple[str, ...]] = (
     "/usr/bin/at",
 )
 """Programs whose whole point is to make something else act. They already achieve
-nothing in here. This is the second lock, and the last matching rule wins."""
+nothing in here. This is the second lock, and the last matching rule wins. They cannot
+be read either, or a copy under another name would run."""
 
 
 def code_profile(room: str, reads: Sequence[str]) -> str:
@@ -114,5 +115,5 @@ def code_profile(room: str, reads: Sequence[str]) -> str:
 (allow file-read* process-exec* {inside} {usable})
 (allow file-write* {inside})
 (deny appleevent-send)
-(deny process-exec* {barred})
+(deny file-read-data process-exec* {barred})
 """
