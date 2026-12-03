@@ -20,6 +20,7 @@ fingerprint of the changes that somebody approved. Then:
 Requirements: R09.2, R09.3, R10.4, R12.2, R13.3; properties P05 and P14.
 """
 
+import collections
 import contextlib
 import difflib
 import fcntl
@@ -111,6 +112,25 @@ _RISKY: Final[frozenset[str]] = frozenset(
         ".yarnrc.yml",
         ".pnpmfile.cjs",
         ".babelrc",
+        ".npmrc",
+        ".bazelrc",
+        "go.mod",
+        "go.work",
+        "build",
+        "build.bazel",
+        "workspace",
+        "workspace.bazel",
+        "module.bazel",
+        "pipfile",
+        "flake.nix",
+        "shell.nix",
+        "default.nix",
+        # Orders for AI helpers. The next one would follow them without asking.
+        "agents.md",
+        "claude.md",
+        "gemini.md",
+        ".cursorrules",
+        ".windsurfrules",
     }
 )
 _RISKY_FOLDERS: Final[frozenset[str]] = frozenset(
@@ -144,12 +164,28 @@ _RISKY_ENDINGS: Final[tuple[str, ...]] = (
     ".gemspec",
     ".podspec",
     ".pbxproj",
+    # Lists of exactly what to download. The next install runs what they name.
+    ".lock",
+    ".lockb",
+    "-lock.json",
+    ".sum",
 )
 _RISKY_CONFIG: Final[re.Pattern[str]] = re.compile(
     r"[\w.-]+\.(config|conf|setup)\.[cm]?[jt]sx?|\.[\w-]+rc\.[cm]?[jt]s"
+    r"|(requirements|constraints)[\w.-]*\.(txt|in)"
 )
-"""Such as ``vite.config.ts``, ``jest.setup.js`` and ``.eslintrc.cjs``. Tools run them
-when they start. There are endlessly many, so this goes by the shape of the name."""
+"""Such as ``vite.config.ts``, ``jest.setup.js``, ``.eslintrc.cjs`` and
+``requirements-dev.txt``. Tools run or install them when they start. There are endlessly
+many, so this goes by the shape of the name."""
+_TEST_FOLDERS: Final[frozenset[str]] = frozenset(
+    {"test", "tests", "__tests__", "spec", "specs", "e2e", "__snapshots__", "testdata"}
+)
+_TEST_NAME: Final[re.Pattern[str]] = re.compile(
+    r"(tests?|specs?)|(test|spec)[_-].*|.*[_.-](tests?|spec)|.*[a-z0-9](Tests?|Spec|IT)"
+)
+"""A name up to its first or second dot, such as ``tests``, ``test_cart``,
+``cart.test``, ``cart_spec``, ``CartTest`` or ``CartIT``."""
+_LONGEST: Final[int] = 1024
 
 
 class ChangeError(Exception):
@@ -183,7 +219,7 @@ class FileChange(models.Record):
     ``runs`` marks files that make something run by themselves, such as build scripts.
     """
 
-    path: Annotated[str, Field(min_length=1, max_length=1024)]
+    path: Annotated[str, Field(min_length=1, max_length=_LONGEST)]
     kind: Kind
     old: Hash | None = None
     new: Hash | None = None
@@ -248,12 +284,13 @@ def _is_risky(path: str) -> bool:
 
 def _is_test(path: str) -> bool:
     """Return whether a file looks like a test or a recorded test result."""
-    parts = [part.casefold() for part in PurePosixPath(path).parts]
-    name = parts[-1]
+    pure = PurePosixPath(path)
+    parts = [part.casefold() for part in pure.parts]
+    stem = pure.name.split(".")[0]
     return (
-        not {"test", "tests", "__tests__", "spec", "__snapshots__"}.isdisjoint(parts)
-        or name.startswith("test_")
-        or any(mark in name for mark in ("_test.", ".test.", ".spec.", "tests."))
+        not _TEST_FOLDERS.isdisjoint(parts)
+        or _TEST_NAME.fullmatch(stem) is not None
+        or _TEST_NAME.fullmatch(".".join(pure.name.split(".")[:2])) is not None
     )
 
 
@@ -311,11 +348,20 @@ def _scan(root: Path) -> tuple[dict[str, int], list[str]]:
     found: dict[str, int] = {}
     refused: list[str] = []
     total = 0
-    for folder, names, leaves in os.walk(root):
+
+    def unreadable(error: OSError) -> None:
+        """Name a folder that cannot be looked into, such as one nested too deep."""
+        refused.append(os.path.relpath(str(error.filename), root))
+
+    for folder, names, leaves in os.walk(root, onerror=unreadable):
         for name in [*names, *leaves]:
             path = Path(folder) / name
             relative = str(path.relative_to(root))
-            status = path.lstat()
+            try:
+                status = path.lstat()
+            except OSError:
+                refused.append(relative)
+                continue
             if stat.S_ISDIR(status.st_mode):
                 continue
             if not stat.S_ISREG(status.st_mode):
@@ -329,6 +375,23 @@ def _scan(root: Path) -> tuple[dict[str, int], list[str]]:
             if total > 4 * _MAX_BYTES:
                 raise ChangeError("the copy has grown too big")
     return found, refused
+
+
+def _respelled(old: dict[str, int], new: dict[str, int]) -> dict[str, str]:
+    """Return files that were only renamed by case, new name to old name.
+
+    The Mac's disk takes ``README.md`` and ``readme.md`` for one file. Deleting one and
+    adding the other would then fail, or worse, so such a file keeps its old name and
+    its new content. The new spelling is reported as not applied.
+    """
+    gone = collections.Counter(path.casefold() for path in old.keys() - new.keys())
+    came = collections.Counter(path.casefold() for path in new.keys() - old.keys())
+    old_by_fold = {path.casefold(): path for path in old.keys() - new.keys()}
+    return {
+        path: old_by_fold[path.casefold()]
+        for path in new.keys() - old.keys()
+        if gone[path.casefold()] == 1 and came[path.casefold()] == 1
+    }
 
 
 def _read(root: Path, path: str, sizes: dict[str, int]) -> bytes | None:
@@ -365,19 +428,23 @@ def compare(
         # Otherwise old files would look new, and the list would be wrong.
         raise ChangeError("the untouched copy cannot be read")
     new, refused = _scan(after)
+    respelled = _respelled(old, new)
+    for spelled, was in respelled.items():
+        refused.append(f"{visible(spelled)} (only a new spelling of {visible(was)})")
+    spelled_as = {was: spelled for spelled, was in respelled.items()}
     kept = 0
     changes: list[FileChange] = []
     contents: dict[str, bytes] = {}
     unusable = set(refused)
     for path in sorted(old.keys() | new.keys()):
-        if path not in new and path in unusable:
+        if path in respelled or (path not in new and path in unusable):
             continue
         try:
             first = _read(before, path, old)
         except files.FileAccessError:
             raise ChangeError("the untouched copy cannot be read") from None
         try:
-            second = _read(after, path, new)
+            second = _read(after, spelled_as.get(path, path), new)
         except files.FileAccessError:
             refused.append(visible(path))
             continue
@@ -385,6 +452,9 @@ def compare(
             continue
         if files.is_protected(path) or visible(path) != path:
             refused.append(visible(path))
+            continue
+        if len(path) > _LONGEST:
+            refused.append(f"{visible(path)[:200]}... (the path is too long)")
             continue
         hashes: list[str | None] = []
         for data in (first, second):
