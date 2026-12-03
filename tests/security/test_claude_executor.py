@@ -530,3 +530,83 @@ async def test_real_claude_stops_when_told(job: Job) -> None:
 
     assert result.error == "Claude was stopped"
     assert await job.processes.stop_attempt(job.attempt.id)
+
+
+@pytest.mark.asyncio
+async def test_input_tasks_are_staged_read_only_into_home_inputs(job: Job) -> None:
+    """Saved reports from input_tasks appear read-only in home/inputs and brief.md."""
+    source_id = uuid4()
+    staged_contents: dict[str, str] = {}
+
+    async def load_input(task_id: UUID) -> tuple[str, str] | None:
+        if task_id == source_id:
+            return ("GTA 6 Research", "# GTA 6\n\nSales facts.")
+        return None
+
+    real_run = job.processes.run
+
+    async def capture_run(
+        template: supervisor.CommandTemplate,
+        folder: str,
+        context: Any,
+        token: Any,
+        environment: Mapping[str, str],
+        watch: Any = None,
+        **extra: Any,
+    ) -> supervisor.ProcessOutcome:
+        inputs_dir = Path(environment["HOME"]) / "inputs"
+        for item in sorted(inputs_dir.iterdir()):
+            staged_contents[item.name] = item.read_text(encoding="utf-8")
+            assert (item.stat().st_mode & 0o777) == 0o400
+        outcome: supervisor.ProcessOutcome = await real_run(
+            template, folder, context, token, environment, watch, **extra
+        )
+        return outcome
+
+    job.processes.run = capture_run
+    job.options = {"load_input": load_input}
+    grant = job.permissions.new_grant(uuid4(), str(job.folder), claude.ALLOWANCE)
+    job.task = make_task(
+        id=grant.task_id,
+        permission_grant_id=grant.id,
+        objective="Summarize the GTA 6 report",
+        folder=str(job.folder),
+        input_tasks=(source_id,),
+    )
+    job.attempt = make_attempt(job.task)
+    async with job.store.transaction("test", CORRELATION) as tx:
+        await tx.add_task(job.task)
+        await job.permissions.add_grant(tx, grant)
+        job.task = await tx.start_attempt(job.task, job.attempt)
+    result = await claude.ClaudeExecutor(
+        job.processes,
+        lambda: job.permissions,
+        config.ClaudeAgentSettings(),
+        SecretStr("sk-ant-test-KEY"),
+        job.program,
+        job.reports,
+        book=job.book,
+        load_input=load_input,
+    ).execute(job.task, job.attempt, job.token)
+
+    assert result.success
+    assert staged_contents == {"01-gta-6-research.md": "# GTA 6\n\nSales facts."}
+    assert "01-gta-6-research.md" in job.processes.brief
+    assert "GTA 6 Research" in job.processes.brief
+
+
+def test_quota_exceeded_outcome_reports_disk_quota() -> None:
+    """A process stopped for disk quota reports a clear quota message."""
+    outcome = supervisor.ProcessOutcome(
+        exit_code=-9,
+        stdout=b"",
+        stderr=b"",
+        truncated=False,
+        stopped=True,
+        timed_out=False,
+        verified=True,
+        quota_exceeded=True,
+    )
+    text, problem = claude.text_in(outcome)
+    assert text is None
+    assert "disk quota" in problem
