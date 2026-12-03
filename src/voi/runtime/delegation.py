@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from pydantic import SecretStr
 
@@ -54,9 +55,40 @@ def check_folder(folder: str) -> str:
         raise DelegationError("the folder does not exist")
     if Path(os.path.realpath(Path.home())).is_relative_to(real):
         raise DelegationError("choose one project folder, not your whole home folder")
-    if files.is_protected(real):
+    if files.is_protected(real) or _is_private(real):
         raise DelegationError("the folder is a protected location")
     return real
+
+
+_SYSTEM_PLACES: Final[tuple[str, ...]] = (
+    *("/System", "/Library", "/Applications", "/bin", "/sbin", "/dev", "/cores"),
+    *("/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share"),
+    *("/private/etc", "/private/var/db", "/private/var/root", "/private/var/log"),
+)
+"""Parts of macOS. No project lives there, and some of it is private."""
+
+
+def _is_below(path: str, place: str) -> bool:
+    """Whether a path is a place or inside it, ignoring case like the Mac does."""
+    parts, above = (
+        [files.plain_name(part) for part in Path(text).parts] for text in (path, place)
+    )
+    return parts[: len(above)] == above
+
+
+def _is_private(real: str) -> bool:
+    """Return whether a folder belongs to macOS or to an app's private data.
+
+    ``~/Library`` is where Safari, Mail and Messages keep what you do. The one exception
+    is ``Mobile Documents``, which is where iCloud Drive keeps ordinary files.
+    """
+    library = os.path.realpath(Path.home() / "Library")
+    if _is_below(real, f"{library}/Mobile Documents"):
+        return False
+    return any(
+        _is_below(real, place) or _is_below(place, real)
+        for place in (library, *_SYSTEM_PLACES)
+    )
 
 
 def find_claude(which: Callable[[str], str | None] = shutil.which) -> str:
