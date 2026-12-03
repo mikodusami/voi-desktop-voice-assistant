@@ -237,7 +237,7 @@ class ClaudeExecutor:
 
         Returns the better result, and a sentence about it if there were two tries. A
         second try needs a reason that a better model could fix, and a fifth of the
-        money.
+        money. Money whose spending is unknown counts as none: the door is shut.
         """
         first, *better = self._rungs(task)
         done = await work(first)
@@ -245,6 +245,7 @@ class ClaudeExecutor:
             done.again is None
             or not better
             or cancellation.is_cancelled
+            or not purse.is_complete
             or purse.left < purse.budget / 5
         ):
             return done, ""
@@ -324,7 +325,7 @@ class ClaudeExecutor:
             purse=purse,
             models=ladder.reachable(self._ladder, rung)
             if self._settings.model == "auto"
-            else None,
+            else _allowed(self._settings.model, self._ladder),
         ) as door:
             outcome = await self._processes.run(
                 supervisor.CommandTemplate(
@@ -432,6 +433,18 @@ def judge(outcome: supervisor.ProcessOutcome) -> Try:
 def _name(rung: config.Rung) -> str:
     """Return a rung's name for people."""
     return f"{rung.label} at {rung.effort} effort"
+
+
+def _allowed(model: str, known: Sequence[config.Rung]) -> frozenset[str]:
+    """Return the models a job may ask for when the user fixed one.
+
+    The fixed model, and when it is on the ladder (by its name or its label, so "opus"
+    counts as the Opus rung), the cheaper ones too. Never a more expensive one.
+    """
+    for rung in known:
+        if model in (rung.model, rung.label.casefold(), rung.label):
+            return ladder.reachable(known, rung) | {model}
+    return frozenset({model})
 
 
 def _fixed(model: str, known: Sequence[config.Rung]) -> config.Rung:
