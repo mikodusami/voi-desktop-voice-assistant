@@ -475,7 +475,8 @@ class Orchestrator:
                 needs=payload.needs,
                 sites=payload.sites,
                 budget=ExecutionBudget(
-                    max_duration_seconds=self._settings.default_task_timeout_seconds
+                    max_duration_seconds=self._settings.default_task_timeout_seconds,
+                    max_tool_calls=self._executors[executor_id].max_tool_calls or 50,
                 ),
                 created_at=now,
                 updated_at=now,
