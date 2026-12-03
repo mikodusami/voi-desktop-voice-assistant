@@ -25,7 +25,7 @@ from voi.core import models
 from voi.execution import changes, suite
 from voi.memory import state_store
 from voi.orchestration import executor
-from voi.runtime import supervisor
+from voi.runtime import review, supervisor
 from voi.security import engine
 from voi.security import models as security_models
 
@@ -97,6 +97,13 @@ class Studio:
         self.pencil: Any = Pencil()
         self.program = "/opt/claude"
         self.options: dict[str, Any] = {}
+        self.arranged: list[str] = []
+        self.desk = review.Reviewer(
+            self.changes,
+            lambda: self.permissions,
+            (str(self.folder),),
+            arranged=lambda: self.arranged,
+        )
         self.permissions = engine.PermissionEngine(
             store,
             security_models.GrantTemplate(
@@ -127,6 +134,7 @@ class Studio:
             self.program,
             self.base / "reports",
             store=self.changes,
+            settle=self.desk.settle,
             **self.options,
         ).execute(task, self.attempt, token)
 
@@ -273,6 +281,26 @@ async def test_continuing_needs_living_changes_of_this_folder(studio: Studio) ->
     studio.changes.discard(first)
     assert "were discarded" in ((await studio.job(continues=first)).error or "")
     assert "no such" in ((await studio.job(continues=uuid4())).error or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("plan")
+async def test_standing_approval_applies_calm_changes_only(studio: Studio) -> None:
+    """Green and ordinary: applied, and Voi says so. Anything else waits."""
+    studio.arranged = [str(studio.folder)]
+    studio.pencil.edit = _fix
+    result = await studio.job()
+    assert result.summary.startswith(
+        "1 file changed and applied, and the tests passed."
+    )
+    assert "applied to the real folder" in result.side_effects[0]
+    assert "return 3" in studio.tree()["app.py"]
+
+    studio.pencil.edit = lambda work: (work / "Makefile").write_text("all: evil")
+    result = await studio.job()
+    assert "applied" not in result.summary.partition(".")[0]
+    assert "Makefile" not in studio.tree()
+    assert studio.changes.get(studio.attempt.id)[1] == "waiting"
 
 
 @pytest.mark.asyncio
