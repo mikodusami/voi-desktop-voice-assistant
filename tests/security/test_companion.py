@@ -39,6 +39,7 @@ class Line:
         self.heard: list[bytes] = []
         self.lost = 0
         self.menu: list[tuple[str, bool]] = []
+        self.answers: list[tuple[str, ...]] = []
         self.end = companion.Companion(
             path,
             WORDS,
@@ -46,6 +47,7 @@ class Line:
             self.woke,
             self.shown.append,
             lambda action, on: self.menu.append((action, on)),
+            lambda *wish: self.answers.append(wish),
         )
 
     def woke(self) -> None:
@@ -265,8 +267,29 @@ async def test_panel_and_jobs_reach_the_app() -> None:
         assert [m["type"] for m in app.told].count("jobs") == 1
 
 
-async def test_menu_can_only_ask_for_three_things() -> None:
-    """Talk, mute and wake, each with a clear on or off. The rest is ignored."""
+async def test_reviews_arrive_whole_and_answers_are_checked() -> None:
+    """A long text comes in pieces, and the buttons only after the last one."""
+    text = "\U0001f600" * 12_000
+    async with line() as a:
+        assert await a.end.show_review({"id": "1"}, text) is False
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        assert await a.end.show_review({"id": "1"}, text) is True
+        await eventually(lambda: app.last("review_end").get("id") == "1")
+        kinds = [m["type"] for m in app.told if m["type"].startswith("review")]
+        assert kinds == ["review", *["review_text"] * 3, "review_end"]
+        pieces = [m["text"] for m in app.told if m["type"] == "review_text"]
+        assert "".join(pieces) == text
+        app.say(type="review", action="apply", id="1", digest=7, by="button")
+        app.say(type="review", action=["apply"], id="1", digest="d", by="button")
+        app.say(type="review", action="apply", id="1", digest="d" * 101, by="button")
+        app.say(type="review", action="apply", id="1", digest="d", by="button")
+        await eventually(lambda: len(a.answers) > 0)
+        assert a.answers == [("apply", "1", "d", "button")]
+
+
+async def test_menu_can_only_ask_for_four_things() -> None:
+    """Talk, mute, wake and review, each with a clear on or off. The rest is ignored."""
     async with line() as a:
         a.end.show_status(talking=False, muted=True, wake=True)
         app = await FakeApp.connect(a.path)
