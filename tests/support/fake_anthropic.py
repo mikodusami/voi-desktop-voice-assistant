@@ -9,7 +9,7 @@ class FakeAnthropic:
     """Answers each request with the next scripted tool call, then with a report.
 
     - ``results``: what Claude Code reported back after each tool call.
-    - ``heads``: the raw head of every request.
+    - ``heads`` and ``bodies``: every request as it came.
     """
 
     def __init__(self, *tool_calls: tuple[str, dict[str, Any]]) -> None:
@@ -17,6 +17,7 @@ class FakeAnthropic:
         self._calls = tool_calls
         self.results: list[dict[str, Any]] = []
         self.heads: list[str] = []
+        self.bodies: list[bytes] = []
         self._server: asyncio.Server | None = None
 
     async def connect(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -38,7 +39,8 @@ class FakeAnthropic:
         head = (await reader.readuntil(b"\r\n\r\n")).decode()
         self.heads.append(head)
         size = int(head.lower().split("content-length: ")[1].split("\r\n")[0])
-        request = json.loads(await reader.readexactly(size))
+        self.bodies.append(await reader.readexactly(size))
+        request = json.loads(self.bodies[-1])
         self.results = [
             part
             for message in request["messages"]
