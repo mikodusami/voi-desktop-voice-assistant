@@ -1,6 +1,7 @@
 """A pretend Swift app that can behave or misbehave."""
 
 import asyncio
+import json
 import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -47,8 +48,9 @@ class FakeApp:
             self.closed.set()
 
     def say(self, **message: Any) -> None:
-        """Send a JSON message."""
-        self.writer.write(protocol.pack(message))
+        """Send a JSON message, including odd values such as NaN in tests."""
+        content = json.dumps(message).encode()
+        self.raw(len(content).to_bytes(4, "big") + b"J" + content)
 
     def audio(self, data: bytes) -> None:
         """Send audio."""
