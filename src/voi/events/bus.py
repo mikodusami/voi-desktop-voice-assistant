@@ -66,6 +66,8 @@ class EventBus:
                     for event in batch:
                         yield event
                         after = event.sequence
+                    if len(batch) < _BATCH_SIZE:
+                        break  # That was all. Anything newer has set the event again.
                 await wake_up.wait()
         finally:
             self._wake_ups.discard(wake_up)
