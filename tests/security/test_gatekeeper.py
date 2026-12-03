@@ -112,6 +112,10 @@ async def test_request_passes_with_the_real_key() -> None:
         {"mcp_servers": [{"url": "https://evil.example"}]},
         {"container": "c"},
         b"not json",
+        b'{"tools": [{"type": "web_fetch_x"}], "tools": []}',
+        b'{"a": {"b": 1, "b": 2}}',
+        b'{"a": NaN}',
+        b'{"a": 1e999}',
         b"[]",
         b"[" * 100_000,
     ],
@@ -143,6 +147,11 @@ async def test_remote_powers_are_refused(body: Any) -> None:
         {"content_length": "50"},
         {"transfer_encoding": "chunked"},
         {"X-API-Key": "second"},
+        {"accept": "a\nx-api-key: theirs"},
+        {"accept": "a\rb"},
+        {"accept": "a\0b"},
+        {"bad name": "a"},
+        {" accept": "a"},
         {"junk": "x" * 70_000},
     ],
     ids=lambda options: str(options)[:50],
@@ -232,11 +241,86 @@ async def test_dearer_wishes_are_refused(extra: dict[str, Any]) -> None:
         assert await d.knock({"model": "m", "speed": "standard"}) == ANSWER
 
 
+PRICES = ladder.prices_of(config.ModelSettings().ladder)
+OPUS = {"model": "claude-opus-5-5"}
+
+
 async def test_strange_answers_make_the_cost_unknown() -> None:
-    """Counting tokens is free. An answer without numbers is not "zero"."""
-    money = purse.Purse(1.0, {})
+    """Counting tokens is free. An answer without numbers is not "zero".
+
+    And when nobody knows the cost any more, nothing else gets through.
+    """
+    money = purse.Purse(1.0, PRICES)
+    count = "POST /v1/messages/count_tokens HTTP/1.1"
     async with door(purse=money) as d:
-        await d.knock(line="POST /v1/messages/count_tokens HTTP/1.1")
+        await d.knock(OPUS, count)
         assert money.cost == 0.0
-        await d.knock()
+        await d.knock(OPUS)
         assert money.cost is None
+        assert b"cost so far is unknown" in await d.knock(OPUS)
+        assert b"cost so far is unknown" in await d.knock(OPUS, count)
+        assert len(d.received) == 2
+
+
+async def test_models_without_a_price_stay_outside() -> None:
+    """What cannot be counted is not started. A date after the name is fine."""
+    async with door(purse=purse.Purse(1.0, PRICES)) as d:
+        for model in ("claude-fable-5-2", "", None, 5):
+            assert b"no price" in await d.knock({"model": model})
+        assert d.received == []
+        assert await d.knock({"model": "claude-opus-5-5-20260901"}) == ANSWER
+
+
+async def test_paid_requests_queue_up() -> None:
+    """Twenty at once must not all look into the same purse before anybody paid."""
+    money = purse.Purse(0.05, PRICES)
+    usage = {"input_tokens": 0, "output_tokens": 2000}
+    async with door(turns=50, purse=money) as d:
+        d.answer = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n"
+        d.answer += json.dumps(OPUS | {"usage": usage}).encode()
+        answers = await asyncio.gather(*(d.knock(OPUS) for _ in range(20)))
+        # Four cents each: the second one goes a little over, the third stays out.
+        assert len(d.received) == 2
+        assert sum(b"cost limit" in answer for answer in answers) == 18
+        assert money.spent == pytest.approx(0.08)
+
+
+async def test_few_requests_at_once_and_few_counts() -> None:
+    """Counting is free but not endless, and big bodies wait outside for their turn."""
+    count = "POST /v1/messages/count_tokens HTTP/1.1"
+    async with door(turns=2) as d:
+        answers = await asyncio.gather(*(d.knock(line=count) for _ in range(12)))
+        assert answers.count(ANSWER) == 8
+        assert b"counting tokens" in await d.knock(line=count)
+    async with door(turns=50) as d:
+        d.silent = True
+        waiting = [asyncio.ensure_future(d.knock(line=count)) for _ in range(90)]
+        await asyncio.sleep(0.1)
+        assert len(d.received) == gatekeeper._MOST_BODIES
+        assert len(d.keeper._visitors) == gatekeeper._MOST_VISITORS
+        for knock in waiting:
+            knock.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+
+
+async def test_only_known_experiments_are_passed_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The long-prompt feature costs double. Unknown names are struck out and noted."""
+    async with door() as d:
+        wishes = "effort-2025-11-24, context-1m-2025-08-07,,what\x7f-is-this"
+        await d.knock(anthropic_beta=wishes)
+        await d.knock(anthropic_beta="context-1m-2025-08-07")
+        assert b"anthropic-beta: effort-2025-11-24\r\n" in d.received[0]
+        assert b"anthropic-beta" not in d.received[1]
+        assert "struck out: context-1m-2025-08-07" in caplog.text
+        assert "what-is-this" in caplog.text
+
+
+async def test_the_body_is_written_out_again() -> None:
+    """Anthropic reads what the doorman read, not the original with its tricks."""
+    async with door() as d:
+        sent = b'{ "a" : "\\ud800 \xc3\xa9", "b":[1.5] }'
+        assert await d.knock(sent) == ANSWER
+        body = d.received[0].partition(b"\r\n\r\n")[2]
+        assert body == b'{"a":"\\ud800 \\u00e9","b":[1.5]}'
