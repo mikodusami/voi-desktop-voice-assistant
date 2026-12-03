@@ -81,10 +81,12 @@ __all__ = [
     "ConfigError",
     "FilesSettings",
     "LoggingSettings",
+    "ModelSettings",
     "NonBlankStr",
     "NotificationSettings",
     "OrchestrationSettings",
     "ResearchSettings",
+    "Rung",
     "VoiSettings",
     "VoiceSettings",
     "default_config_path",
@@ -322,7 +324,7 @@ class ClaudeAgentSettings(_SettingsSection):
     :vartype max_budget_usd: float
     :ivar folder: The one folder Claude may get a copy of, or ``None``.
     :vartype folder: str | None
-    :ivar model: Model name or alias passed to Claude Code.
+    :ivar model: ``auto`` for the ladder in ``[models]``, or one fixed model.
     :vartype model: str
     :ivar auto_apply: Project folders in which tested and unsuspicious changes are
         applied without asking. Empty unless the user adds one (D-067).
@@ -362,7 +364,7 @@ class ClaudeAgentSettings(_SettingsSection):
     max_turns: int = Field(default=25, ge=1, le=500)
     max_budget_usd: float = Field(default=1.0, gt=0.0, le=100.0)
     folder: NonBlankStr | None = None
-    model: NonBlankStr = "sonnet"
+    model: NonBlankStr = "auto"
     auto_apply: Annotated[
         tuple[NonBlankStr, ...], Field(strict=False, max_length=100)
     ] = ()
@@ -444,6 +446,100 @@ class AudioSettings(_SettingsSection):
     output_device: NonBlankStr = "default"
 
 
+class Rung(_SettingsSection):
+    """One model on the ladder (TOML ``[[models.ladder]]``), with its list prices.
+
+    Prices are dollars for a million tokens. ``long_prompt`` is for models that charge
+    ``long_prompt_factor`` times as much once a prompt has more tokens than that.
+    """
+
+    label: NonBlankStr
+    model: NonBlankStr
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    input: float = Field(ge=0.0, le=1000.0)
+    output: float = Field(ge=0.0, le=1000.0)
+    cache_write: float = Field(ge=0.0, le=1000.0)
+    cache_write_long: float = Field(ge=0.0, le=1000.0)
+    cache_read: float = Field(ge=0.0, le=1000.0)
+    long_prompt: int | None = Field(default=None, ge=1, le=10_000_000)
+    long_prompt_factor: float = Field(default=1.0, ge=1.0, le=100.0)
+
+
+def _sonnet(effort: Literal["low", "medium"]) -> Rung:
+    """Return Sonnet's line. It stands on the ladder twice."""
+    return Rung(
+        label="Sonnet",
+        model="claude-sonnet-5-5",
+        effort=effort,
+        input=2.0,
+        output=10.0,
+        cache_write=2.5,
+        cache_write_long=4.0,
+        cache_read=0.1,
+    )
+
+
+_LADDER: Final[tuple[Rung, ...]] = (
+    Rung(
+        label="Haiku",
+        model="claude-haiku-5-5",
+        input=0.1,
+        output=0.5,
+        cache_write=0.125,
+        cache_write_long=0.2,
+        cache_read=0.01,
+        long_prompt=100_000,
+        long_prompt_factor=5.0,
+    ),
+    _sonnet("low"),
+    _sonnet("medium"),
+    Rung(
+        label="Opus",
+        model="claude-opus-5-5",
+        effort="high",
+        input=4.0,
+        output=20.0,
+        cache_write=5.0,
+        cache_write_long=8.0,
+        cache_read=0.2,
+    ),
+)
+"""Anthropic's list prices on 2026-12-03."""
+
+
+class ModelSettings(_SettingsSection):
+    """Models and money (TOML ``[models]``; R19, ADR-43).
+
+    ``ladder`` goes from the cheapest model to the strongest. The monthly limit blocks
+    new background jobs, not conversations, and is off if ``limit_enabled`` is false.
+
+    The Gemini numbers are for estimates only. They are Google's list prices for the
+    default models, per million tokens. The research ones are those from 2027-01-01,
+    twice the ones before. ``search`` is for one Google search, ignoring the free ones.
+    So the estimate is rather too high than too low.
+    """
+
+    ladder: Annotated[
+        tuple[Rung, ...], Field(strict=False, min_length=1, max_length=12)
+    ] = _LADDER
+    limit_enabled: bool = True
+    monthly_limit_usd: float = Field(default=20.0, ge=0.0, le=100_000.0)
+    research_budget_usd: float = Field(default=0.25, gt=0.0, le=100.0)
+    research_input: float = Field(default=1.5, ge=0.0, le=1000.0)
+    research_output: float = Field(default=7.5, ge=0.0, le=1000.0)
+    search: float = Field(default=0.014, ge=0.0, le=100.0)
+    voice_text_input: float = Field(default=0.75, ge=0.0, le=1000.0)
+    voice_audio_input: float = Field(default=3.0, ge=0.0, le=1000.0)
+    voice_image_input: float = Field(default=1.0, ge=0.0, le=1000.0)
+    voice_text_output: float = Field(default=4.5, ge=0.0, le=1000.0)
+    voice_audio_output: float = Field(default=12.0, ge=0.0, le=1000.0)
+
+    @property
+    def limit(self) -> float | None:
+        """The monthly limit in dollars, or ``None`` if it is off."""
+        return self.monthly_limit_usd if self.limit_enabled else None
+
+
 class ResearchSettings(_SettingsSection):
     """Web research (TOML ``[research]``).
 
@@ -521,6 +617,8 @@ class VoiSettings(_SettingsSection):
     :vartype files: FilesSettings
     :ivar research: Web research.
     :vartype research: ResearchSettings
+    :ivar models: The model ladder, prices and the monthly limit.
+    :vartype models: ModelSettings
     :ivar notifications: Spoken notification preferences.
     :vartype notifications: NotificationSettings
     :ivar logging: Log verbosity and retention.
@@ -565,6 +663,7 @@ class VoiSettings(_SettingsSection):
     audio: AudioSettings = Field(default_factory=AudioSettings)
     files: FilesSettings = Field(default_factory=FilesSettings)
     research: ResearchSettings = Field(default_factory=ResearchSettings)
+    models: ModelSettings = Field(default_factory=ModelSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
 
