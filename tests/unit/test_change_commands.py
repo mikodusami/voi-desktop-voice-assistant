@@ -86,6 +86,47 @@ def test_discard_and_unclear_ids(project: Path) -> None:
     assert (project / "app.py").read_text() == "old\n"
 
 
+def test_old_and_half_applied_changes_are_found(project: Path) -> None:
+    """Twenty newer sets hide nothing, and a crash in the middle can be undone."""
+    first = _propose(project, "First")
+    _, store = change_commands.make_desk(lambda: engine.PermissionEngine, ())  # type: ignore[arg-type,return-value]
+    for _ in range(21):
+        store.discard(_propose(project).id)
+    assert "First" in _run("discard").output
+
+    crashed = _propose(project, "Crashed")
+    (project / "app.py").write_text("new \x1b[31m\n")
+    store._set_state(crashed.id, changes.ChangeState.APPLYING)
+    assert "Undone: Crashed" in _run("undo").output
+    assert (project / "app.py").read_text() == "old\n"
+    for vague in ("", "  "):
+        assert "give the start" in _run("changes", vague).output
+    assert first.title in _run("changes", str(first.id).upper()).output
+
+
+def test_auto_apply_knows_a_folder_by_any_spelling(project: Path) -> None:
+    """Written by hand with a tilde, taken back with the full path, and it works."""
+    path = config.default_config_path(Path.home())
+    text = '[agents.claude]\nauto_apply = ["~/Projects/../Projects/shop"]\n'
+    path.write_text(path.read_text() + text)
+    assert change_commands.arranged_folders() == {str(project)}
+    assert _run("auto-apply", str(project), "--off").exit_code == 0
+    assert change_commands.arranged_folders() == frozenset()
+
+
+def test_claudes_folder_is_no_place_while_claude_is_off(project: Path) -> None:
+    """``voi claude-off`` takes the folder back as well."""
+    other = project.parents[1] / "other"
+    other.mkdir()
+    path = config.default_config_path(Path.home())
+    for on, places in ((True, 2), (False, 1)):
+        path.write_text(
+            '[files]\nplaces = ["~/Projects"]\n[agents.claude]\n'
+            f'enabled = {str(on).lower()}\nfolder = "{other}"\n'
+        )
+        assert len(change_commands._places()) == places
+
+
 def test_emergency_stop_also_stops_the_terminal(project: Path) -> None:
     """The red button does not care where the yes comes from."""
     _propose(project)
