@@ -143,3 +143,23 @@ def test_path_cannot_smuggle_in_a_rule(tmp_path: Path, room: Room) -> None:
         (evil / name).mkdir(parents=True)
     room.path = evil
     assert room.run("/bin/cat", str(room.secret))[0] != 0
+
+
+@pytest.mark.parametrize("kind", ["claude", "code"])
+def test_the_crash_folder_is_closed_too(room: Room, kind: str) -> None:
+    """macOS's basic rules let everybody write crash dumps. Not from in here."""
+    target = Path(f"/cores/voi-test-{os.getpid()}-{kind}")
+    rules = (
+        sandbox.profile("/usr/bin/touch", str(room.path), room.allowed)
+        if kind == "claude"
+        else sandbox.code_profile(str(room.path), ())
+    )
+    done = subprocess.run(  # noqa: S603 (fixed test commands)
+        [sandbox.SANDBOX_EXEC, "-p", rules, "/usr/bin/touch", str(target)],
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode != 0
+    assert not target.exists()
+    assert '(xpc-service-name-prefix "")' in rules
