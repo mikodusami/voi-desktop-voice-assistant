@@ -11,6 +11,7 @@ Requirements: R09.2, R09.3, R12.2, R14.3; ADR-42.
 """
 
 import asyncio
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated
@@ -34,14 +35,20 @@ def arranged_folders() -> frozenset[str]:
         settings = config.load_settings(config.default_config_path(Path.home()))
     except config.ConfigError:
         return frozenset()
-    return frozenset(settings.agents.claude.auto_apply)
+    return frozenset(map(_real, settings.agents.claude.auto_apply))
+
+
+def _real(folder: str) -> str:
+    """Return a folder's real path, even if it has vanished."""
+    return os.path.realpath(os.path.expanduser(folder))
 
 
 def save_arrangement(folder: str, on: bool) -> None:
     """Add or remove a standing approval. Raises if it cannot be saved."""
     path = config.default_config_path(Path.home())
     current = config.load_settings(path).agents.claude.auto_apply
-    chosen = [place for place in current if place != folder]
+    # Two spellings of the same folder are the same folder.
+    chosen = [place for place in current if _real(place) != _real(folder)]
     if on:
         chosen.append(folder)
     settings_file.save_setting(path, "agents.claude", "auto_apply", chosen)
@@ -67,7 +74,8 @@ def make_desk(
 def _places() -> tuple[str, ...]:
     """Return where the user allows Voi to work."""
     settings = config.load_settings(config.default_config_path(Path.home()))
-    usual = settings.agents.claude.folder
+    limits = settings.agents.claude
+    usual = limits.folder if limits.enabled else None
     return delegation.check_places(
         [*(settings.files.places or ()), *([usual] if usual else [])]
     )
@@ -97,17 +105,17 @@ def _with_desk(
 
 
 def _find(
-    store: changes.ChangeStore, start: str | None, state: changes.ChangeState
+    store: changes.ChangeStore, start: str | None, *states: changes.ChangeState
 ) -> changes.ChangeSet:
     """Return the one change set whose ID starts like this, or the newest in a state."""
     if start is None:
-        for found, now in store.recent():
-            if now is state:
+        for found, now in store.recent(None):
+            if now in states:
                 return found
-        raise changes.ChangeError(f"no changes are {state}")
-    matches = [
-        found for found, _ in store.recent(1000) if str(found.id).startswith(start)
-    ]
+        raise changes.ChangeError(f"no changes are {' or '.join(states)}")
+    if not start.strip():
+        raise changes.ChangeError("give the start of an ID, or nothing at all")
+    matches = store.matching(start.strip().lower())
     if len(matches) != 1:
         raise changes.ChangeError("the ID fits no changes, or more than one")
     return matches[0]
@@ -176,7 +184,10 @@ def undo(which: _Which = None) -> None:
 
     async def work(desk: review.Reviewer, store: changes.ChangeStore) -> None:
         """Undo one change set."""
-        found = _find(store, which, changes.ChangeState.APPLIED)
+        # "Applying" is what is left if the Mac died in the middle.
+        found = _find(
+            store, which, changes.ChangeState.APPLIED, changes.ChangeState.APPLYING
+        )
         await desk.undo(found.id, security_models.Approval.TERMINAL)
         typer.echo(f"Undone: {changes.visible(found.title)}")
 
@@ -202,7 +213,7 @@ def auto_apply(
     """Apply changes in one project without asking, if its tests pass."""
     try:
         # A vanished folder must still be removable.
-        real = str(Path(folder).expanduser().resolve())
+        real = _real(folder)
         if not off:
             real = delegation.check_folder(folder)
             typer.echo(f"Project: {real}")
