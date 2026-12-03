@@ -7,6 +7,7 @@ test reads the real Keychain or configuration.
 """
 
 import asyncio
+import os
 import tempfile
 from collections.abc import Callable
 from importlib import metadata
@@ -467,7 +468,7 @@ def test_start_refuses_an_empty_wake_phrase(monkeypatch: pytest.MonkeyPatch) -> 
     [
         ("\n", ("~/Projects", "~/Desktop"), True),
         ("n\n", (), False),
-        ("~/Projects, ~/gone, ~\n", ("~/Projects",), True),
+        ("~/Projects, ~/gone, ~\n", ("HOME/Projects",), True),
     ],
 )
 def test_first_start_asks_once(
@@ -490,10 +491,28 @@ def test_first_start_asks_once(
     first = run(app_module.app, ["start", "--foreground"], input=f"{answer}q\n")
     assert first.exit_code == 0
     saved = config.load_settings(path)
-    assert (saved.files.places, saved.agents.claude.enabled) == (places, claude)
+    home = os.path.realpath(Path.home())
+    expected = tuple(place.replace("HOME", home) for place in places)
+    assert (saved.files.places, saved.agents.claude.enabled) == (expected, claude)
     assert ("Claude is on" in first.output) is claude
     again = run(app_module.app, ["start", "--foreground"], input="q\n")
     assert "May Voi look" not in again.output
+
+
+def test_a_mistyped_folder_is_not_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It must not be saved as "nowhere", and the first yes still counts later."""
+    (Path.home() / "Projects").mkdir()
+    path = config.default_config_path(Path.home())
+    run = CliRunner().invoke
+    assert (
+        "nothing was saved" in run(app_module.app, ["places"], input="~/Pro\n").output
+    )
+    assert not path.exists()
+    monkeypatch.chdir(Path.home())
+    assert run(app_module.app, ["places"], input="Projects\n").exit_code == 0
+    saved = config.load_settings(path)
+    assert saved.files.places == (os.path.realpath(Path.home() / "Projects"),)
+    assert saved.agents.claude.enabled
 
 
 def test_changing_places_keeps_claude_off() -> None:
