@@ -63,6 +63,12 @@ struct Hearing: Equatable {
     }
 }
 
+/// Live microphone level in its own observable box so audio ticks redraw only one bar.
+@MainActor
+final class LevelModel: ObservableObject {
+    @Published var level: Double?
+}
+
 @MainActor
 final class DashboardModel: ObservableObject {
     @Published var vitals = Vitals()
@@ -75,6 +81,7 @@ final class DashboardModel: ObservableObject {
     @Published var muted = false
     @Published var microphone = Hearing()
     @Published var now = Date()
+    let meter = LevelModel()
 
     /// Whether the panel's row count or optional sections changed since last layout.
     var layoutShape: DashboardLayoutShape {
@@ -211,18 +218,35 @@ struct Meter: View {
     let alarm: Alarm
     let ink: Ink
 
+    private static let width: CGFloat = 76
+
     var body: some View {
-        GeometryReader { area in
-            ZStack(alignment: .leading) {
-                Capsule().fill(ink.track)
-                if let value {
-                    Capsule().fill(Ink.color(of: alarm, or: ink.accent))
-                        .frame(width: max(6, area.size.width * min(max(value, 0), 1)))
-                }
+        ZStack(alignment: .leading) {
+            Capsule().fill(ink.track)
+            if let value, value.isFinite {
+                Capsule().fill(Ink.color(of: alarm, or: ink.accent))
+                    .frame(width: max(6, Self.width * min(max(value, 0), 1)))
             }
         }
-        .frame(width: 76, height: 6)
+        .frame(width: Self.width, height: 6)
         .accessibilityHidden(true)
+    }
+}
+
+/// Observes only `meter`, so 10-25 Hz microphone ticks never redraw the rest of the panel.
+struct MicRow: View {
+    let name: String
+    let fallbackLevel: Double?
+    let muted: Bool
+    let ink: Ink
+    @ObservedObject var meter: LevelModel
+
+    var body: some View {
+        let level = muted ? nil : (meter.level ?? fallbackLevel)
+        Row(
+            symbol: "mic", name: "Microphone", note: name.replacingOccurrences(of: " Microphone", with: ""),
+            value: muted ? "Muted" : level == nil ? "" : "On", ink: ink
+        ) { Meter(value: level.map { min($0 * 3, 1) }, alarm: .none, ink: ink) }
     }
 }
 
@@ -370,10 +394,7 @@ struct DashboardView: View {
         let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s link" } ?? ""
         let hearing = model.microphone
         return VStack(alignment: .leading, spacing: 0) {
-            Row(
-                symbol: "mic", name: "Microphone", note: hearing.name.replacingOccurrences(of: " Microphone", with: ""),
-                value: model.muted ? "Muted" : hearing.level == nil ? "" : "On", ink: ink
-            ) { Meter(value: hearing.level.map { min($0 * 3, 1) }, alarm: .none, ink: ink) }
+            MicRow(name: hearing.name, fallbackLevel: hearing.level, muted: model.muted, ink: ink, meter: model.meter)
             Row(
                 symbol: "bubble.left.and.bubble.right", name: "Conversation",
                 note: hearing.note + (hearing.delay == nil ? "" : ", time to answer"),
@@ -504,9 +525,13 @@ final class Dashboard {
     }
 
     /// Moves the microphone's bar, if anybody can see it.
-    func setLevel(_ level: Double) {
-        guard isVisible, abs(level - (model.microphone.level ?? -1)) > 0.02 else { return }
-        model.microphone.level = level
+    func setLevel(_ level: Double?) {
+        guard let level else {
+            if model.meter.level != nil { model.meter.level = nil }
+            return
+        }
+        guard isVisible, !model.muted, abs(level - (model.meter.level ?? -1)) > 0.02 else { return }
+        model.meter.level = level
     }
 
     func show(_ visible: Bool) {
@@ -515,6 +540,7 @@ final class Dashboard {
             timer?.cancel()
             timer = nil
             lastShape = nil
+            model.meter.level = nil
             panel.orderOut(nil)
             return
         }
@@ -528,8 +554,9 @@ final class Dashboard {
         timer.setEventHandler { [weak self] in
             let vitals = reader.read()
             DispatchQueue.main.async {
-                self?.model.take(vitals)
-                self?.fit()
+                guard let self, self.isVisible else { return }
+                self.model.take(vitals)
+                self.fit()
             }
         }
         timer.resume()
@@ -545,7 +572,7 @@ final class Dashboard {
         if !force && placed && shape == lastShape { return }
         lastShape = shape
         let size = host.fittingSize
-        if !placed, let screen = NSScreen.main?.visibleFrame {
+        if !placed, let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             placed = true
             panel.setFrame(
                 NSRect(x: screen.midX - size.width / 2, y: screen.maxY - size.height - 70, width: size.width, height: size.height), display: true)
