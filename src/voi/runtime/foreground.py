@@ -30,6 +30,7 @@ from voi.conversation import file_tools, tools
 from voi.ipc import companion
 from voi.memory import state_store
 from voi.notifications import announcer as notifications
+from voi.runtime import review
 from voi.security import engine
 from voi.voice import provider as voice_provider
 from voi.voice import session as voice_session
@@ -99,9 +100,8 @@ def load_instruction(
     personality on a Friday night.
     """
     pages = ["instruction", "can_look" if can_look else "cannot_look"]
-    pages += [
-        f"can_{name}" for name in ("claude", "tests", "research") if name in workers
-    ]
+    order = ("claude", "claude_edit", "tests", "research")
+    pages += [f"can_{name}" for name in order if name in workers]
     if can_see:
         pages.append("can_see")
     pages.append("jobs" if workers else "no_jobs")
@@ -111,6 +111,9 @@ def load_instruction(
     return "\n".join(
         (folder / f"{page}.md").read_text(encoding="utf-8") for page in pages
     )
+
+
+_QUIET_SECONDS: Final[float] = 3.0
 
 
 class Foreground:
@@ -134,6 +137,7 @@ class Foreground:
         looking: file_tools.FileTools | None = None,
         save_wake: Callable[[bool], None] = lambda _on: None,
         seeing: screen.ScreenTools | None = None,
+        desk: review.Reviewer | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -156,6 +160,7 @@ class Foreground:
         - ``looking``: finds and reads files, if the user allowed any places.
         - ``save_wake``: remembers the wake listening switch for next time.
         - ``seeing``: finds out what is in front of the user, through the Swift app.
+        - ``desk``: where the user reviews and approves Claude's changes.
         """
         self._store = store
         self._provider = provider
@@ -172,6 +177,10 @@ class Foreground:
         self._looking = looking
         self._save_wake = save_wake
         self._seeing = seeing
+        self._desk = desk
+        self._spoke_at: float | None = None
+        if desk is not None:
+            desk.is_quiet = self.is_quiet
         if tasks is not None and seeing is not None:
             tasks.remember = seeing.remember
         self._menu_jobs: set[asyncio.Task[None]] = set()
@@ -235,6 +244,10 @@ class Foreground:
                 await self._toggle_conversation()
             case "mute" if on != (session.is_muted if session else self._deaf):
                 await self._toggle_mute()
+            case "review" if self._desk is not None:
+                answer = await self._desk.open()
+                if "error" in answer:
+                    self._show(answer["error"])
             case "wake" if on != self._wake_enabled:
                 self._wake_enabled = on
                 self._deaf = False
@@ -245,6 +258,23 @@ class Foreground:
                     self._show(f"It was not saved for next time: {error}")
             case _:
                 pass
+
+    def is_quiet(self) -> bool:
+        """Whether Voi has said nothing for three seconds, in either of its voices.
+
+        A spoken yes counts only then. Otherwise Voi could read "apply it" out loud and
+        obey itself.
+        """
+        now = asyncio.get_running_loop().time()
+        self._note_speech(now)
+        return self._spoke_at is None or now - self._spoke_at > _QUIET_SECONDS
+
+    def _note_speech(self, now: float) -> None:
+        """Remember when Voi was last heard."""
+        if (self._session is not None and self._session.is_speaking) or (
+            self._announcer is not None and self._announcer.is_speaking
+        ):
+            self._spoke_at = now
 
     def wake(self) -> None:
         """The app heard the phrase. Start talking, unless we already are."""
@@ -373,6 +403,7 @@ class Foreground:
             if rounds % 10 == 0:
                 await self._send_jobs(self._line)
             rounds += 1
+            self._note_speech(asyncio.get_running_loop().time())
             blocked = (
                 not self._wake_enabled
                 or self._deaf
