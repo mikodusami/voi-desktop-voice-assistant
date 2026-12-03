@@ -12,20 +12,27 @@ import SQLite3
 
 /// Writes the latch, and tears up every approval that is still open. Returns whether it is
 /// really on the disk. If somebody holds the database, it keeps trying for `patience`.
+/// Any other trouble, such as a missing or broken database, will not pass by waiting, so it
+/// is reported at once and the terminal fallback appears without delay.
 func engageLatch(at path: String, patience: TimeInterval = 60) -> Bool {
-    let deadline = Date().addingTimeInterval(patience)
+    // The Mac's uptime, not the wall clock: a clock change cannot shorten or stretch this.
+    let deadline = ProcessInfo.processInfo.systemUptime + patience
     repeat {
-        if writeLatch(at: path) { return true }
+        let status = writeLatch(at: path)
+        if status == SQLITE_OK { return true }
+        guard status == SQLITE_BUSY || status == SQLITE_LOCKED else { return false }
         Thread.sleep(forTimeInterval: 0.2)
-    } while Date() < deadline
+    } while ProcessInfo.processInfo.systemUptime < deadline
     return false
 }
 
-private func writeLatch(at path: String) -> Bool {
+/// Returns SQLite's own answer, so that "busy, try again" can be told from "broken".
+private func writeLatch(at path: String) -> Int32 {
     var database: OpaquePointer?
     defer { sqlite3_close_v2(database) }
     // Never creates a database: a latch that Voi does not look at would be a lie.
-    guard sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK else { return false }
+    let opened = sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil)
+    guard opened == SQLITE_OK else { return opened }
     sqlite3_busy_timeout(database, 2000)
     let now = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: "Z", with: "+00:00")
     // `now` is made here and holds only digits and signs, so it cannot break out.
@@ -38,7 +45,10 @@ private func writeLatch(at path: String) -> Bool {
             VALUES ('\(now)', 'emergency.engaged', 'deny', 'local request');
         COMMIT;
         """
-    return sqlite3_exec(database, orders, nil, nil, nil) == SQLITE_OK
+    let status = sqlite3_exec(database, orders, nil, nil, nil)
+    if status != SQLITE_OK { sqlite3_exec(database, "ROLLBACK", nil, nil, nil) }
+    // Busy and locked come with extended codes; only the main one matters here.
+    return status & 0xFF
 }
 
 /// What is known about stopping, and the words for it. Only Python can say that everything
@@ -53,7 +63,9 @@ struct Stopping: Equatable {
 
     static let patience = 5.0
 
-    var isOn: Bool { pressed != nil || engaged }
+    /// A press whose writing failed is not "on": the button must work again, and the
+    /// menu must not claim that STOP is active.
+    var isOn: Bool { engaged || (pressed != nil && written != false) }
 
     func words(at now: Date) -> String? {
         if engaged {
