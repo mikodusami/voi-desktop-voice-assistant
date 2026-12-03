@@ -1,0 +1,376 @@
+% Compile twice with pdfLaTeX so bookmarks resolve. From the repository root:
+% pdflatex -jobname=outline-csapp '\def\VoiLayout{csapp}\input{book/voi.tex}'
+% Layout choices: csapp, manuscript (the default), and algorithm-design-manual.
+\documentclass[11pt,oneside]{book}
+
+\providecommand{\VoiLayout}{manuscript}
+\usepackage{etoolbox}
+\newtoggle{csapp}
+\newtoggle{manual}
+\ifdefstring{\VoiLayout}{csapp}{\toggletrue{csapp}}{}
+\ifdefstring{\VoiLayout}{algorithm-design-manual}{\toggletrue{manual}}{}
+
+\usepackage[T1]{fontenc}
+\iftoggle{csapp}{%
+  \usepackage{newtxtext}
+  \usepackage[scale=.94]{sourcesans}
+}{%
+  \iftoggle{manual}{\usepackage{libertinus}}{\usepackage{lmodern}}%
+}
+\usepackage[scaled=.87]{zi4}
+\usepackage{microtype}
+\usepackage[paperwidth=7in,paperheight=10in,top=.84in,bottom=.73in,
+  left=.89in,right=.89in,headheight=22pt,headsep=.23in,footskip=.34in]{geometry}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usepackage{listings}
+\usepackage{hyperref}
+
+\iftoggle{csapp}{%
+  \definecolor{Accent}{HTML}{185B89}
+  \definecolor{Rule}{HTML}{778A98}
+  \definecolor{Tint}{HTML}{F1F6FA}
+  \newcommand{\LayoutName}{CS:APP}
+}{%
+  \iftoggle{manual}{%
+    \definecolor{Accent}{HTML}{24476B}
+    \definecolor{Rule}{HTML}{8392A1}
+    \definecolor{Tint}{HTML}{F3F5F7}
+    \newcommand{\LayoutName}{Algorithm Design Manual}
+  }{%
+    \colorlet{Accent}{black}
+    \colorlet{Rule}{black}
+    \colorlet{Tint}{white}
+    \newcommand{\LayoutName}{Manuscript}
+  }%
+}
+
+\hypersetup{hidelinks,pdftitle={Inside Voi - \LayoutName\space layout},
+  pdfsubject={Technical textbook outline and sample chapter page},pdfstartview=Fit}
+\raggedbottom
+\setlength{\emergencystretch}{1em}
+
+\fancypagestyle{contents}{%
+  \fancyhf{}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \iftoggle{csapp}{%
+    \fancyhead[L]{\sffamily\small Contents}%
+    \fancyhead[R]{\sffamily\small\thepage}%
+  }{%
+    \iftoggle{manual}{%
+      \fancyhead[L]{\small\thepage}%
+      \fancyhead[R]{\small\itshape Contents}%
+    }{%
+      \fancyfoot[C]{\small\thepage}%
+    }%
+  }%
+}
+
+\fancypagestyle{chapter-sample}{%
+  \fancyhf{}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \iftoggle{manual}{\fancyfoot[R]{\small\thepage}}{\fancyfoot[C]{\small\thepage}}%
+}
+
+\newcommand{\BookSubtitle}{From Computer Science Fundamentals\\to a Voice-Driven macOS Assistant}
+\newcommand{\CoverPage}{%
+  \begingroup
+  \thispagestyle{empty}%
+  \iftoggle{csapp}{%
+    \raggedright
+    \vspace*{.78in}%
+    {\sffamily\fontsize{40}{44}\selectfont Inside Voi\par}
+    \vspace{.16in}%
+    {\color{Accent}\fontsize{19}{24}\selectfont\BookSubtitle\par}
+    \vspace{.36in}%
+    {\sffamily\small\textls[90]{ANNOTATED OUTLINE}\par}
+    \vfill
+    {\small CS:APP-inspired layout\par}
+    {\small Source baseline \texttt{06d1215}\par}
+  }{%
+    \iftoggle{manual}{%
+      \raggedright
+      \vspace*{.42in}%
+      {\large Annotated Outline\par}
+      \vspace{.82in}%
+      {\fontsize{39}{44}\selectfont Inside Voi\par}
+      \vspace{.20in}%
+      {\fontsize{16}{21}\selectfont\BookSubtitle\par}
+      \vfill
+      {\small Algorithm Design Manual-inspired layout\par}
+      {\small Source baseline \texttt{06d1215}\par}
+    }{%
+      \centering
+      \vspace*{2.36in}%
+      {\fontsize{30}{36}\selectfont Inside Voi\par}
+      \vspace{.23in}%
+      {\large\BookSubtitle\par}
+      \vspace{.28in}%
+      {Annotated Outline\par}
+      \vspace{.13in}%
+      {\small Manuscript layout \textbullet\ Source baseline \texttt{06d1215}\par}
+      \vfill
+    }%
+  }%
+  \vspace*{.22in}%
+  \clearpage
+  \endgroup
+}
+
+\newcommand{\ContentsTitle}{%
+  \noindent{\bfseries\fontsize{29}{34}\selectfont Contents\par}%
+  \vspace{10pt}%
+}
+
+\newcounter{bookpart}
+\newcounter{bookchapter}
+\newcommand{\OutlinePart}[1]{%
+  \stepcounter{bookpart}%
+  \pdfbookmark[1]{Part \Roman{bookpart}: #1}{part-\arabic{bookpart}}%
+  \par\addvspace{14pt}%
+  \iftoggle{csapp}{%
+    {\noindent\color{Accent}\sffamily\bfseries\small Part \Roman{bookpart}\par}%
+    \vspace{2pt}%
+    {\noindent\bfseries\Large #1\par}%
+    \vspace{4pt}%
+    {\color{Rule}\hrule height .45pt}%
+  }{%
+    \iftoggle{manual}{%
+      {\noindent\bfseries\Large Part \Roman{bookpart}\par}%
+      \vspace{2pt}%
+      {\noindent\Large #1\par}%
+    }{%
+      {\noindent\bfseries\Large
+        \makebox[.43in][l]{\Roman{bookpart}}#1\par}%
+    }%
+  }%
+  \vspace{8pt}%
+}
+
+\newcommand{\OutlineChapter}[2]{%
+  \stepcounter{bookchapter}%
+  \noindent\makebox[.35in][l]{%
+    \iftoggle{csapp}{\color{Accent}\sffamily}{}%
+    \bfseries\small\arabic{bookchapter}}%
+  \begin{minipage}[t]{\dimexpr\textwidth-.35in\relax}
+    {\bfseries\fontsize{11.2}{13}\selectfont #1\par}%
+    \vspace{1pt}%
+    {\fontsize{10.3}{13}\selectfont #2\par}%
+  \end{minipage}\par
+  \vspace{5pt}%
+}
+
+\newcommand{\SampleChapterTitle}{%
+  \thispagestyle{chapter-sample}%
+  \iftoggle{csapp}{\vspace*{.33in}}{\vspace*{.42in}}%
+  \noindent{\iftoggle{csapp}{\color{Accent}\sffamily}{}%
+    \Large\bfseries Chapter 6\par}%
+  \vspace{9pt}%
+  \noindent{\raggedright\bfseries\fontsize{26}{30}\selectfont
+    How Voi frames a message\par}%
+  \vspace{16pt}%
+}
+
+\newcommand{\SampleProblem}{%
+  \iftoggle{manual}{%
+    \par\noindent{\color{Accent}\itshape Problem.}\ Recover a message from a byte stream.\par
+    \noindent{\color{Accent}\itshape Input.}\ A stream of consecutive frames.\par
+    \noindent{\color{Accent}\itshape Output.}\ The kind and payload of one complete frame.\par
+    \vspace{4pt}%
+  }{}%
+}
+
+\newcommand{\SampleTakeaway}[1]{%
+  \par\vspace{4pt}%
+  \iftoggle{manual}{%
+    \noindent{\setlength{\fboxsep}{7pt}\colorbox{Tint}{%
+      \parbox{\dimexpr\textwidth-2\fboxsep\relax}{%
+        \textbf{Takeaway.} #1}}}\par
+  }{%
+    \iftoggle{csapp}{%
+      \noindent{\color{Rule}\rule{\textwidth}{.4pt}}\par
+      \noindent{\color{Accent}\sffamily\bfseries Aside.}\enspace #1\par
+    }{%
+      \noindent\textit{Failure case.}\enspace #1\par
+    }%
+  }%
+}
+
+\lstset{language=Python,basicstyle=\ttfamily\fontsize{9}{12}\selectfont,
+  keywordstyle=\color{Accent}\bfseries,stringstyle=\color{Accent},
+  keepspaces=true,showstringspaces=false,columns=fullflexible,
+  framesep=5pt,rulecolor=\color{Rule},aboveskip=8pt,belowskip=8pt}
+\iftoggle{csapp}{%
+  \lstset{frame=tb,numbers=left,numbersep=7pt,
+    numberstyle=\sffamily\scriptsize\color{Accent},xleftmargin=.25in,xrightmargin=5pt}
+}{%
+  \iftoggle{manual}{\lstset{xleftmargin=.28in}}{%
+    \lstset{frame=single,xleftmargin=6pt,xrightmargin=6pt}%
+  }%
+}
+
+\newcommand{\SampleFrame}{%
+  \begin{center}
+  \begin{tikzpicture}[x=1in,y=1in,font=\small]
+    \draw[draw=Rule] (0,0) rectangle (1.29,.49);
+    \draw[draw=Rule,fill=Tint] (1.29,0) rectangle (2.11,.49);
+    \draw[draw=Rule] (2.11,0) rectangle (4.95,.49);
+    \node[align=center] at (.645,.245) {\textbf{Length}\\4 bytes};
+    \node[align=center] at (1.70,.245) {\textbf{Kind}\\1 byte};
+    \node[align=center] at (3.53,.245) {\textbf{Payload}\\The declared number of bytes};
+  \end{tikzpicture}\par
+  {\small\textbf{Figure 6.1.} The frame starts with the payload length in big-endian order.\par}
+  \end{center}%
+}
+
+\begin{document}
+\pagestyle{empty}
+\CoverPage
+\pagestyle{contents}
+\pdfbookmark[0]{Annotated outline}{outline}
+
+\ContentsTitle
+The book starts with a request to run a project's tests. It follows that request
+from microphone input to a saved report and a spoken announcement. Readers who
+can follow a short Python function can start here. Swift, audio, operating
+systems, networking, and databases enter the story as Voi uses them.
+
+\OutlinePart{Foundations and the first trip through Voi}
+\OutlineChapter{What happens after ``Hey Voi''?}{Follow a request through the
+  Python runtime, the Swift companion, SQLite, and external providers.}
+\OutlineChapter{Data, types, and contracts}{Study records, enums, UUIDs,
+  validation, and serialization through commands, tasks, attempts, results, and artifacts.}
+\OutlineChapter{Concurrency, queues, and time}{Use the conversation and job
+  lifecycles to explain event loops, scheduling, bounded queues, deadlines, and cancellation.}
+\OutlineChapter{Processes, files, and local communication}{Read the startup
+  path from \texttt{voi start} to the Swift companion. Learn about address spaces,
+  subprocesses, file descriptors, sockets, and OS permissions.}
+
+\OutlinePart{From microphone to validated intent}
+\OutlineChapter{Turning sound into bytes}{Work through PCM, sample rates,
+  resampling, and buffering by timing one microphone frame.}
+\OutlineChapter{Wake detection and the Swift companion}{Follow on-device
+  recognition, screen-lock checks, binary framing, and the lifetime of a capture.}
+\OutlineChapter{Keeping a live conversation running}{Trace \texttt{VoiceSession},
+  the Gemini adapter, send and receive loops, interruptions, mute, and reconnects.}
+\OutlineChapter{How a request becomes a command}{Use a model tool call to explain
+  schema validation, clarification, scoped file tickets, and optional window context.}
+
+\clearpage
+\OutlinePart{The durable task engine}
+\OutlineChapter{State machines and invariants}{Draw the transition graph from
+  \texttt{core/transitions.py}. Follow task IDs, attempt IDs, and revisions to see
+  how Voi rejects a stale result.}
+\OutlineChapter{SQLite, transactions, and duplicate delivery}{Read a migration
+  and trace mutation, commit, rollback, and replay. Explain write-ahead logging
+  and how committed events reach subscribers.}
+\OutlineChapter{Scheduling, redirection, and cancellation}{Explain priority,
+  concurrency limits, and executor selection. Follow a request that changes
+  while its first attempt still holds a slot.}
+\OutlineChapter{Reports, announcements, and forgetting}{Trace saved artifacts
+  and durable notices into spoken delivery. Work through what local retention
+  and deletion cover.}
+
+\OutlinePart{Authority, isolation, and recovery}
+\OutlineChapter{How Voi decides what is allowed}{Use an approved operation and
+  a refused one to teach default deny, scoped grants, exact one-time approvals,
+  and revocation.}
+\OutlineChapter{Files, credentials, and workspace copies}{Follow a project into
+  a worker's copy. Explain symlinks, path races, descriptor-relative access,
+  protected names, and Keychain ownership.}
+\OutlineChapter{Supervising a process}{Read the launch, output collection,
+  timeout, signalling, and termination paths. Explain the guarantees and limits
+  of process groups and sandboxing.}
+\OutlineChapter{Emergency stop and crash recovery}{Trace the STOP latch from
+  Swift into the runtime, then follow recorded process identity and orphan
+  cleanup through the crash test.}
+
+\clearpage
+\OutlinePart{Workers, tools, and review}
+\OutlineChapter{Claude workers and the provider boundary}{Compare the read-only
+  worker, editor, and general worker. Trace a streamed result through the adapter
+  and explain how the gatekeeper constrains provider access.}
+\OutlineChapter{General work and project tests}{Follow an isolated command from
+  permission check to exit. Read \texttt{toolbox.run} and \texttt{suite.chooser}
+  together to explain configured commands, built-in recipes, and verdicts.}
+\OutlineChapter{Documents and grounded research}{Follow a copied document
+  through format-specific extraction, then trace a question through
+  \texttt{research.py} to its provider-supplied sources and saved report.}
+\OutlineChapter{The background browser}{Diagram the separate Chrome profile,
+  tool interface, and network gate. Trace reading and locally approved interaction
+  and show how a challenge or changed page affects the job.}
+\OutlineChapter{Reviewing, applying, and undoing edits}{Follow a worker's copy into
+  a change set and digest. Walk through approval, concurrent edit checks, apply,
+  rollback, and undo.}
+\OutlineChapter{Model selection, metering, and budgets}{Trace model selection,
+  a job's estimated cost, and the monthly limit. Explain unknown usage and how
+  a provider bill can differ from Voi's ledger.}
+
+\vspace{12pt}
+\noindent\textbf{Worked example}\par
+Trace a request to fix a failing test. Compare the sandboxed test outcome with
+the source diff, then follow the exact approval and the check that detects a
+human edit made while the worker was running.
+
+\clearpage
+\OutlinePart{Understanding the whole system}
+\OutlineChapter{Three jobs and a dropped connection}{Annotate the golden
+  end-to-end test with a sequence diagram. Follow Claude, research, and tests
+  through a voice reconnect, reports, and announcements.}
+\OutlineChapter{Observability and the native interface}{Trace the menu bar,
+  dashboard, work map, review window, and CLI to durable state, live processes,
+  and worker-reported steps.}
+\OutlineChapter{How to verify Voi's guarantees}{Map unit, property, integration,
+  security, and macOS tests to requirements. Read the acceptance record with an
+  eye for fakes, real local components, and paid services.}
+
+\OutlinePart{Reconstructing and extending Voi}
+\OutlineChapter{Build a minimal Voi from first principles}{Build up from a CLI,
+  SQLite, and fake executor to durable acceptance, bounded scheduling, scoped
+  work, cancellation, and result delivery. Add a fake voice adapter.}
+\OutlineChapter{Extend Voi without breaking its contracts}{Design a new executor
+  with explicit inputs, permission scope, results, cancellation behavior, and
+  tests. Revisit the contracts affected by changing storage, provider, or platform.}
+
+\vspace{12pt}
+\noindent\textbf{Appendices}\par
+Repository and process map, database schema and event vocabulary,
+configuration and data locations, selected architecture decisions, glossary,
+bibliography, and source index.
+
+\clearpage
+\pdfbookmark[0]{Sample technical page}{sample}
+\SampleChapterTitle
+The Python runtime and Swift companion communicate over a Unix stream socket.
+A read can end in the middle of a message or include bytes from the next one.
+Both programs use the same frame format to recover message boundaries.
+
+\iftoggle{csapp}{\par\medskip\noindent\textbf{6.1\quad The frame layout}\par}{}
+
+\SampleProblem
+\SampleFrame
+
+\noindent{\small\textbf{Listing 6.1.} Encoding a JSON frame
+  \hfill\texttt{src/voi/ipc/protocol.py:39--47}}\par
+\begin{lstlisting}[firstnumber=39]
+def pack(message: dict[str, Any]) -> bytes:
+    """Package a JSON message, refusing non-standard numbers and oversized frames."""
+    try:
+        content = json.dumps(message, allow_nan=False, ensure_ascii=False).encode()
+    except (TypeError, ValueError):
+        raise ProtocolError("unusable message") from None
+    if len(content) > MAX_MESSAGE:
+        raise ProtocolError("message too large")
+    return len(content).to_bytes(4, "big") + bytes([JSON]) + content
+\end{lstlisting}
+
+\noindent\textbf{Walkthrough.} \mbox{\texttt{pack(\{"ok": True\})}} yields
+\mbox{\texttt{\{"ok": true\}}}, a twelve-byte payload. The frame starts with
+\mbox{\texttt{00 00 00 0c}} followed by \texttt{4a}, the tag for JSON. The receiver
+reads five bytes, checks the declared length and kind, then reads twelve more.
+
+\SampleTakeaway{A complete header can be followed by a partial payload.
+  If the connection closes mid-frame, \texttt{readexactly} raises an
+  incomplete-read error before decoding begins.}
+\end{document}
