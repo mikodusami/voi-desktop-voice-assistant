@@ -685,14 +685,19 @@ class StateStore(_Reader):
         async with self._write_lock:
             await self._writer.execute("PRAGMA secure_delete = ON")
 
-    async def shrink_log(self) -> None:
+    async def shrink_log(self) -> bool:
         """Empty SQLite's side file, which can still hold deleted content.
 
-        Another program that is reading can prevent that for now. Then SQLite does it
-        later by itself.
+        Returns whether that worked. Another program that is reading can prevent it for
+        now. Then SQLite does it later by itself.
         """
-        async with self._write_lock:
-            await self._writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        async with (
+            self._write_lock,
+            self._writer.execute("PRAGMA wal_checkpoint(TRUNCATE)") as rows,
+        ):
+            row = await rows.fetchone()
+        # The first number is 1 when a reader was in the way.
+        return row is not None and row[0] == 0
 
     @asynccontextmanager
     async def transaction(
