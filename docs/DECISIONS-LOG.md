@@ -2129,6 +2129,17 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Session transcript; test output.
 
+### D-069: Correction to D-068: coverage figure
+
+- **Timestamp (UTC):** recorded 2026-12-03T02:33:53Z (`date -u`)
+- **Task/step:** T11, branch `feat/t11-edits`
+- **Status:** Correction
+- **Decision:** D-068 says 97.9% coverage. The measured total is 97.73%. Everything else in
+  that entry stands.
+- **Affected files:** this log
+- **Supersedes / Superseded by:** Corrects one figure in D-068 / None
+- **Source:** `pytest --cov=voi --cov-branch`.
+
 ---
 
 ## Open items
