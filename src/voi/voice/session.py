@@ -154,6 +154,25 @@ class VoiceSession:
             raise voice_provider.ProviderError("not connected", retryable=True)
         await self._connection.send_picture(jpeg)
 
+    async def send_note(self, text: str) -> bool:
+        """Deliver a short text update from Voi to the active model connection.
+
+        Returns ``True`` if the update was sent, or ``False`` if the session is
+        not connected or sending failed.
+        """
+        connection = self._connection
+        if connection is None or self._end.is_set():
+            return False
+        async with self._sending:
+            if self._connection is not connection or self._end.is_set():
+                return False
+            try:
+                await connection.send_note(text)
+            except voice_provider.ProviderError:
+                return False
+            self._touch()
+            return True
+
     def end(self) -> None:
         """Hang up. This only raises a flag; ``run`` tidies up. Tasks carry on."""
         self._end.set()
