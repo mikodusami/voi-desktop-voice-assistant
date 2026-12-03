@@ -131,6 +131,15 @@ class GeminiConnection:
         except Exception as error:
             raise _safe_error(error) from None
 
+    async def send_picture(self, jpeg: bytes) -> None:
+        """Show Gemini one picture. The library calls it video, with a single frame."""
+        try:
+            await self._session.send_realtime_input(
+                video=types.Blob(data=jpeg, mime_type="image/jpeg")
+            )
+        except Exception as error:
+            raise _safe_error(error) from None
+
     async def end_audio(self) -> None:
         """Say that the microphone has been closed for now."""
         try:
