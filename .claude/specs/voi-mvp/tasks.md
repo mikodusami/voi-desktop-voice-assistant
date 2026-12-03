@@ -65,6 +65,7 @@ Strict mode, when the developer requests it, additionally requires:
   - Opens only when the user clicks or asks: committed task states and elapsed time, microphone name and level, connection state, measured answer delay, Mute and STOP. STOP engages the emergency latch even if Voi is unresponsive; show this design and obtain approval before coding. No chat field, no transcript history, no invented progress or cost. Test P15.
   - _Requirements: R05, R14, R17_
 - [ ] 16. T16 — Live work map, the developer's end goal for the Swift app (D-055). (Do it after T15 and T09, before T13.)
+  - Built (D-081). Still open: watching a real, long job.
   - Voi in the middle, one branch per current task, and under each task the steps that its worker reported: for Claude, the files read and searches made. All tasks visible at once; one task can be opened for detail. Finished and failed work looks different, with words as well as colour. Needs progress events from the workers, for example Claude Code's streamed output. Show the design of that stream before coding it, because it comes from the sandboxed agent and is untrusted text. Only reported facts, no invented steps or percentages. Little processor use, and none while hidden. Test P15.
   - _Requirements: R05, R09, R13, R17_
 - [ ] 10. T10 — macOS context and immutable anchors.
