@@ -209,6 +209,37 @@ class FileMap:
         with self._lock:
             return self._tickets.get(ticket)
 
+    def ticket_for(self, path: str) -> Match | None:
+        """Return a ticket for a path that did not come from a search, if it is allowed.
+
+        It must be a real path, without links, inside the places, and visible on the
+        map: nothing hidden, protected or inside a bundle anywhere on the way.
+        """
+        if not path.startswith("/") or os.path.realpath(path) != path:
+            return None
+        where = Path(path)
+        place = next((p for p in self._places if where.is_relative_to(p)), None)
+        if place is None or place == path:
+            return None
+        parts = where.relative_to(place).parts
+        if any(
+            part.startswith(".") or part in _SKIPPED or part.endswith(_BUNDLES)
+            for part in parts
+        ):
+            return None
+        entry = self._look(path, where.name)
+        if entry is None:
+            return None
+        with self._lock:
+            return self._ticket(entry)
+
+    def project_of(self, path: str) -> Match | None:
+        """Return the closest code project that a file belongs to, if it is allowed."""
+        for parent in Path(path).parents:
+            if (parent / ".git").exists():
+                return self.ticket_for(str(parent))
+        return None
+
     # ------------------------------------------------------------------
     # Making the map (the lock is held)
     # ------------------------------------------------------------------
