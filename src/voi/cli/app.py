@@ -493,6 +493,7 @@ def start(
     # need it. ``voi version`` should not have to wait for Google.
     from voi.audio import companion as audio_companion
     from voi.audio import wake as audio_wake
+    from voi.browser import by_hand, chrome
     from voi.context import screen
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
@@ -501,7 +502,7 @@ def start(
     from voi.memory import notices
     from voi.notifications import announcer
     from voi.notifications import voice as local_voice
-    from voi.runtime import commands, delegation, switchboard
+    from voi.runtime import asking, commands, delegation, switchboard
     from voi.runtime import foreground as runtime_foreground
     from voi.runtime import wake as runtime_wake
     from voi.voice import gemini
@@ -533,7 +534,7 @@ def start(
     if not foreground and not detached:
         control_commands.start_detached()
         return
-    if allowed.places and limits.enabled:
+    if limits.enabled:
         try:
             helper = delegation.prepare()
             typer.echo("Claude is on. Each job gets a copy of one folder only.")
@@ -554,6 +555,10 @@ def start(
         keeper: list[engine.PermissionEngine] = []
         book = ledger.Ledger(store, money_commands.monthly_limit)
         board = steps.StepBoard()
+        asks = asking.ApprovalDesk(lambda: keeper[0], typer.echo)
+        hands: by_hand.BrowserDesk | None = None
+        if settings.browser.enabled and chrome.is_installed():
+            hands = by_hand.BrowserDesk(chrome.profile_folder(Path.home()))
         desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
         policies = delegation.make_policies(
             store,
@@ -567,6 +572,8 @@ def start(
             desk,
             changed,
             board,
+            asks,
+            hands,
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
@@ -584,6 +591,7 @@ def start(
                         usual[0] if usual else None,
                         desk,
                         book,
+                        hands,
                     )
                 )
                 bus = event_bus.EventBus(store.events_after)
@@ -632,6 +640,7 @@ def start(
                                 stage.menu(action, on) if stage else None
                             ),
                             desk.hear,
+                            asks.hear,
                         )
                         async with contextlib.AsyncExitStack() as trying:
                             await trying.enter_async_context(line)
@@ -639,7 +648,7 @@ def start(
                             # It works, so the line stays open until the end. If it had
                             # not, it would be closed right here.
                             running.push_async_exit(trying.pop_all().__aexit__)
-                        desk.window = line
+                        desk.window = asks.window = line
                         offered += (
                             runtime_foreground.PANEL_TOOL,
                             runtime_foreground.VITALS_TOOL,
@@ -664,7 +673,7 @@ def start(
                     except (runtime_wake.WakeError, companion.CompanionError) as error:
                         if detached:
                             raise  # No keyboard and no app: nobody could talk to Voi.
-                        line = desk.window = None
+                        line = desk.window = asks.window = None
                         typer.echo(
                             f"No pill, panel or wake phrase. Enter works: {error}"
                         )
