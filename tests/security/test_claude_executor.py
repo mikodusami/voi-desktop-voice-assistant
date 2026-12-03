@@ -74,6 +74,7 @@ class Processes:
         _token: Any,
         environment: Mapping[str, str],
         _watch: Any = None,
+        **_extra: Any,
     ) -> supervisor.ProcessOutcome:
         """Look around the room, then report the scripted outcome."""
         self.template, self.workspace = template, folder
