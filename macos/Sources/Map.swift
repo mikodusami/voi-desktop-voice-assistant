@@ -258,14 +258,16 @@ final class WorkMap {
             return
         }
         model.now = Date()
-        // Only the clocks on the cards need it, and nobody needs them when all is quiet.
+        // Only the clocks on active cards need it; terminal states (completed, failed,
+        // interrupted) never change once finished.
+        let active: Set<String> = ["running", "queued", "cancelling", "blocked"]
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.model.jobs.contains(where: { $0.status != "completed" }) else { return }
+                guard let self, self.model.jobs.contains(where: { active.contains($0.status) }) else { return }
                 self.model.now = Date()
             }
         }
-        if !placed, let screen = NSScreen.main?.visibleFrame {
+        if !placed, let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             placed = true
             let size = host.fittingSize
             panel.setFrame(
