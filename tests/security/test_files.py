@@ -361,3 +361,15 @@ def test_scanning_tells_folders_from_links(root: Path) -> None:
     assert found == ((".env", False), ("link", False), ("sub", True))
     with pytest.raises(files.FileAccessError):
         files.scan_directory(str(root / "link"))
+
+
+def test_the_true_spelling(root: Path) -> None:
+    """A Mac's disk ignores case. The true spelling is the one on the disk."""
+    (root / "Project").mkdir()
+    (root / "Project" / "Notes.md").write_text("x")
+    (root / "link").symlink_to(root / "Project")
+    real = os.path.realpath(root)
+    for spelled in (f"{real}/project", f"{real.upper()}/PROJECT", f"{real}/link"):
+        assert files.true_path(spelled) == f"{real}/Project"
+    assert files.true_path(f"{real}/project/notes.MD") == f"{real}/Project/Notes.md"
+    assert files.true_path(f"{real}/gone/Away") == f"{real}/gone/Away"
