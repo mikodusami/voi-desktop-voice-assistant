@@ -50,6 +50,9 @@ _JPEG: Final[bytes] = b"\xff\xd8\xff"
 _PIECE: Final[int] = 5_000
 """Characters of text per message. One can take twelve bytes on the way."""
 
+_OLDEST_PHRASE: Final[float] = 15.0
+"""A spoken answer that took longer to arrive does not count."""
+
 _NUMBERS: Final[tuple[str, ...]] = (
     "cpu",
     "memory_used",
@@ -99,6 +102,19 @@ def _clean_context(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _spoken(content: dict[str, Any]) -> tuple[float, float] | None:
+    """Return when a phrase began and ended, in seconds ago. Anything odd is no time."""
+    began, ended = content.get("began"), content.get("ended")
+    if (
+        content.get("by") == "voice"
+        and isinstance(began, int | float)
+        and isinstance(ended, int | float)
+        and 0 <= ended <= began <= _OLDEST_PHRASE
+    ):
+        return float(began), float(ended)
+    return None
+
+
 def _clean_vitals(raw: Any) -> dict[str, Any]:
     """Keep only what we know: numbers by name, the heat word, and up to four apps."""
     if not isinstance(raw, dict):
@@ -140,7 +156,9 @@ class Companion:
         on_wake: Callable[[], None],
         show: Callable[[str], None],
         on_menu: Callable[[str, bool], None] = lambda _action, _on: None,
-        on_review: Callable[[str, str, str, str], None] = lambda *_wish: None,
+        on_review: Callable[
+            [str, str, str, tuple[float, float] | None], None
+        ] = lambda *_wish: None,
     ) -> None:
         """Prepare the line.
 
@@ -151,7 +169,8 @@ class Companion:
         - ``show``: prints one line.
         - ``on_menu``: called for a menu choice: what, and whether on or off.
         - ``on_review``: called for an answer in the review window: what, which change
-          set, its fingerprint, and "button" or "voice".
+          set, its fingerprint, and for a spoken one, how many seconds ago it began and
+          ended.
         """
         self._path = path
         self._words = [list(word) for word in words]
@@ -491,9 +510,13 @@ class Companion:
                 ):
                     self._on_menu(action, on)
             case "review":
-                wish = [content.get(key) for key in ("action", "id", "digest", "by")]
+                wish = [content.get(key) for key in ("action", "id", "digest")]
                 if all(isinstance(part, str) and len(part) <= 100 for part in wish):
-                    self._on_review(*wish)
+                    action, which, digest = map(str, wish)
+                    if content.get("by") == "button":
+                        self._on_review(action, which, digest, None)
+                    elif (spoken := _spoken(content)) is not None:
+                        self._on_review(action, which, digest, spoken)
             case "vitals":
                 if self._vitals is not None and not self._vitals.done():
                     self._vitals.set_result(content.get("vitals"))
