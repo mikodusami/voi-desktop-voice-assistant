@@ -12,6 +12,7 @@ from typing import Protocol
 from uuid import UUID
 
 from voi.core.models import ExecutionAttempt, ExecutionResult, Task
+from voi.security.models import Allowance
 
 __all__ = ["CancellationToken", "ExecutorPolicy", "TaskExecutor"]
 
@@ -76,8 +77,10 @@ class ExecutorPolicy:
         ``None`` for the overall task limit only.
     :ivar attempt_timeout_seconds: Ceiling for one attempt, or ``None`` for the
         task budget only. The smaller of the two applies (ADR-18).
+    :ivar allowance: Cuts every grant for this executor down to what it needs.
     """
 
     executor: TaskExecutor
     max_concurrent: int | None = None
     attempt_timeout_seconds: float | None = None
+    allowance: Allowance | None = None
