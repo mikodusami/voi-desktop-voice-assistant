@@ -455,6 +455,7 @@ def start(
     # need it. ``voi version`` should not have to wait for Google.
     from voi.audio import companion as audio_companion
     from voi.audio import wake as audio_wake
+    from voi.context import screen
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
     from voi.execution import file_map
@@ -552,6 +553,7 @@ def start(
                 )
                 stage: runtime_foreground.Foreground | None = None
                 line: companion.Companion | None = None
+                seeing: screen.ScreenTools | None = None
                 waking = settings.audio.wake_enabled
                 if runtime_wake.is_built() or waking:
                     try:
@@ -573,6 +575,10 @@ def start(
                         offered += (
                             runtime_foreground.PANEL_TOOL,
                             runtime_foreground.VITALS_TOOL,
+                            *screen.DECLARATIONS,
+                        )
+                        seeing = screen.ScreenTools(
+                            line, allowed, permissions, typer.echo
                         )
                         microphone = audio_companion.CompanionAudio(
                             line,
@@ -596,6 +602,7 @@ def start(
                         runtime_foreground.load_instruction(
                             workers=tasks.workers,
                             can_look=looking is not None,
+                            can_see=seeing is not None,
                         ),
                         offered,
                     ),
@@ -610,6 +617,7 @@ def start(
                     line=line,
                     wake_enabled=waking,
                     looking=looking,
+                    seeing=seeing,
                     save_wake=lambda on: settings_file.save_setting(
                         config.default_config_path(Path.home()),
                         "audio",
