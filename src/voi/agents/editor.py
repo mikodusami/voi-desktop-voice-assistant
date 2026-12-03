@@ -14,7 +14,7 @@ import contextlib
 import os
 import shutil
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +22,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from voi import config
-from voi.agents import claude, gatekeeper, workspace
+from voi.agents import claude, gatekeeper, toolserver, workspace
 from voi.core import models
 from voi.execution import changes, reports, suite
 from voi.execution import purse as purses
@@ -96,16 +96,19 @@ class ClaudeEditor(claude.ClaudeExecutor):
         *parts: Any,
         store: changes.ChangeStore,
         settle: Callable[[changes.ChangeSet], Awaitable[bool]],
+        choose: Callable[[str], suite.Plan] | None = None,
         **options: Any,
     ) -> None:
         """Take the same parts as a reading Claude, and two more.
 
         - ``store``: where changes are kept.
         - ``settle``: applies them if the user arranged that, and says whether it did.
+        - ``choose``: knows how a project is tested.
         """
         super().__init__(*parts, **options)
         self._store = store
         self._settle = settle
+        self._choose = choose or (lambda folder: suite.plan_for(folder))
 
     async def execute(
         self,
@@ -194,7 +197,7 @@ class ClaudeEditor(claude.ClaudeExecutor):
         # The real path: macOS keeps its temp folder behind a link.
         untouched = Path(await asyncio.to_thread(_new_base))
         try:
-            async with workspace.room(folder) as (room, _copied):
+            async with workspace.room(folder, in_part=True) as (room, copied):
                 work = Path(room) / "work"
                 # A clone, so a second copy costs no time and no space.
                 await asyncio.to_thread(
@@ -207,20 +210,34 @@ class ClaudeEditor(claude.ClaudeExecutor):
                     )
                 if cancellation.is_cancelled:
                     return _Draft(None, "stopped before Claude started")
-                outcome = await self._run(
-                    room, task, context, cancellation, rung, purse
-                )
+                async with self._counter(room, task, context, cancellation) as counter:
+                    outcome = await self._run(
+                        room,
+                        task,
+                        context,
+                        cancellation,
+                        rung,
+                        purse,
+                        counter,
+                        [claude.PARTIAL] if copied.partial else [],
+                    )
                 if not outcome.verified:
                     raise RuntimeError("Claude could not be proved to have stopped")
                 said = claude.judge(outcome)
                 if said.text is None:
                     return _Draft(None, said.problem, said.again)
                 self._board.note(task.id, "compare")
+                await asyncio.to_thread(self._tidy, untouched, work)
                 found, refused, contents = await asyncio.to_thread(
                     changes.compare, untouched, work
                 )
                 verdict, passed, again = "The tests were not run.", False, None
-                if found and not cancellation.is_cancelled:
+                if copied.partial:
+                    verdict = (
+                        "The tests were not run, because only a part of the folder was"
+                        " copied."
+                    )
+                elif found and not cancellation.is_cancelled:
                     self._board.note(task.id, "run", "the project's tests")
                     verdict, passed, failed = await self._test(
                         folder, str(work), context, cancellation
@@ -247,6 +264,21 @@ class ClaudeEditor(claude.ClaudeExecutor):
         finally:
             await asyncio.to_thread(shutil.rmtree, untouched, ignore_errors=True)
 
+    @contextlib.asynccontextmanager
+    async def _counter(
+        self,
+        _room: str,
+        _task: models.Task,
+        _context: security_models.ExecutionContext,
+        _cancellation: executor.CancellationToken,
+    ) -> AsyncIterator[toolserver.ToolServer | None]:
+        """Offer tools of Voi's own. Here, none."""
+        yield None
+
+    def _tidy(self, _untouched: Path, _work: Path) -> tuple[str, ...]:
+        """Clean up before the comparison. Here, there is nothing to clean."""
+        return ()
+
     def _start_from(self, earlier: UUID, folder: str, work: Path) -> tuple[str, ...]:
         """Put earlier changes into the copy, if they are for this folder and alive."""
         found, state = self._store.get(earlier)
@@ -268,7 +300,7 @@ class ClaudeEditor(claude.ClaudeExecutor):
         The recipe comes from the real folder, not from the copy that Claude edited.
         """
         try:
-            plan = await asyncio.to_thread(suite.plan_for, folder)
+            plan = await asyncio.to_thread(self._choose, folder)
         except suite.PlanError as error:
             return f"The tests were not run, because {error}.", False, False
         await self._permissions().require(
