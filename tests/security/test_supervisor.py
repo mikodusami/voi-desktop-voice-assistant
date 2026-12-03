@@ -381,7 +381,9 @@ async def test_unrecordable_process_is_stopped(
     """If ownership cannot be stored, the process must not keep running."""
     pids: list[int] = []
 
-    async def broken(pid: int, _context: ExecutionContext) -> ManagedProcess:
+    async def broken(
+        pid: int, _identity: str | None, _context: ExecutionContext
+    ) -> ManagedProcess:
         """Fail as a full disk would."""
         pids.append(pid)
         raise OSError("disk")
@@ -407,14 +409,7 @@ async def test_already_cancelled_execution_starts_nothing(runner: Runner) -> Non
 
 async def _remember(runner: Runner, pid: int, identity: str | None = None) -> None:
     """Store a process as if an earlier Voi had started it."""
-    record = await runner.supervisor._record(pid, runner.context)
-    if identity is not None:
-        async with runner.store.transaction("test", uuid4()) as tx:
-            changed = record.evolve(start_identity=identity)
-            await tx.connection.execute(
-                "UPDATE managed_processes SET record_json = ? WHERE id = ?",
-                (changed.model_dump_json(), str(record.id)),
-            )
+    await runner.supervisor._record(pid, identity or process_start(pid), runner.context)
 
 
 @pytest.mark.asyncio
