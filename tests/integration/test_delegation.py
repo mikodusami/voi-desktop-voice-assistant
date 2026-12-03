@@ -464,3 +464,33 @@ def test_allowances_only_shrink(store: state_store.StateStore) -> None:
     small = engine.PermissionEngine(store)
     with pytest.raises(ValueError, match="not allowed"):
         small.new_grant(uuid4(), None, research.ALLOWANCE)
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_test_command_is_never_blank(
+    store: state_store.StateStore,
+) -> None:
+    """Spaces only would become an empty command, and that passes every time."""
+    proposed: list[tuple[str, str]] = []
+
+    class Places:
+        """One known folder."""
+
+        def redeem(self, _ticket: str) -> Any:
+            """Return the folder."""
+            return type("Entry", (), {"path": "/project", "is_folder": True})()
+
+    made = tools.TaskTools(
+        store,
+        Any,  # type: ignore[arg-type]
+        Places(),  # type: ignore[arg-type]
+        propose=lambda folder, command: proposed.append((folder, command)),
+    )
+    w = Window(store, made)
+    for command, words in (("   ", "empty"), ("a\tb", "invisible")):
+        answer = await w.ask("propose_test_command", folder_ticket="t", command=command)
+        assert words in answer["error"]
+    assert "ok" in await w.ask(
+        "propose_test_command", folder_ticket="t", command=" make check "
+    )
+    assert proposed == [("/project", "make check")]
