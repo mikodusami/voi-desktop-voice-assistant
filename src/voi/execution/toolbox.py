@@ -8,7 +8,6 @@ holds a project's own tests (``agents/sandbox.py``), with less room behind it.
 Requirements: R07.2, R13.2, R13.3, R20.1, R20.5; ADR-49.
 """
 
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -16,6 +15,7 @@ from typing import Final
 from voi.agents import sandbox
 from voi.orchestration import executor
 from voi.runtime import supervisor
+from voi.security import files
 from voi.security import models as security_models
 
 __all__ = ["CLOSED", "TOOL", "programs", "run", "search_path"]
@@ -77,8 +77,8 @@ def programs() -> tuple[str, ...]:
     """Return the folders with installed programs that exist, as real paths."""
     home = Path.home()
     wanted = [*map(Path, _MAC), *(home / place for place in _HOME)]
-    found = [os.path.realpath(place) for place in wanted if place.is_dir()]
-    inside = os.path.realpath(home)
+    found = [files.true_path(str(place)) for place in wanted if place.is_dir()]
+    inside = files.true_path(str(home))
     return tuple(
         dict.fromkeys(
             place
