@@ -19,7 +19,7 @@ from voi.security.files import FileAccessError, content_hash, read_file, write_f
 
 __all__ = ["save_microphone", "save_setting"]
 
-Value = str | bool | list[str]
+Value = str | bool | float | list[str]
 """What a setting saved by Voi can be."""
 
 _TABLE: Final[re.Pattern[str]] = re.compile(r"\s*\[")
@@ -33,7 +33,7 @@ def _with_setting(text: str, table: str, key: str, value: Value) -> str:
     """
     header = re.compile(rf"\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?")
     existing = re.compile(rf"\s*{re.escape(key)}\s*=")
-    # A JSON string, boolean or list of strings is also a TOML one.
+    # A JSON string, boolean, number or list of strings is also a TOML one.
     setting = f"{key} = {json.dumps(value, ensure_ascii=False)}"
     lines = text.split("\n")
     found = next((i for i, line in enumerate(lines) if header.fullmatch(line)), None)
