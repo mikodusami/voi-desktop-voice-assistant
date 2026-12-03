@@ -2267,6 +2267,23 @@ Verified time sources:
 - **Supersedes / Superseded by:** Changes D-068 (new tests), D-063 (locked screen) / None
 - **Source:** Developer's message with the review; test output and measurements.
 
+### D-074: T18 and the review fixes merged into main and pushed
+
+- **Timestamp (UTC):** recorded 2026-12-03T04:46:42Z (`date -u`)
+- **Task/step:** Repository, branches `feat/t18-models` and `main`
+- **Status:** Approved (developer: "yes merge and push").
+- **Decision:**
+  1. `main` is fast-forwarded to `feat/t18-models` and pushed to `origin` without force.
+  2. This is permission for this push only. "Never push" in `AGENTS.md` stays.
+  3. T19 is not approved by this. Its design was shown, and the developer has not answered
+     about it yet.
+- **Checks before pushing:** the repository's public page gives 404 while a known public one
+  gives 200, so it is private; the new changes contain no key patterns and no email address
+  of the developer; the gates passed on the code being merged (D-073).
+- **Affected files:** this log
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
