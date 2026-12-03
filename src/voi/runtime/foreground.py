@@ -20,7 +20,7 @@ Requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from importlib import resources
 from typing import Any, Final
 
@@ -83,18 +83,26 @@ VITALS_TOOL: Final[Mapping[str, Any]] = {
 questions only (D-056)."""
 
 
-def load_instruction(*, can_delegate: bool = False, can_look: bool = False) -> str:
+def load_instruction(*, workers: Collection[str] = (), can_look: bool = False) -> str:
     """Fetch the pep talk Gemini gets before every conversation.
 
-    It ends honestly: with what Voi can do right now, and without what it cannot.
+    It is put together from what works today: one page per worker, whether files can be
+    looked at, and what to say about the rest. It never promises more.
 
     It lives in ``voice/``, under version control, so nobody can quietly change Voi's
     personality on a Friday night.
     """
+    pages = ["instruction", "can_look" if can_look else "cannot_look"]
+    pages += [
+        f"can_{name}" for name in ("claude", "tests", "research") if name in workers
+    ]
+    pages.append("jobs" if workers else "no_jobs")
+    if "claude" not in workers:
+        pages.append("no_claude")
     folder = resources.files("voi.voice")
-    names = ["instruction.md", "can_look.md" if can_look else "cannot_look.md"]
-    names.append("can_delegate.md" if can_delegate else "chat_only.md")
-    return "\n".join((folder / name).read_text(encoding="utf-8") for name in names)
+    return "\n".join(
+        (folder / f"{page}.md").read_text(encoding="utf-8") for page in pages
+    )
 
 
 class Foreground:
