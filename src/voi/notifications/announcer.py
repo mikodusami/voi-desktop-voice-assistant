@@ -226,7 +226,7 @@ class Announcer:
         """
         title = task.title[:_TITLE]
         ended_well = task.status is models.TaskStatus.COMPLETED
-        if task.executor_id in {"tests", "claude_edit"} and ended_well:
+        if task.executor_id in {"tests", "claude_edit", "worker"} and ended_well:
             attempts = await self._store.list_attempts(task.id)
             result = attempts[-1].result if attempts else None
             if result is not None:
