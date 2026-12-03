@@ -286,7 +286,14 @@ async def test_reviews_arrive_whole_and_answers_are_checked() -> None:
         app.say(type="review", action="apply", id="1", digest="d" * 101, by="button")
         voice = {"type": "review", "action": "apply", "id": "1", "digest": "d"}
         voice["by"] = "voice"
-        for began, ended in ((None, 0), (1, 2), (-1, -2), (99, 1), ("1", "0")):
+        for began, ended in (
+            (None, 0),
+            (1, 2),
+            (-1, -2),
+            (99, 1),
+            ("1", "0"),
+            (True, False),
+        ):
             app.say(**voice, began=began, ended=ended)
         app.say(**(voice | {"by": "somebody"}), began=1, ended=0)
         app.say(**voice, began=float("nan"), ended=0)
@@ -378,6 +385,57 @@ async def test_vitals_are_asked_for_and_cleaned(
             await asyncio.sleep(0.02)
             app.say(type="vitals", vitals=odd)
             assert not (await asking or {}).get("busiest")
+
+
+async def test_pack_rejects_oversized_and_nan() -> None:
+    """Outgoing frames never exceed MAX_MESSAGE or emit non-standard NaN."""
+    with pytest.raises(protocol.ProtocolError):
+        protocol.pack({"type": "bad", "value": float("nan")})
+    with pytest.raises(protocol.ProtocolError):
+        protocol.pack({"type": "big", "data": "x" * protocol.MAX_MESSAGE})
+
+
+async def test_vitals_recovers_after_timeout_and_disconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A timed-out or dropped vitals check does not permanently brick future ones."""
+    monkeypatch.setattr(companion, "_VITALS_SECONDS", 0.05)
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        assert await a.end.ask_vitals() is None
+        before = [m["type"] for m in app.told].count("vitals")
+        assert before == 1
+
+        asking = asyncio.ensure_future(a.end.ask_vitals())
+        await eventually(lambda: [m["type"] for m in app.told].count("vitals") == 2)
+        app.say(type="vitals", vitals={"cpu": 0.25})
+        assert (await asking or {}).get("cpu") == 0.25
+
+        # Disconnect wakes an in-flight vitals check immediately.
+        monkeypatch.setattr(companion, "_VITALS_SECONDS", 5.0)
+        pending = asyncio.ensure_future(a.end.ask_vitals())
+        await eventually(lambda: [m["type"] for m in app.told].count("vitals") == 3)
+        await app.hang_up()
+        async with asyncio.timeout(0.5):
+            assert await pending is None
+
+        # Reconnect works cleanly.
+        app2 = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        asking2 = asyncio.ensure_future(a.end.ask_vitals())
+        await eventually(lambda: app2.last("vitals") == {"type": "vitals"})
+        app2.say(type="vitals", vitals={"cpu": 0.5})
+        assert (await asking2 or {}).get("cpu") == 0.5
+
+
+async def test_oversized_review_head_is_refused_without_crashing_app() -> None:
+    """An oversized review envelope fails safely instead of exceeding MAX_MESSAGE."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        assert await a.end.show_review({"id": "1", "blob": "x" * 70_000}, "+a") is False
+        assert not app.closed.is_set()
 
 
 @pytest.mark.macos
