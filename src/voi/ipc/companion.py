@@ -75,8 +75,11 @@ class CompanionError(Exception):
 
 def _is_same_user(writer: asyncio.StreamWriter) -> bool:
     """Ask macOS which user is at the other end. Any doubt means no."""
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return False
     try:
-        raw = writer.get_extra_info("socket").getsockopt(0, _LOCAL_PEERCRED, 76)
+        raw = sock.getsockopt(0, _LOCAL_PEERCRED, 76)
         _version, user = struct.unpack_from("=II", raw)
     except (OSError, struct.error):
         return False
@@ -99,6 +102,7 @@ def _clean_context(raw: dict[str, Any]) -> dict[str, Any]:
         "title": _line(raw.get("title"), 300),
         "document": document if usable and "\0" not in str(document) else None,
         "titles_allowed": raw.get("titles_allowed") is True,
+        "bundle": _line(raw.get("bundle"), 200),
     }
 
 
@@ -109,6 +113,10 @@ def _spoken(content: dict[str, Any]) -> tuple[float, float] | None:
         content.get("by") == "voice"
         and isinstance(began, int | float)
         and isinstance(ended, int | float)
+        and not isinstance(began, bool)
+        and not isinstance(ended, bool)
+        and math.isfinite(began)
+        and math.isfinite(ended)
         and 0 <= ended <= began <= _OLDEST_PHRASE
     ):
         return float(began), float(ended)
@@ -136,7 +144,9 @@ def _clean_vitals(raw: Any) -> dict[str, Any]:
     apps = raw.get("busiest")
     clean["busiest"] = [
         {
-            "name": "".join(c for c in str(app.get("name")) if c.isprintable())[:60],
+            "name": "".join(c for c in str(app.get("name") or "") if c.isprintable())[
+                :60
+            ],
             "cores": round(app["share"], 2),
         }
         for app in (apps if isinstance(apps, list) else [])[:4]
@@ -283,6 +293,7 @@ class Companion:
         """No more audio. Anything still on its way is dropped."""
         if self._push is not None:
             self._push = None
+            self._lost = lambda: None
             self._send({"type": "capture", "on": False, "id": self._capture})
 
     def show_state(self, name: str | None) -> None:
@@ -313,18 +324,25 @@ class Companion:
             writer = self._writer
             if writer is None:
                 return False
-            self._send({"type": "review", **head})
+            if not self._send_to(writer, {"type": "review", **head}):
+                return False
             try:
                 for start in range(0, len(text), _PIECE):
+                    if self._writer is not writer:
+                        return False
                     piece = text[start : start + _PIECE]
-                    self._send({"type": "review_text", "text": piece})
+                    if not self._send_to(
+                        writer, {"type": "review_text", "text": piece}
+                    ):
+                        return False
                     async with asyncio.timeout(_VITALS_SECONDS):
                         await writer.drain()
             except (OSError, TimeoutError):
                 return False
+            if self._writer is not writer:
+                return False
             # Only now may the window offer its buttons.
-            self._send({"type": "review_end", "id": head["id"]})
-            return self._writer is writer
+            return self._send_to(writer, {"type": "review_end", "id": head["id"]})
 
     async def ask_vitals(self) -> dict[str, Any] | None:
         """Ask the app how the computer is doing. ``None`` if it does not answer.
@@ -336,16 +354,21 @@ class Companion:
         if self._vitals is None or self._vitals.done():
             self._vitals = asyncio.get_running_loop().create_future()
             self._send({"type": "vitals"})
+        waiting = self._vitals
         try:
             async with asyncio.timeout(_VITALS_SECONDS):
-                return _clean_vitals(await asyncio.shield(self._vitals))
+                raw = await asyncio.shield(waiting)
         except TimeoutError:
+            if self._vitals is waiting and not waiting.done():
+                self._vitals = None
             return None
+        return None if raw is None else _clean_vitals(raw)
 
-    async def ask_context(self) -> dict[str, Any] | None:
+    async def ask_context(self, refused: Sequence[str] = ()) -> dict[str, Any] | None:
         """Ask what is in front. ``None`` if the app does not answer in time."""
+        details: dict[str, Any] = {"refuse": list(refused)} if refused else {}
         async with self._asking:
-            answer = await self._ask("context", {})
+            answer = await self._ask("context", details)
         return _clean_context(answer) if isinstance(answer, dict) else None
 
     async def ask_picture(
@@ -406,13 +429,24 @@ class Companion:
     def _send(self, message: dict[str, Any]) -> None:
         """Send without waiting. An app that does not read its post is hung up on."""
         writer = self._writer
-        if writer is None or writer.is_closing():
-            return
+        if writer is not None:
+            self._send_to(writer, message)
+
+    def _send_to(self, writer: asyncio.StreamWriter, message: dict[str, Any]) -> bool:
+        """Send one message on ``writer``, refusing oversized or invalid JSON."""
+        if writer.is_closing():
+            return False
         if writer.transport.get_write_buffer_size() > _MAX_UNSENT:
             _log.warning("the companion does not read its messages")
             writer.transport.abort()
-            return
-        writer.write(protocol.pack(message))
+            return False
+        try:
+            data = protocol.pack(message)
+        except protocol.ProtocolError as error:
+            _log.warning("refused to send companion message: %s", error)
+            return False
+        writer.write(data)
+        return True
 
     def _send_standby(self) -> None:
         """Send the phrase to wait for, or none."""
@@ -471,11 +505,20 @@ class Companion:
                 self._hung_up()
 
     def _hung_up(self) -> None:
-        """The app is gone. If it was our microphone, say so to whoever needs one."""
+        """The app is gone. Wake any waiters and release the microphone callback."""
         self._writer = None
+        if self._vitals is not None and not self._vitals.done():
+            self._vitals.set_result(None)
+        self._vitals = None
+        if self._waiting is not None and not self._waiting.done():
+            self._waiting.set_result(None)
+        self._waiting = None
+        self._picture = None
+        lost = self._lost
+        self._lost = lambda: None
         if self._push is not None:
             self._push = None
-            self._lost()
+            lost()
 
     async def _ping(self) -> None:
         """Prove that Python is alive. After ten silent seconds, the app quits."""
@@ -491,7 +534,10 @@ class Companion:
                 self._push(content)
             return
         if kind == protocol.IMAGE:
-            if self._picture is not None and len(self._picture) < _MAX_PICTURE:
+            if (
+                self._picture is not None
+                and len(self._picture) + len(content) <= _MAX_PICTURE
+            ):
                 self._picture += content
             return
         match content.get("type"):
@@ -510,7 +556,9 @@ class Companion:
                 if self._standby:
                     self._on_wake()
             case "capturing":
-                self._delivering = content.get("id")
+                capture_id = content.get("id")
+                if isinstance(capture_id, int) and not isinstance(capture_id, bool):
+                    self._delivering = capture_id
             case "menu":
                 action, on = content.get("action"), content.get("on")
                 if (
@@ -531,7 +579,12 @@ class Companion:
                 if self._vitals is not None and not self._vitals.done():
                     self._vitals.set_result(content.get("vitals"))
             case "problem":
-                text = "".join(c for c in str(content.get("text")) if c.isprintable())
+                raw_text = content.get("text")
+                text = (
+                    "".join(c for c in raw_text if c.isprintable())
+                    if isinstance(raw_text, str)
+                    else ""
+                )
                 self._show(f"Wake listening: {text[:200]}")
             case _:
                 pass
