@@ -206,7 +206,7 @@ class ClaudeEditor(claude.ClaudeExecutor):
                 skipped: tuple[str, ...] = ()
                 if task.continues is not None:
                     skipped = await asyncio.to_thread(
-                        self._start_from, task.continues, folder, work
+                        self._start_from, task.continues, folder, work, copied.partial
                     )
                 if cancellation.is_cancelled:
                     return _Draft(None, "stopped before Claude started")
@@ -279,14 +279,16 @@ class ClaudeEditor(claude.ClaudeExecutor):
         """Clean up before the comparison. Here, there is nothing to clean."""
         return ()
 
-    def _start_from(self, earlier: UUID, folder: str, work: Path) -> tuple[str, ...]:
+    def _start_from(
+        self, earlier: UUID, folder: str, work: Path, partial: bool = False
+    ) -> tuple[str, ...]:
         """Put earlier changes into the copy, if they are for this folder and alive."""
         found, state = self._store.get(earlier)
         if found.folder != folder:
             raise changes.ChangeError("those changes are for another folder")
         if state in {changes.ChangeState.DISCARDED, changes.ChangeState.UNDONE}:
             raise changes.ChangeError(f"those changes were {state}")
-        return self._store.overlay(earlier, work)
+        return self._store.overlay(earlier, work, partial=partial)
 
     async def _test(
         self,
@@ -313,10 +315,14 @@ class ClaudeEditor(claude.ClaudeExecutor):
                 arguments=plan.command,
             ),
         )
-        async with workspace.room(work) as (room, _copied):
-            outcome = await suite.run_plan(
-                self._processes, room, plan, context, cancellation
-            )
+        try:
+            async with workspace.room(work) as (room, _copied):
+                outcome = await suite.run_plan(
+                    self._processes, room, plan, context, cancellation
+                )
+        except workspace.WorkspaceError as error:
+            # Claude's work stays for review. It only cannot be tested.
+            return f"The tests were not run, because {error}.", False, False
         if not outcome.verified:
             raise RuntimeError("the tests could not be proved to have stopped")
         ended = not (outcome.stopped or outcome.timed_out)
