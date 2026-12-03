@@ -236,7 +236,8 @@ class ToolServer:
 
     async def _use(self, given: dict[str, Any]) -> dict[str, Any]:
         """Carry out one wish. One at a time, in the order they came."""
-        tool = self._tools.get(str(given.get("name")))
+        name = given.get("name")
+        tool = self._tools.get(name) if isinstance(name, str) else None
         arguments = given.get("arguments")
         arguments = arguments if isinstance(arguments, dict) else {}
         failed = True
