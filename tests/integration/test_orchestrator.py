@@ -710,6 +710,30 @@ async def test_emergency_stop_blocks_and_stops(store: StateStore) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_slow_database_does_not_delay_the_stop(store: StateStore) -> None:
+    """Work is told to stop within half a second, even if recording takes longer."""
+    async with _harness(store) as h:
+        await h.create("work 1")
+        await h.running("work 1")
+        real = h.orchestrator._permissions.engage_emergency
+        let_go = asyncio.Event()
+
+        async def slow() -> None:
+            """Be a database that is busy."""
+            await let_go.wait()
+            await real()
+
+        h.orchestrator._permissions.engage_emergency = slow  # type: ignore[method-assign]
+        stopping = asyncio.ensure_future(h.orchestrator.emergency_stop())
+        execution = next(iter(h.orchestrator._executions.values()))
+        async with asyncio.timeout(2):
+            await execution.token.wait()
+        assert not stopping.done()
+        let_go.set()
+        await stopping
+
+
+@pytest.mark.asyncio
 async def test_nothing_starts_before_the_latch_is_noticed(store: StateStore) -> None:
     """A slot that frees up under an engaged latch is not filled."""
     async with _harness(store, settings={"max_concurrent_tasks": 1}) as h:
