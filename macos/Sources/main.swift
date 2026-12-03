@@ -568,7 +568,10 @@ func selfTest() -> Never {
     stop.pressed = now
     stop.written = false
     check(stop.words(at: now)!.contains("could not be saved"), "an honest failure")
-    check(!engageLatch(at: "/nonexistent/voi.sqlite3", patience: 0), "no database, no success")
+    check(!stop.isOn, "a failed STOP can be pressed again")
+    let started = ProcessInfo.processInfo.systemUptime
+    check(!engageLatch(at: "/nonexistent/voi.sqlite3", patience: 30), "no database, no success")
+    check(ProcessInfo.processInfo.systemUptime - started < 1, "a missing database is not waited for")
 
     let panel = DashboardModel()
     let minuteStart = Date(timeIntervalSince1970: 1_700_000_040)
