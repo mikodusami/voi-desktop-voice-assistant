@@ -70,6 +70,7 @@ class Job:
         self.hands = by_hand.BrowserDesk(
             self.base / "profile",
             open_window=lambda _p, _f, url: self.opened.append(url),
+            may_open=_yes,
         )
         self.board = steps.StepBoard()
         self.token = executor.CancellationToken()
@@ -258,10 +259,18 @@ async def test_no_browser_without_a_site_or_a_yes(
 async def test_the_window_for_you(tmp_path: Path) -> None:
     """Signed in by hand, in a Chrome that nobody listens to."""
     opened: list[str] = []
+    asked: list[str] = []
+
+    async def ask(where: str) -> bool:
+        """Note the question, and say yes."""
+        asked.append(where)
+        return True
+
     hands = by_hand.BrowserDesk(
-        tmp_path, open_window=lambda _p, _f, url: opened.append(url)
+        tmp_path, open_window=lambda _p, _f, url: opened.append(url), may_open=ask
     )
     assert "Sign in by hand" in await hands.open("https://Club.example/login")
+    assert asked == ["https://club.example/"]
     await hands.open()
     assert opened == ["https://club.example/", "about:blank"]
     with pytest.raises(gate.SiteError):
@@ -274,6 +283,39 @@ async def test_the_window_for_you(tmp_path: Path) -> None:
     (tmp_path / "SingletonLock").unlink()
     await waiting
     await hands.until_free(patience=0)
-    broken = by_hand.BrowserDesk(tmp_path, program="/nonexistent/chrome")
+    broken = by_hand.BrowserDesk(tmp_path, program="/nonexistent/chrome", may_open=_yes)
     with pytest.raises(chrome.ChromeError):
         await broken.open()
+
+
+async def test_no_window_without_your_yes(tmp_path: Path) -> None:
+    """Nobody asked, or the answer was no: no window, and no job is disturbed."""
+    opened: list[str] = []
+    handed: list[str] = []
+
+    async def hand_over() -> str:
+        """Be a job that would give up its page."""
+        handed.append("yes")
+        return "https://shop.example/a"
+
+    for hands in (
+        by_hand.BrowserDesk(tmp_path, open_window=lambda *a: opened.append(a[2])),
+        by_hand.BrowserDesk(
+            tmp_path, open_window=lambda *a: opened.append(a[2]), may_open=_no
+        ),
+    ):
+        assert "not allowed" in await hands.open("evil.example")
+        hands.hand_over = hand_over
+        assert "not allowed" in await hands.open()
+        assert hands.hand_over is hand_over
+    assert opened == handed == []
+
+
+async def _yes(_where: str) -> bool:
+    """Allow the window."""
+    return True
+
+
+async def _no(_where: str) -> bool:
+    """Refuse the window."""
+    return False
