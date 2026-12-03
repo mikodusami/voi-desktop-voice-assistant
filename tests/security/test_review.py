@@ -18,6 +18,7 @@ from voi.security import models as security_models
 
 pytestmark = pytest.mark.asyncio
 
+SPOKEN = (2.0, 1.0)
 BUTTON = security_models.Approval.BUTTON
 
 
@@ -46,7 +47,7 @@ class Desk:
             show=self.printed.append,
         )
         self.reviewer.window = self
-        self.reviewer.is_quiet = lambda: self.quiet
+        self.reviewer.was_quiet = lambda _began, _ended: self.quiet
 
     async def show_review(self, head: dict[str, Any], text: str) -> bool:
         """Be the window."""
@@ -80,11 +81,15 @@ class Desk:
         return made
 
     async def press(
-        self, action: str, found: changes.ChangeSet, by: str = "button", **other: str
+        self,
+        action: str,
+        found: changes.ChangeSet,
+        spoken: tuple[float, float] | None = None,
+        **other: str,
     ) -> None:
         """Answer in the window, and wait for the desk to finish."""
         wish = {"id": str(found.id), "digest": found.digest} | other
-        self.reviewer.hear(action, wish["id"], wish["digest"], by)
+        self.reviewer.hear(action, wish["id"], wish["digest"], spoken)
         await self.reviewer.finish()
 
     def state(self, change_id: UUID) -> str:
@@ -154,11 +159,11 @@ async def test_spoken_answers_need_silence_from_voi(desk: Desk) -> None:
     found = desk.propose()
     await desk.reviewer.open(found.id)
     desk.quiet = False
-    await desk.press("apply", found, by="voice")
+    await desk.press("apply", found, SPOKEN)
     assert desk.content == "old\n"
     assert "did not count" in desk.printed[-1]
     desk.quiet = True
-    await desk.press("apply", found, by="voice")
+    await desk.press("apply", found, SPOKEN)
     assert desk.content == "new\n"
 
 
@@ -170,7 +175,7 @@ async def test_nobody_knows_about_silence_means_no(desk: Desk) -> None:
     lonely.window = desk
     found = desk.propose()
     await lonely.open(found.id)
-    lonely.hear("apply", str(found.id), found.digest, "voice")
+    lonely.hear("apply", str(found.id), found.digest, SPOKEN)
     await lonely.finish()
     assert desk.content == "old\n"
 
@@ -182,7 +187,7 @@ async def test_voice_cannot_approve_what_does_not_fit(desk: Desk) -> None:
     head, _ = desk.shown[-1]
     assert head["can_hear"] is False
     assert any("Not everything fits" in line for line in head["warnings"])
-    await desk.press("apply", found, by="voice")
+    await desk.press("apply", found, SPOKEN)
     assert desk.content == "old\n"
 
 
@@ -190,7 +195,7 @@ async def test_standing_approval_is_for_buttons_to_set(desk: Desk) -> None:
     """Not for speech. Taking it back works at once."""
     found = desk.propose()
     await desk.reviewer.open(found.id)
-    await desk.press("always", found, by="voice")
+    await desk.press("always", found, SPOKEN)
     assert desk.arranged == set()
     assert await desk.reviewer.settle(found) is False
     await desk.press("always", found)
@@ -278,7 +283,7 @@ async def test_closing_voi_waits_for_an_apply(desk: Desk) -> None:
     """A click is finished, not cut in half."""
     found = desk.propose()
     await desk.reviewer.open(found.id)
-    desk.reviewer.hear("apply", str(found.id), found.digest, "button")
+    desk.reviewer.hear("apply", str(found.id), found.digest, None)
     await asyncio.sleep(0)
     await desk.reviewer.finish()
     await eventually(lambda: desk.content == "new\n")
