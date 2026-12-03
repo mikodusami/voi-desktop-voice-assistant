@@ -15,8 +15,6 @@ from voi.execution import research, steps, toolbox
 from voi.orchestration import executor
 from voi.security import models as security_models
 
-pytestmark = pytest.mark.asyncio
-
 
 class Owner:
     """The parts of a Handyman that the bench uses."""
@@ -58,6 +56,7 @@ def _bench(owner: Owner, room: Path, attempt: Any, token: Any) -> Any:
     return handyman._Bench(owner, str(room), task, context, token)  # type: ignore[arg-type]
 
 
+@pytest.mark.asyncio
 async def test_a_command_that_may_still_run_ends_the_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -76,6 +75,7 @@ async def test_a_command_that_may_still_run_ends_the_job(
     assert attempt in owner._unproved
 
 
+@pytest.mark.asyncio
 async def test_the_question_limit_is_per_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -97,6 +97,7 @@ async def test_the_question_limit_is_per_job(
     assert len(owner.asked) == 5
 
 
+@pytest.mark.asyncio
 async def test_odd_answers_from_claude(tmp_path: Path) -> None:
     """Nothing, a number or a stopped job: no search is paid for "None"."""
     owner, token = Owner(), executor.CancellationToken()
@@ -112,6 +113,7 @@ async def test_odd_answers_from_claude(tmp_path: Path) -> None:
     assert owner.asked == []
 
 
+@pytest.mark.asyncio
 async def test_execute_reports_an_unproved_stop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -131,3 +133,80 @@ async def test_execute_reports_an_unproved_stop(
         await made.execute(None, attempt, None)
     assert made._unproved == set()
     assert made._searched == {}
+
+
+def _room(work: Path) -> None:
+    """Fill a room with products, downloads and a secret."""
+    for name, text in {
+        "dist/app.js": "built",
+        "coverage/index.html": "report",
+        "build/out.bin": "b",
+        "node_modules/x/index.js": "downloaded",
+        "__PyCache__/y.pyc": "cached",
+        ".venv/bin/python": "env",
+        "notes.md": "notes",
+        ".env": "SECRET",
+    }.items():
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+
+
+def test_products_are_kept_and_downloads_left_behind(tmp_path: Path) -> None:
+    """A job's own build, dist and coverage are its results. Nothing is deleted."""
+    work, place = tmp_path / "work", tmp_path / "results"
+    work.mkdir()
+    _room(work)
+    place.mkdir()
+    (place / "old.txt").write_text("from an earlier try")
+    kept = handyman._keep(work, place, lambda: False)
+    assert kept.names == [
+        "notes.md",
+        "build/out.bin",
+        "coverage/index.html",
+        "dist/app.js",
+    ]
+    assert kept.left_behind == {".venv", "node_modules", "__PyCache__"}
+    assert not (place / "old.txt").exists()
+    assert (work / "node_modules" / "x" / "index.js").exists()
+    said = kept.describe(place)
+    assert said.startswith("4 files were made: notes.md, build/out.bin")
+    assert "programs fill them: .venv, __PyCache__, node_modules." in said
+
+
+def test_the_limits_count_what_was_kept_already(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The size limit is for everything together, not for each file."""
+    work, place = tmp_path / "work", tmp_path / "results"
+    work.mkdir()
+    for name in ("a", "b", "c"):
+        (work / name).write_bytes(b"x" * 600)
+    monkeypatch.setattr(handyman, "_MOST_BYTES", 1000)
+    kept = handyman._keep(work, place, lambda: False)
+    assert kept.names == ["a"]
+    assert kept.refused == 2  # b and c no longer fit, so they are too big now.
+    assert "2 files were not kept" in kept.describe(place)
+    monkeypatch.setattr(handyman, "_MOST_BYTES", 1200)
+    kept = handyman._keep(work, place, lambda: False)
+    assert kept.names == ["a", "b"]
+    assert kept.full
+    assert "at most" in kept.describe(place)
+    monkeypatch.setattr(handyman, "_MOST_RESULTS", 1)
+    assert handyman._keep(work, place, lambda: False).names == ["a"]
+
+
+def test_a_stopped_job_stops_copying(tmp_path: Path) -> None:
+    """Asked between files, so a stop is noticed quickly."""
+    work, place = tmp_path / "work", tmp_path / "results"
+    work.mkdir()
+    for name in ("a", "b", "c"):
+        (work / name).write_text(name)
+    asked: list[bool] = []
+
+    def stopped() -> bool:
+        """Stop after the first file."""
+        asked.append(True)
+        return len(asked) > 1
+
+    assert handyman._keep(work, place, stopped).names == ["a"]
+    assert handyman._Kept().describe(place) == "No files were made."
