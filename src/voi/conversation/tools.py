@@ -500,7 +500,10 @@ class TaskTools:
                     if not proposal.command.isprintable():
                         # What the user sees must be exactly what would be remembered.
                         return {"error": "The command has invisible characters in it."}
-                    self._propose(entry.path, proposal.command.strip())
+                    if not (command := proposal.command.strip()):
+                        # An empty command would "pass" every time.
+                        return {"error": "The command is empty."}
+                    self._propose(entry.path, command)
                     return {
                         "ok": "The proposal is on the user's screen. Once they allow"
                         " it,"
