@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 command -v uv >/dev/null || { echo "uv is missing. See https://docs.astral.sh/uv/"; exit 1; }
 # Exactly the versions in uv.lock, or an error.
 uv sync --locked
-if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] && command -v xcrun >/dev/null; then
+# Every Mac has an xcrun, even without the tools behind it. So ask for the Swift compiler.
+if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] && xcode-select -p >/dev/null 2>&1 \
+    && xcrun --find swiftc >/dev/null 2>&1; then
     sh scripts/build_companion.sh
 else
     echo "Without macOS 26 and Apple's command line tools, there is no Swift app."
