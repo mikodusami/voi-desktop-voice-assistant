@@ -2184,6 +2184,42 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; code search.
 
+### D-072: T18 built: model ladder, costs and the monthly limit
+
+- **Timestamp (UTC):** recorded 2026-12-03T03:09:20Z (`date -u`)
+- **Task/step:** T18, branch `feat/t18-models`
+- **Status:** Built as approved in D-071. Waiting for the developer's own test and review.
+- **Decisions made while building:**
+  1. Four rungs: Haiku 5.5 medium, Sonnet 5.5 low, Sonnet 5.5 medium, Opus 5.5 high. Work
+     that changes files always counts as long, so it starts at Sonnet or higher unless the
+     user asks for the cheapest.
+  2. A second try needs a reason a better model could fix: it did not finish, it said "TOO
+     HARD", or tests failed that passed before. Tests that were already red do not count.
+     It also needs a fifth of the budget.
+  3. Prices were read on 2026-12-03 from Anthropic's and Google's pages. Google doubles the
+     research model's price on 2027-01-01; the later price is used, and free searches are
+     ignored, so the estimate is rather too high.
+  4. Gemini's conversation token counts are added up per message. Whether Google reports
+     them cumulatively within a turn is not verified, so this estimate is the weakest.
+  5. An answer without usable numbers, or from a model without a price, makes the job's cost
+     unknown, and its whole budget stays counted.
+  6. `edit_code` is now `edit_files`, and the briefs and voice pages no longer assume code
+     (D-071). Special formats such as Word are still refused; that is T19.
+- **Found by tests:** a malformed answer could crash the meter and cut the answer off; now it
+  cannot. An exit code unknown to the test recipe was treated as failed tests.
+- **Evidence:** 1,317 tests, 97.57% coverage, ruff and mypy clean. Free Mac tests: the real
+  Claude Code 2.1.334 with a fake Anthropic server on every rung, and the real Swift app's
+  own checks. Panel pictures were checked. Nothing billed ran.
+- **Not tested:** real prices against a real bill, and whether the ladder saves money on the
+  developer's work.
+- **Affected files:** `src/voi/execution/` (ladder, purse, research), `src/voi/memory/`
+  (ledger, database, migration 003), `src/voi/agents/` (meter, gatekeeper, claude, editor),
+  `src/voi/core/`, `src/voi/config.py`, `src/voi/conversation/`, `src/voi/runtime/`,
+  `src/voi/orchestration/orchestrator.py`, `src/voi/ipc/companion.py`, `src/voi/voice/`,
+  `src/voi/cli/`, `macos/Sources/`, tests and documents
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; provider price pages; test output.
+
 ---
 
 ## Open items
