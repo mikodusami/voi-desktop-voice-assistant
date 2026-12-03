@@ -394,7 +394,10 @@ async def test_falling_back_to_the_usual_microphone() -> None:
 
 def _say(text: str, path: Path) -> str:
     """Let the Mac speak into a file."""
-    subprocess.run(["/usr/bin/say", "-o", str(path), text], check=True)  # noqa: S603
+    # macOS's speech sometimes hangs for good, so it gets a limit (D-058).
+    subprocess.run(  # noqa: S603
+        ["/usr/bin/say", "-o", str(path), text], check=True, timeout=60
+    )
     return str(path)
 
 
