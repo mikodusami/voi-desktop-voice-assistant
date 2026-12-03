@@ -76,12 +76,14 @@ def check_update(old: Task, new: Task) -> None:
         old.folder,
         old.context,
         old.continues,
+        old.needs,
     ) != (
         new.id,
         new.created_at,
         new.folder,
         new.context,
         new.continues,
+        new.needs,
     ):
         raise IllegalTransitionError("a task's identity cannot change")
     allowed = ALLOWED_TRANSITIONS[old.status]
