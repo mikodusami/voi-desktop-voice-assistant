@@ -84,6 +84,7 @@ __all__ = [
     "MAX_CONFIG_BYTES",
     "AgentsSettings",
     "AudioSettings",
+    "BrowserSettings",
     "ClaudeAgentSettings",
     "ConfigError",
     "FilesSettings",
@@ -583,6 +584,29 @@ class ResearchSettings(_SettingsSection):
     model: NonBlankStr = "gemini-3.8-flash"
 
 
+class BrowserSettings(_SettingsSection):
+    """The background browser (TOML ``[browser]``; R18, ADR-48).
+
+    It also needs Claude to be on and Google Chrome to be installed. Each line of
+    ``helpers`` is a site and then the hosts it cannot work without, such as the ones
+    for its pictures. ``warned`` lists sites whose terms are known to forbid automated
+    visits. You are asked before each job there. The list is short and surely not
+    complete.
+    """
+
+    enabled: bool = True
+    helpers: Annotated[tuple[NonBlankStr, ...], Field(strict=False)] = (
+        "github.com githubassets.com githubusercontent.com",
+        "wikipedia.org wikimedia.org",
+        "youtube.com ytimg.com googlevideo.com gstatic.com",
+        "reddit.com redditstatic.com redditmedia.com",
+    )
+    warned: Annotated[tuple[NonBlankStr, ...], Field(strict=False)] = (
+        *("linkedin.com", "facebook.com", "instagram.com", "x.com", "amazon.com"),
+        *("ticketmaster.com", "indeed.com", "tiktok.com"),
+    )
+
+
 class FilesSettings(_SettingsSection):
     """Where Voi may look for files (TOML ``[files]``).
 
@@ -696,6 +720,7 @@ class VoiSettings(_SettingsSection):
     audio: AudioSettings = Field(default_factory=AudioSettings)
     files: FilesSettings = Field(default_factory=FilesSettings)
     research: ResearchSettings = Field(default_factory=ResearchSettings)
+    browser: BrowserSettings = Field(default_factory=BrowserSettings)
     models: ModelSettings = Field(default_factory=ModelSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
