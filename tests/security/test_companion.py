@@ -486,6 +486,16 @@ def _recognise(data: bytes, folder: Path) -> str:
 
 
 @pytest.mark.macos
+async def test_real_app_is_deaf_while_the_screen_is_locked(tmp_path: Path) -> None:
+    """Somebody at your locked Mac cannot wake Voi and ask about your files."""
+    speech = _say("Hey Voi, what is running?", tmp_path / "a.aiff")
+    async with real_app("--file", speech, "--locked") as a:
+        a.end.set_standby(True)
+        await asyncio.sleep(4)
+        assert (a.wakes, a.heard, a.shown) == (0, [], [])
+
+
+@pytest.mark.macos
 async def test_real_app_ignores_other_talk(tmp_path: Path) -> None:
     """Ordinary sentences, even with "hey" or "voice" in them, do not wake it."""
     speech = _say(
