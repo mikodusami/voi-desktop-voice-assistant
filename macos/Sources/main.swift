@@ -11,6 +11,7 @@
 //                                     (and nothing else on the screen) and ends
 //   Voi --vitals                      prints one reading of the computer's vitals
 //   Voi --engage-stop DATABASE        writes the emergency stop and ends (see Stop.swift)
+//   Voi --document FILE               prints a document's text (see Document.swift)
 //   Voi --focus-test                  shows the pill and checks that focus stays put
 
 import AVFoundation
@@ -28,6 +29,9 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+if let path = value(after: "--document") {
+    printDocument(path)
+}
 if let database = value(after: "--engage-stop") {
     exit(engageLatch(at: database) ? 0 : 1)
 }
@@ -126,7 +130,8 @@ func serve(_ path: String) {
             case "standby":
                 let words = message["words"] as? [[String]]
                 let device = message["device"] as? String ?? "default"
-                microphone.before("standby", needed: words != nil) { ears.setStandby(words: words, device: device) }
+                let language = message["language"] as? String ?? "en_US"
+                microphone.before("standby", needed: words != nil) { ears.setStandby(words: words, device: device, language: language) }
             case "capture":
                 let on = message["on"] as? Bool ?? false
                 let id = message["id"] as? Int ?? 0
