@@ -231,7 +231,7 @@ async def test_red_tests_are_said_first(
     studio.pencil.edit = _fix
     studio.pencil.tests = tests
     result = await studio.job()
-    assert result.summary.startswith(f"1 file changed, and {words}.")
+    assert result.summary.startswith(f"1 file changed, and {words}")
     assert not studio.changes.get(studio.attempt.id)[0].is_calm
 
 
@@ -248,6 +248,20 @@ async def test_red_tests_get_a_better_model_once(studio: Studio) -> None:
     assert "Opus at high effort tried as well" in result.summary
     found, _ = studio.changes.get(studio.attempt.id)
     assert studio.changes.content(found.id, found.files[0].new) == b"return 3"
+
+
+@pytest.mark.asyncio
+async def test_your_own_test_command_can_send_for_a_better_model(
+    studio: Studio, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command of your own knows only "0 is good". Any other code is a failure too."""
+    monkeypatch.setattr(suite, "plan_for", lambda _folder: suite.own_plan("make check"))
+    answers = iter(["return 4", "return 3"])
+    studio.pencil.edit = lambda work: (work / "app.py").write_text(next(answers))
+    studio.pencil.judge = lambda seen: 7 * int("return 4" in seen["app.py"])
+    result = await studio.job()
+    assert studio.pencil.models == ["claude-sonnet-5-5", "claude-opus-5-5"]
+    assert result.summary.startswith("1 file changed, and the tests passed.")
 
 
 @pytest.mark.asyncio
