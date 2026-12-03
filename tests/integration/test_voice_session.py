@@ -365,7 +365,7 @@ async def test_failing_tool_is_an_error_answer(
 
 
 async def test_flood_of_calls_is_bounded() -> None:
-    """Only a few handlers run at once."""
+    """Only a few handlers run at once. The others hear "no" instead of nothing."""
     async with talk() as t:
         await t.connected()
         t.tool_gate.clear()
@@ -376,7 +376,50 @@ async def test_flood_of_calls_is_bounded() -> None:
         await eventually(lambda: voice_provider.TurnComplete() in t.events)
 
         assert len(t.session._calls) == 8
+        await eventually(lambda: len(t.line.responses) == 42)
+        assert all("Too many" in answer["error"] for _, answer in t.line.responses)
+        assert len(t.handled) == 8
         t.tool_gate.set()
+
+
+async def test_begun_requests_finish_before_the_session_is_over() -> None:
+    """Otherwise the database could be closed under a half-saved request."""
+    async with talk() as t:
+        await t.connected()
+        t.tool_gate.clear()
+        t.line.emit(voice_provider.ToolCall("1", "x"))
+        await eventually(lambda: len(t.handled) == 1)
+        t.session.end()
+        await eventually(lambda: t.events[-1] is voice_session.SessionState.CLOSED)
+        await asyncio.sleep(0.01)
+        assert not t.running.done()
+        t.tool_gate.set()
+        assert await t.result() is voice_session.EndReason.REQUESTED
+
+
+async def test_end_of_audio_never_overtakes_the_next_words() -> None:
+    """Mute, unmute at once, talk: "the microphone is closed" must come first."""
+    async with talk() as t:
+        await t.connected()
+        order: list[str] = []
+        gate = asyncio.Event()
+
+        async def slow_end() -> None:
+            """Take a while to say that the microphone is closed."""
+            await gate.wait()
+            order.append("closed")
+
+        t.line.end_audio = slow_end  # type: ignore[method-assign]
+        t.line.on_audio = lambda: order.append("words")
+        muting = asyncio.ensure_future(t.session.mute())
+        await asyncio.sleep(0)
+        t.session.unmute()
+        t.audio.speak()
+        await asyncio.sleep(0.01)
+        assert order == []
+        gate.set()
+        await muting
+        await eventually(lambda: order == ["closed", "words"])
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +524,29 @@ async def test_idle_session_closes() -> None:
     """Silence ends the session."""
     async with talk(idle=0.03) as t:
         assert await t.result() is voice_session.EndReason.IDLE
+
+
+async def test_redialling_is_not_your_silence() -> None:
+    """A dead line is reported as a dead line, even if redialling takes a while."""
+    lost = [LOST] * 4
+    async with talk(*lost, idle=0.05, retry_delays=(0.05, 0.05, 0.05)) as t:
+        assert await t.result() is voice_session.EndReason.CONNECTION_LOST
+
+
+async def test_flapping_line_still_goes_idle() -> None:
+    """A line that keeps coming back for a moment cannot hold a session open forever."""
+    async with talk(idle=0.05, connect=0.01, retry_delays=(0.001,)) as t:
+
+        async def flap() -> None:
+            """Say something meaningless and hang up, again and again."""
+            while not t.running.done():
+                for line in t.provider.connections:
+                    line.emit(voice_provider.ResumptionHandle("a"), None)
+                await asyncio.sleep(0.005)
+
+        flapping = asyncio.ensure_future(flap())
+        assert await t.result() is voice_session.EndReason.IDLE
+        await flapping
 
 
 async def test_activity_postpones_the_idle_limit() -> None:
