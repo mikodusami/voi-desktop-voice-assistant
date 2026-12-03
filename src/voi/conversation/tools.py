@@ -21,6 +21,7 @@ from voi.core import models
 from voi.execution import file_map
 from voi.memory import state_store
 from voi.orchestration import orchestrator
+from voi.runtime import review
 from voi.voice import provider
 
 __all__ = ["DECLARATIONS", "TaskTools"]
@@ -57,6 +58,46 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
             },
             "required": ["title", "objective"],
         },
+    },
+    {
+        "name": "edit_code",
+        "description": (
+            "Start one background job in which Claude changes a COPY of one code"
+            " project, and Voi runs the tests on it. The project itself stays as it is"
+            " until the user approves the exact changes. You cannot approve them. Call"
+            " it only when the user clearly asks for code to be written or changed."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "A few words."},
+                "objective": {
+                    "type": "string",
+                    "description": "The whole job in the user's own terms.",
+                },
+                "folder_ticket": {
+                    "type": "string",
+                    "description": "The project folder's ticket from find_files.",
+                },
+                "continue_task_id": {
+                    "type": "string",
+                    "description": (
+                        "Only to build on the changes of an earlier edit_code job: its"
+                        " task_id."
+                    ),
+                },
+            },
+            "required": ["title", "objective", "folder_ticket"],
+        },
+    },
+    {
+        "name": "show_changes",
+        "description": (
+            "Open the review window with the changes of one edit_code job, or the"
+            " newest ones that wait, and get a summary. It applies nothing. Only the"
+            " user can, with the window's buttons or by saying 'apply it' to the Mac."
+        ),
+        "parameters": {"type": "object", "properties": {"task_id": _ID}},
     },
     {
         "name": "run_tests",
@@ -133,6 +174,8 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
 
 _NEEDS: Final[Mapping[str, str]] = {
     "delegate_to_claude": "claude",
+    "edit_code": "claude_edit",
+    "show_changes": "claude_edit",
     "run_tests": "tests",
     "research_web": "research",
 }
@@ -141,6 +184,7 @@ _NEEDS: Final[Mapping[str, str]] = {
 
 _RESULT: Final[Mapping[str, str]] = {
     "claude": "report_from_claude_unverified",
+    "claude_edit": "facts_from_voi_then_claudes_own_words",
     "tests": "verdict_from_the_exit_code_then_output",
     "research": "answer_from_the_web_unverified",
 }
@@ -159,6 +203,21 @@ class _Delegate(_Form):
     title: models.Title
     objective: models.Text
     folder_ticket: str | None = Field(default=None, max_length=50)
+
+
+class _Edit(_Form):
+    """The details of a new editing job."""
+
+    title: models.Title
+    objective: models.Text
+    folder_ticket: str = Field(max_length=50)
+    continue_task_id: UUID | None = None
+
+
+class _Show(_Form):
+    """Which changes to show."""
+
+    task_id: UUID | None = None
 
 
 class _Tests(_Form):
@@ -201,10 +260,12 @@ class TaskTools:
         places: file_map.FileMap,
         usual_folder: str | None = None,
         workers: frozenset[str] = frozenset(_NEEDS.values()),
+        desk: review.Reviewer | None = None,
     ) -> None:
-        """Remember the database, for facts, the orchestrator, for decisions, and the
-        map.
+        """Remember the database, for facts, the orchestrator, for decisions, the map,
+        and the desk where changes wait for the user.
         """
+        self._desk = desk
         self._store = store
         self._engine = engine
         self._places = places
@@ -239,6 +300,17 @@ class TaskTools:
                 case "delegate_to_claude":
                     job = _Delegate.model_validate(call.arguments)
                     return await self._delegate(call, job)
+                case "edit_code":
+                    edit = _Edit.model_validate(call.arguments)
+                    return await self._edit(call, edit)
+                case "show_changes" if self._desk is not None:
+                    shown = _Show.model_validate(call.arguments)
+                    which_one = None
+                    if shown.task_id is not None:
+                        which_one = await self._changes_of(shown.task_id)
+                        if which_one is None:
+                            return {"error": "That job has no changes."}
+                    return await self._desk.open(which_one)
                 case "check_task":
                     which = _Which.model_validate(call.arguments)
                     return await self._check(which.task_id)
@@ -289,6 +361,40 @@ class TaskTools:
             ),
         )
         return {**answer, "folder": PurePosixPath(folder).name}
+
+    async def _edit(self, call: provider.ToolCall, job: _Edit) -> Mapping[str, Any]:
+        """Ask for an editing job on the folder behind the ticket."""
+        entry = self._places.redeem(job.folder_ticket)
+        if entry is None or not entry.is_folder:
+            return {
+                "error": "Nothing was started. Find the project with find_files first."
+            }
+        earlier = None
+        if job.continue_task_id is not None:
+            earlier = await self._changes_of(job.continue_task_id)
+            if earlier is None:
+                return {"error": "Nothing was started. That job has no changes."}
+        answer = await self._send(
+            call,
+            models.CreateTask(
+                title=job.title,
+                objective=job.objective,
+                folder=entry.path,
+                context=await self.remember(),
+                continues=earlier,
+                preferred_executor="claude_edit",
+            ),
+        )
+        return {**answer, "folder": PurePosixPath(entry.path).name}
+
+    async def _changes_of(self, task_id: UUID) -> UUID | None:
+        """Return the newest change set of a job. It has the ID of its attempt."""
+        if self._desk is None:
+            return None
+        for attempt in reversed(await self._store.list_attempts(task_id)):
+            if await self._desk.state_of(attempt.id) is not None:
+                return attempt.id
+        return None
 
     async def _test(self, call: provider.ToolCall, ticket: str) -> Mapping[str, Any]:
         """Ask for a test run. Voi writes the whole job, the model only picks the
@@ -360,6 +466,9 @@ class TaskTools:
         if result.success and task.status is models.TaskStatus.COMPLETED:
             answer[_RESULT.get(task.executor_id or "", "result")] = result.summary
             answer["report_is_saved"] = bool(result.artifacts)
+            if self._desk is not None and task.executor_id == "claude_edit":
+                state = await self._desk.state_of(attempts[-1].id)
+                answer["the_changes_are"] = state or "none"
         elif not result.success:
             answer["problem"] = result.error
         return answer
