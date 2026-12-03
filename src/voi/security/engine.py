@@ -11,6 +11,7 @@ program that is already running is contained by neither; see
 :requirements: R12, R13, R14; properties P05, P06 and P12.
 """
 
+import json
 import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -62,6 +63,9 @@ def _utc_now() -> datetime:
 def _within(paths: Sequence[str], roots: Sequence[str]) -> bool:
     """Return whether every path is one of ``roots`` or below one.
 
+    A path with ``..`` in it, or a relative one, is never inside anything: the text
+    ``/ok/../secret`` starts with ``/ok`` and leads elsewhere.
+
     This compares normalised text. Tools must open the path without following
     symbolic links (:mod:`voi.security.files`), or the comparison means nothing.
 
@@ -70,9 +74,18 @@ def _within(paths: Sequence[str], roots: Sequence[str]) -> bool:
     :returns: ``True`` if all are covered.
     """
     return all(
-        any(PurePosixPath(path).is_relative_to(root) for root in roots)
+        _is_plain(path)
+        and any(
+            _is_plain(root) and PurePosixPath(path).is_relative_to(root)
+            for root in roots
+        )
         for path in paths
     )
+
+
+def _is_plain(path: str) -> bool:
+    """Return whether a path is absolute and goes nowhere but down."""
+    return path.startswith("/") and ".." not in path.split("/")
 
 
 class PermissionEngine:
@@ -175,7 +188,8 @@ class PermissionEngine:
                 ),
             )
         await tx.connection.execute(
-            "UPDATE confirmations SET open = 0 WHERE task_id = ?", (str(task.id),)
+            "UPDATE confirmations SET open = 0 WHERE open = 1 AND task_id = ?",
+            (str(task.id),),
         )
         await self._audit(tx, "grant.revoked", Decision.DENY, "revoked", task.id)
 
@@ -233,9 +247,35 @@ class PermissionEngine:
 
         Only for reading, only inside the places the user allowed, and never during an
         emergency stop. The decision is recorded, the paths are not. Any internal
-        trouble means no.
+        trouble means no, and so does asking about no path at all.
         """
         return await self._may("look", tool, paths, places)
+
+    async def may_glance(self, tool: str) -> bool:
+        """Decide about looking at something that has no path, such as the screen.
+
+        The emergency stop blocks it, and the decision is recorded.
+        """
+        return await self._may("look", tool, None, ())
+
+    async def may_arrange(
+        self, folder: str, places: Sequence[str], *, on: bool
+    ) -> bool:
+        """Decide whether the user's button may set or end a standing approval.
+
+        Setting one follows the rules for changing the folder. Ending one only takes
+        power away, so it always works, and is recorded if possible.
+        """
+        if on:
+            return await self._may("arrange", "changes.always", (folder,), places)
+        try:
+            async with self._store.transaction("security", uuid4()) as tx:
+                await self._audit(
+                    tx, "arrange", Decision.ALLOW, "withdrawn", tool="changes.ask"
+                )
+        except Exception as error:
+            _log.error("not recorded: %s", type(error).__name__)
+        return True
 
     async def may_change(
         self, folder: str, places: Sequence[str], by: Approval
@@ -249,16 +289,23 @@ class PermissionEngine:
         return await self._may("change", f"changes.{by}", (folder,), places)
 
     async def _may(
-        self, kind: str, tool: str, paths: Sequence[str], places: Sequence[str]
+        self, kind: str, tool: str, paths: Sequence[str] | None, places: Sequence[str]
     ) -> bool:
-        """Check the latch and the places, and record the decision without the paths."""
+        """Check the latch and the places, and record the decision without the paths.
+
+        ``None`` means that there is no path to check. An empty list is a mistake, and
+        mistakes are refused.
+        """
         try:
             async with self._store.transaction("security", uuid4()) as tx:
                 allowed = False
                 if self._tripped or await self._latched(tx):
                     reason = "emergency stop is active"
-                elif not _within(paths, places):
+                elif paths is not None and not (paths and _within(paths, places)):
                     reason = "a path is outside the allowed places"
+                elif paths is None:
+                    reason = "nothing with a path"
+                    allowed = True
                 else:
                     reason = "within the allowed places"
                     allowed = True
@@ -479,14 +526,16 @@ class PermissionEngine:
         }[column]
         async with tx.connection.execute(query, (value,)) as cursor:
             rows = [str(row[0]) async for row in cursor]
-        usable: list[Confirmation] = []
-        for row in rows:
-            found = Confirmation.model_validate_json(row)
-            if found.expires_at <= self._clock():
-                await self._save(tx, found, still_open=False)
-            else:
-                usable.append(found)
-        return usable
+        now = self._clock()
+        found = [Confirmation.model_validate_json(row) for row in rows]
+        expired = [str(item.id) for item in found if item.expires_at <= now]
+        if expired:
+            await tx.connection.execute(
+                "UPDATE confirmations SET open = 0"
+                " WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(expired),),
+            )
+        return [item for item in found if item.expires_at > now]
 
     async def _save(
         self, tx: Transaction, confirmation: Confirmation, *, still_open: bool
@@ -530,13 +579,21 @@ class PermissionEngine:
         :param tx: An open transaction to read through, if there is one.
         :returns: ``True`` also when the latch cannot be read.
         """
+        return await self.read_latch(tx) is not False
+
+    async def read_latch(self, tx: Transaction | None = None) -> bool | None:
+        """Return whether the latch is engaged, or ``None`` if nobody can tell.
+
+        For deciding, "nobody can tell" counts as engaged. But it is not the same as
+        somebody pressing the button, and must not press it.
+        """
         if self._tripped:
             return True
         try:
             return await self._latched(tx or self._store)
         except Exception as error:
             _log.error("latch unreadable: %s", type(error).__name__)
-            return True
+            return None
 
     async def _latched(self, reader: Transaction | StateStore) -> bool:
         """Return the stored latch; a missing row counts as engaged."""
