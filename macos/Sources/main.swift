@@ -32,7 +32,7 @@ MainActor.assumeIsolated {
     if CommandLine.arguments.contains("--self-test") {
         selfTest()
     } else if CommandLine.arguments.contains("--context") {
-        print(String(decoding: try! JSONSerialization.data(withJSONObject: frontContext().filter { $0.key != "title" && $0.key != "document" }), as: UTF8.self))
+        print(String(decoding: try! JSONSerialization.data(withJSONObject: context(of: .now, refusing: []).filter { $0.key != "title" && $0.key != "document" }), as: UTF8.self))
         exit(0)
     } else if CommandLine.arguments.contains("--menu-test") {
         menuTest()
@@ -63,7 +63,7 @@ func serve(_ path: String) {
     let file = value(after: "--file")
     let ears = Ears(
         send: wire.send, sendAudio: wire.send(audio:),
-        onLevel: { level in DispatchQueue.main.async { pill.model.level = CGFloat(level) } },
+        onLevel: { level in DispatchQueue.main.async { pill.setLevel(CGFloat(level)) } },
         onAnswer: { answer, began, ended in
             DispatchQueue.main.async { window.hear(answer, began: began, ended: ended) }
         },
@@ -77,22 +77,39 @@ func serve(_ path: String) {
 
     let center = DistributedNotificationCenter.default()
     for (name, on) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
-        center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in ears.setLocked(on) }
+        center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in
+            ears.setLocked(on)
+            // Whoever talks to a locked Mac may not be its owner. This also ends
+            // conversations through the other microphone, which is not ours.
+            if on { wire.send(["type": "menu", "action": "talk", "on": false]) }
+        }
+    }
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+        ears.refresh()
     }
     // Voi may also be started while the screen is already locked.
     let session = CGSessionCopyCurrentDictionary() as? [String: Any]
     let alreadyLocked = session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     ears.setLocked(CommandLine.arguments.contains("--locked") || (file == nil && alreadyLocked))
 
+    let microphone = MicrophoneQuestion(isFile: file != nil) {
+        wire.send(["type": "problem", "text": "Allow Voi in System Settings > Privacy & Security > Microphone."])
+        wire.send(["type": "menu", "action": "talk", "on": false])
+    }
+
     func listen() {
+        // One picture after the other, or their pieces would get mixed up.
+        var lastPicture: Task<Void, Never>?
         wire.listen { message in
             switch message["type"] as? String {
             case "standby":
-                if message["words"] is [[String]], !microphoneAllowed(file != nil, wire) { break }
-                ears.setStandby(words: message["words"] as? [[String]], device: message["device"] as? String ?? "default")
+                let words = message["words"] as? [[String]]
+                let device = message["device"] as? String ?? "default"
+                microphone.before("standby", needed: words != nil) { ears.setStandby(words: words, device: device) }
             case "capture":
-                if message["on"] as? Bool == true, !microphoneAllowed(file != nil, wire) { break }
-                ears.setCapture(message["on"] as? Bool ?? false, id: message["id"] as? Int ?? 0)
+                let on = message["on"] as? Bool ?? false
+                let id = message["id"] as? Int ?? 0
+                microphone.before("capture", needed: on) { ears.setCapture(on, id: id) }
             case "state":
                 let state = (message["name"] as? String).flatMap(PillState.init)
                 DispatchQueue.main.async {
@@ -129,13 +146,19 @@ func serve(_ path: String) {
                 DispatchQueue.main.async { menu.status = (talking, muted, wake) }
             case "context":
                 let id = message["id"] as? Int ?? 0
-                DispatchQueue.global(qos: .userInitiated).async {
-                    wire.send(["type": "answer", "id": id, "answer": frontContext()])
+                let refused = message["refuse"] as? [String] ?? []
+                DispatchQueue.main.async {
+                    let app = FrontApp.now
+                    // Reading a window can take a second, so not on the main thread.
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        wire.send(["type": "answer", "id": id, "answer": context(of: app, refusing: refused)])
+                    }
                 }
             case "picture":
                 let id = message["id"] as? Int ?? 0
                 let refused = message["refuse"] as? [String] ?? []
-                Task {
+                lastPicture = Task { [before = lastPicture] in
+                    await before?.value
                     do {
                         let picture = try await frontPicture(refusing: refused)
                         wire.send(["type": "drawing", "id": id])
@@ -160,24 +183,47 @@ func serve(_ path: String) {
     withExtendedLifetime(menu) { NSApp.run() }
 }
 
-/// Asks macOS the first time the microphone is really needed, and waits for your answer.
-/// The panel alone never needs it.
-func microphoneAllowed(_ isFile: Bool, _ wire: Wire) -> Bool {
-    if isFile || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { return true }
-    let answered = DispatchSemaphore(value: 0)
-    var allowed = false
-    AVCaptureDevice.requestAccess(for: .audio) {
-        allowed = $0
-        answered.signal()
+/// Asks macOS the first time the microphone is really needed. The panel alone never needs it.
+///
+/// Nobody waits for your answer, because the same thread reads Python's messages. Wishes are
+/// kept meanwhile, the newest of each kind, and carried out after a yes. A wish that needs no
+/// microphone, such as "stop", goes first and cancels an older one that does.
+final class MicrophoneQuestion: @unchecked Sendable {
+    private let isFile: Bool
+    private let refused: () -> Void
+    private let lock = NSLock()
+    private var wishes: [String: () -> Void] = [:]
+    private var asking = false
+
+    init(isFile: Bool, refused: @escaping () -> Void) {
+        self.isFile = isFile
+        self.refused = refused
     }
-    answered.wait()
-    if !allowed {
-        wire.send([
-            "type": "problem",
-            "text": "Allow Voi in System Settings > Privacy & Security > Microphone.",
-        ])
+
+    func before(_ kind: String, needed: Bool, _ wish: @escaping () -> Void) {
+        let allowed = isFile || !needed || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        lock.lock()
+        wishes[kind] = allowed ? nil : wish
+        let ask = !allowed && !asking
+        if ask { asking = true }
+        lock.unlock()
+        if allowed { wish() }
+        if ask { AVCaptureDevice.requestAccess(for: .audio) { self.answered($0) } }
     }
-    return allowed
+
+    private func answered(_ yes: Bool) {
+        lock.lock()
+        let waiting = wishes
+        wishes = [:]
+        asking = false
+        lock.unlock()
+        if yes {
+            // In this order, as Python sends them: first "capture", then "standby".
+            for kind in ["capture", "standby"] { waiting[kind]?() }
+        } else if !waiting.isEmpty {
+            refused()
+        }
+    }
 }
 
 /// The little icon in the menu bar: talking, muting, "Hey Voi", the panel and its looks.
@@ -297,7 +343,8 @@ func measure() -> [String: Any] {
     facts["battery"] = v.battery
     facts["disk_free"] = v.diskFree
     facts["disk_total"] = v.diskTotal
-    return facts
+    // A number that is none has no place in a message.
+    return facts.filter { ($0.value as? Double)?.isFinite ?? true }
 }
 
 func printVitals() -> Never {
@@ -383,6 +430,28 @@ func selfTest() -> Never {
     check(Spoken.find(in: stretched, after: 1.26)?.answer == .apply, "silence counted as part of a word")
     check(Spoken.find(in: stretched, after: 2.2) == nil, "a pause that is too short")
     check(Spoken.find(in: [HeardWord(text: "apply", end: nil), HeardWord(text: "it", end: nil)], after: nil) == nil, "no times")
+    check(Spoken.find(in: stretched, after: .nan) == nil, "a broken clock")
+    let broken = [HeardWord(text: "apply", end: .nan, start: .nan), HeardWord(text: "it", end: .nan, start: .nan)]
+    check(Spoken.find(in: broken, after: nil) == nil && Spoken.find(in: broken, after: 5) == nil, "broken times")
+    let together = words(in: "apply it", from: 3, to: 4)
+    check(together[0].start == 3 && together[0].end == nil && together[1].start == nil && together[1].end == 4, "a piece of two words")
+    check(Spoken.find(in: together, after: 2)?.start == 3 && Spoken.find(in: together, after: 2.5) == nil, "its earliest moment counts")
+    check(Spoken.find(in: words(in: "do not apply it", from: 3, to: 4), after: nil) == nil, "a piece with more in it")
+    check(seconds(.invalid) == nil && seconds(.indefinite) == nil && seconds(.positiveInfinity) == nil && seconds(nil) == nil, "odd times")
+    check(seconds(CMTime(value: 3, timescale: 2)) == 1.5, "an ordinary time")
+    check(Spoken.apply.fits("waiting") && !Spoken.apply.fits("applied") && Spoken.undo.fits("applied") && !Spoken.undo.fits("waiting"), "answers that fit")
+    check(whole(.nan) == 0 && whole(.infinity) == 0 && whole(1e300) == 1_000_000_000_000_000 && whole(-2.9) == -2, "whole numbers")
+    check(percent(.nan) == "n/a" && size(.infinity) == "n/a" && duration(.nan) == "0s" && alarm(.nan) == .none, "numbers that are none")
+    var last = LastSeconds(limit: 10)
+    last.append(Data([1, 2, 3, 4]))
+    check(last.from(0) == Data([1, 2, 3, 4]) && last.from(3) == Data([4]) && last.from(99).isEmpty, "a few seconds")
+    last.append(Data([5, 6, 7, 8, 9, 10, 11, 12]))
+    check(last.total == 12 && last.from(0) == Data(3...12) && last.from(10) == Data([11, 12]), "round and round")
+    last.append(Data(13...40))
+    check(last.total == 40 && last.from(0) == Data(31...40), "far too much at once")
+    last.clear()
+    check(last.total == 0 && last.from(0).isEmpty, "forgotten")
+    check(pieces(of: Data(1...7).dropFirst(2), size: 2) == [Data([3, 4]), Data([5, 6]), Data([7])], "pieces")
     check(WakeMatcher([]) == nil && WakeMatcher([["hey"], []]) == nil, "empty phrases")
 
     var unpacker = Unpacker()
@@ -518,9 +587,15 @@ func focusTest() {
     window.finish("another")
     check(!window.isVisible && sent.isEmpty, "no review before it is complete")
     window.finish(review.id)
+    window.hear(.undo, began: 1, ended: 0.5)  // Nothing has been applied, so nothing to undo.
     window.click("apply")
-    window.hear(.undo, began: 1, ended: 0.5)
-    check(sent == ["apply button", "undo voice"], "answers: \(sent)")
+    window.click("apply")  // A double click is one answer.
+    window.hear(.discard, began: 1, ended: 0.5)
+    check(sent == ["apply button"], "answers: \(sent)")
+    window.begin(review)
+    window.finish(review.id)
+    window.hear(.discard, began: 1, ended: 0.5)
+    check(sent == ["apply button", "discard voice"], "spoken answers: \(sent)")
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
         pill.show(.speaking)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
