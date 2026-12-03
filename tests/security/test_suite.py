@@ -3,6 +3,7 @@
 import asyncio
 import os
 import pwd
+import shutil
 import socket
 import sys
 from collections.abc import Callable
@@ -334,3 +335,30 @@ async def test_node_recipe_for_real(bench: Bench) -> None:
     bench.write("check.js", "process.exit(1)")
     await bench.begin()
     assert (await bench.run()).summary.startswith("The test command failed.")
+
+
+@pytest.mark.asyncio
+async def test_the_room_says_it_is_offline(bench: Bench) -> None:
+    """A user's own command gets the same "no internet here" as everything else."""
+    bench.choose = lambda _folder: suite.own_plan(
+        'echo "$GOPROXY $npm_config_offline $CARGO_NET_OFFLINE"'
+        ' "$CARGO_HOME $RUSTUP_HOME"'
+    )
+    bench.write("readme.txt", "A project.")
+    result = await bench.run()
+    assert result.artifacts, result
+    shown = bench.report(result)
+    assert "off true true " in shown, shown
+    assert "/home/cargo" in shown
+    assert str(Path.home() / ".rustup") in shown
+
+
+def test_npm_opens_only_its_own_folder(tmp_path: Path) -> None:
+    """npm is usually a link into its package. The link's folder holds much more."""
+    npm = shutil.which("npm")
+    if npm is None or shutil.which("node") is None or not os.path.islink(npm):
+        pytest.skip("no npm that is a link")
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "x"}}')
+    plan = suite.plan_for(str(tmp_path), shutil.which)
+    own = os.path.realpath(Path(os.path.realpath(npm)).parents[1])
+    assert plan.reads[1] == own
