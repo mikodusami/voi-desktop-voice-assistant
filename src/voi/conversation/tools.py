@@ -7,7 +7,8 @@ the limits or the permissions. Those are not on the form.
 Requirements: R04, R05.3, R06, R12.1; property P13.
 """
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Final
@@ -15,6 +16,7 @@ from uuid import UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from voi.context import screen
 from voi.core import models
 from voi.execution import file_map
 from voi.memory import state_store
@@ -184,6 +186,11 @@ class _Change(_Which):
     instruction: models.Text
 
 
+async def _nothing() -> models.TaskContext | None:
+    """Remember nothing, when there is no app that could see."""
+    return None
+
+
 class TaskTools:
     """Handles the forms. One per Voi process."""
 
@@ -204,6 +211,7 @@ class TaskTools:
         self._usual = usual_folder
         self._run = uuid4()
         self.workers = workers
+        self.remember: Callable[[], Awaitable[models.TaskContext | None]] = _nothing
         self.declarations = tuple(
             tool
             for tool in DECLARATIONS
@@ -276,6 +284,7 @@ class TaskTools:
                 title=job.title,
                 objective=job.objective,
                 folder=folder,
+                context=await self.remember(),
                 preferred_executor="claude",
             ),
         )
@@ -336,6 +345,12 @@ class TaskTools:
         """
         task = await self._store.get_task(task_id)
         answer: dict[str, Any] = {"title": task.title, "status": task.status.value}
+        if task.context is not None and (
+            await asyncio.to_thread(screen.has_changed, task.context)
+        ):
+            answer["note"] = (
+                "The document that was open when this job began has changed since."
+            )
         attempts = await self._store.list_attempts(task_id)
         if not attempts or attempts[-1].task_revision != task.revision:
             return answer
