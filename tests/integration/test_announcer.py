@@ -343,6 +343,28 @@ async def test_cancelled_voice_goes_quiet(tmp_path: Path) -> None:
     assert not _exists(tmp_path / "end")
 
 
+async def test_announcer_survives_forgotten_task_in_batch(
+    store: state_store.StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forgetting one pending task does not silence the remaining tasks in the batch."""
+    async with scene(store, window_seconds=0.05) as s:
+        await s.herald.hold()
+        gone = await s.finish("Gone")
+        kept = await s.finish("Kept")
+        await eventually(lambda: len(s.shown) == 2)
+        real_get = store.get_task
+
+        async def get_task(task_id: object) -> models.Task:
+            if task_id == gone.id:
+                raise state_store.RecordNotFoundError("gone")
+            return await real_get(task_id)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(store, "get_task", get_task)
+        s.herald.release()
+        await eventually(lambda: s.voice.said == ["Voi here. Kept is done."])
+        assert kept.title == "Kept"
+
+
 def _exists(path: Path) -> bool:
     """Return whether a file exists."""
     return path.exists()
