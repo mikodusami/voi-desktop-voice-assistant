@@ -12,6 +12,8 @@ Normative acceptance criteria: [Requirements](../.claude/specs/voi-mvp/requireme
 | Autonomy and security | Bounded scopes, budgets, approvals, containment, audit, revocation, emergency controls | R12–R13 |
 | Reliability | Local administration, fault isolation, conservative recovery and notifications | R14–R16 |
 | Visual companion | Floating indicator with T08; on-demand panel and menu bar icon with T15. Never takes focus; voice works without it | R17 |
+| Background browser | Separate browser and profile, user logs in by hand, approval before consequential steps | R18 |
+| Model choice and cost | Cheapest suitable model, recorded cost, monthly limit | R19 |
 
 ## Experience
 Wake with “Hey Voi”; continue speaking without waiting for connection. Delegate multiple assignments in one utterance or successive turns. Ask about actual progress, correct the objective, cancel a named task or all tasks. Voi may make reasonable low-risk assumptions but asks when ambiguity changes consequences. Independent tasks keep running when conversation ends. Save outputs to authorised paths and preserve coding changes separately; no automatic merge or foreground takeover.
