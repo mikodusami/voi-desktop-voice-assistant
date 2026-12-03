@@ -24,6 +24,8 @@ P10: task context remains fixed after foreground switch; drift blocks unsafe app
 P11: committed task/result/event and dedup updates atomic; failure rolls back (R11, R16).
 P12: emergency latch prevents new protected work without cloud connection (R14).
 P15: the companion shows only reported state, shows a lost connection, never takes focus and has no more authority than the CLI (R17).
+P16: browser jobs never touch the user's browser, input or focus, stay on their sites and stop before consequential steps (R18).
+P17: no job exceeds its model level or cost limits by a model's own wish (R19).
 
 Generate task traces including simultaneous completion/cancel/redirect, malformed commands, duplicate delivery, permission revocation and worker failures. Use fake monotonic clock, seeded property tests on failure, isolated temporary DB and filesystem. Avoid sleep-based flaky tests where possible. Verify three asynchronous 5 s jobs overlap (~5 s, not 15 s) with tolerances; verify fourth queues. Record measured wake/response/barge-in/cancel acknowledgement latency per docs/PRD.md. Run 20 quiet wake trials, 30 min representative false-trigger trial and 60 min soak if feasible; preliminary only. Start with a small labelled conversational corpus (explicit delegation, ambiguity, compound, thinking aloud, permissions), expand toward 150; target >=95% intent/reference accuracy, no unauthorised actions in tested cases. No safety guarantees based solely on model evaluation.
 
@@ -38,4 +40,6 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 | Context and source-backed report | Research with a fake Google: reports need attached sources (D-060). No real search yet. Front window, pictures and anchors pass with a pretend app (D-062); F5 with real permissions not run | PARTIAL |
 | Containment and emergency | Emergency latch, process stopping and file access pass automated tests on macOS 26.6.2 (D-038). F6 for read-only Claude: attacks on the sandbox, gatekeeper and folder copier pass on this Mac (D-049). Escaped descendants that leave the process group and Claude with write access are not covered | PARTIAL |
 | Visual companion (R17) | Indicator and private socket built: focus check, attacks on the socket and app exit pass on this Mac (D-052). Not seen in a real conversation. Panel with computer vitals: readings agree with macOS, focus stays put, 0% CPU hidden and 0.65% of one core open on this Mac after the redesign (D-055). Location permission, dragging and the close button not tried by hand. Mute and STOP controls are not built | PARTIAL |
+| Background browser (R18) | Planned for T17 | NOT RUN |
+| Model choice and cost (R19) | Planned for T18 | NOT RUN |
 | Golden workflow | Pending | NOT RUN |
