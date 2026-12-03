@@ -284,34 +284,36 @@ def read_file(path: str, *, allow_voi_folder: bool = False) -> bytes:
             raise FileAccessError("the file does not exist") from None
 
 
-def copy_file(source: str, target: str) -> int:
+def copy_file(source: str, target: str, *, limit: int = 0) -> int:
     """Copy one file to a new place that belongs to Voi, and return its size.
 
     The source gets the same checks as in ``read_file``. On the Mac's own disk this is a
     clone: both files share their content until one of them changes, so it takes no time
     and no space. Elsewhere it is an ordinary copy. Only the content comes along, not
-    the owner's permissions or flags.
+    the owner's permissions or flags. ``limit`` is the largest size, if it is not the
+    usual one.
 
     Raises ``FileAccessError`` if the source cannot be used safely, or if something is
     already at ``target``.
     """
+    most = limit or MAX_FILE_BYTES
     folder, name = _split(source)
     with _directory(folder) as directory:
         try:
             with _open_at(directory, name) as (descriptor, status):
-                if status.st_size > MAX_FILE_BYTES:
+                if status.st_size > most:
                     raise FileAccessError("the file is too large")
                 if _clone(descriptor, target):
                     size = os.stat(target, follow_symlinks=False).st_size
-                    if size <= MAX_FILE_BYTES:
+                    if size <= most:
                         return size
                     os.unlink(target)
                     raise FileAccessError("the file is too large")
                 with os.fdopen(descriptor, "rb", closefd=False) as file:
-                    data = file.read(MAX_FILE_BYTES + 1)
+                    data = file.read(most + 1)
         except FileNotFoundError:
             raise FileAccessError("the file does not exist") from None
-    if len(data) > MAX_FILE_BYTES:
+    if len(data) > most:
         raise FileAccessError("the file is too large")
     try:
         with open(target, "xb") as file:
