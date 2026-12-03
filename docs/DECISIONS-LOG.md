@@ -2437,6 +2437,36 @@ Verified time sources:
 - **Supersedes / Superseded by:** The panel row of D-072 / None
 - **Source:** Developer messages; test output.
 
+### D-081: T16 built: the live work map
+
+- **Timestamp (UTC):** recorded 2026-12-03T05:33:49Z (`date -u`)
+- **Task/step:** T16, branch `feat/t16-map`
+- **Status:** Built as approved in D-079. Waiting for the developer's own test.
+- **Decisions made while building:**
+  1. Claude Code now reports with `stream-json`. Voi reads each line as it comes and keeps
+     the kind of step, a checked file name inside the copy, and the last line as the answer.
+     File contents and words in between are dropped. Before, one JSON object came at the end.
+  2. Steps are pinned on a board in memory: 200 for a job, 50 jobs. Voi's own steps are marked
+     as facts (filled dots), the worker's as reported (open dots). Words are in the present,
+     because a step is reported when it begins.
+  3. The map shows up to six jobs around Voi and a number for the rest. A click opens a job's
+     newest steps. Python sends nothing while the map is closed.
+  4. The map opens from the menu or by voice. It never reaches Gemini.
+  5. The developer asked for screenshots of every interface. `Voi --show FOLDER` puts the real
+     windows on the screen and lets each draw itself into a file. `screencapture` was refused
+     for lack of permission, which was respected. The pictures showed signs and lines that were
+     nearly invisible in dark mode; they were fixed and photographed again.
+- **Found by tests:** the real Claude Code test caught that the outcome is a Pydantic record,
+  which `dataclasses.replace` cannot copy.
+- **Evidence:** 1,473 tests and 26 free Mac tests pass. All windows were looked at in light and
+  dark.
+- **Not tested:** the map during a real, long Anthropic job.
+- **Affected files:** `src/voi/execution/` (steps, suite, research), `src/voi/agents/` (stream,
+  claude, editor), `src/voi/runtime/` (supervisor, foreground, delegation),
+  `src/voi/ipc/companion.py`, `src/voi/cli/app.py`, `macos/Sources/`, tests and documents
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; test output; pictures.
+
 ---
 
 ## Open items
