@@ -199,6 +199,7 @@ async def run(
             "PYTHONDONTWRITEBYTECODE": "1",
             **offline(scratch),
         },
+        private_roots=(work, scratch),
     )
 
 
