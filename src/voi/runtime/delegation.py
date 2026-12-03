@@ -20,7 +20,7 @@ from pydantic import SecretStr
 from voi import config
 from voi.agents import claude, editor, sandbox
 from voi.conversation import tools
-from voi.execution import changes, file_map, research, suite
+from voi.execution import changes, file_map, research, steps, suite
 from voi.memory import ledger, state_store
 from voi.orchestration import executor, orchestrator
 from voi.runtime import review, supervisor
@@ -162,6 +162,7 @@ def make_policies(
     book: ledger.Ledger,
     desk: review.Reviewer | None = None,
     changed: changes.ChangeStore | None = None,
+    board: steps.StepBoard | None = None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -169,6 +170,8 @@ def make_policies(
     needs its program and key. An editing Claude also needs ``changed``, where changes
     are kept, and ``desk``, where the user approves them. Both kinds of Claude share one
     limit.
+
+    ``board`` is where they pin their steps for the live map.
 
     ``ask`` returns the permission engine. The engine needs the workers' allowances
     first, and the workers need the engine, so they get a way to find it later.
@@ -182,6 +185,7 @@ def make_policies(
                 book,
                 settings.models,
                 settings.research.model,
+                board,
             ),
             attempt_timeout_seconds=200,
             allowance=research.ALLOWANCE,
@@ -191,7 +195,7 @@ def make_policies(
         return policies
     processes = supervisor.ProcessSupervisor(store)
     policies[suite.EXECUTOR_ID] = executor.ExecutorPolicy(
-        suite.SuiteRunner(processes, ask, report_folder),
+        suite.SuiteRunner(processes, ask, report_folder, board=board),
         attempt_timeout_seconds=620,
         allowance=suite.ALLOWANCE,
     )
@@ -206,6 +210,7 @@ def make_policies(
                 helper.program,
                 report_folder,
                 book=book,
+                board=board,
                 rungs=settings.models.ladder,
             ),
             max_concurrent=limits.max_concurrent_sessions,
@@ -225,6 +230,7 @@ def make_policies(
                     store=changed,
                     settle=desk.settle,
                     book=book,
+                    board=board,
                     rungs=settings.models.ladder,
                 ),
                 max_concurrent=limits.max_concurrent_sessions,
