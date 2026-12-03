@@ -333,7 +333,7 @@ async def run_plan(
             executable=sandbox.SANDBOX_EXEC,
             arguments=(
                 "-p",
-                sandbox.code_profile(room, plan.reads, never=toolbox.CLOSED),
+                sandbox.code_profile(room, plan.reads, never=toolbox.closed()),
                 *plan.command,
             ),
             timeout_seconds=_SECONDS,
