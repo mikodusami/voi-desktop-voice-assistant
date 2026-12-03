@@ -172,8 +172,9 @@ class VoiceSession:
         if self._connection is not None:
             connection = self._connection
             async with self._sending:
-                with contextlib.suppress(voice_provider.ProviderError):
-                    await connection.end_audio()
+                if self._muted:
+                    with contextlib.suppress(voice_provider.ProviderError):
+                        await connection.end_audio()
 
     def unmute(self) -> None:
         """Open the mic again. Only for something the user did on this computer.
@@ -197,6 +198,8 @@ class VoiceSession:
         """
         self._touch()
         try:
+            if self._end.is_set():
+                return EndReason.REQUESTED
             self._audio.start_playback(self._playback.pull)
             if not self._muted:
                 self._start_microphone()
@@ -284,6 +287,7 @@ class VoiceSession:
                 "connecting took too long", retryable=True
             ) from None
         self._connection = connection
+        self._input_incomplete = False
         self._on_event(SessionState.CONNECTED)
         generation = self._playback.interrupt()
         received = False
