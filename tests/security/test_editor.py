@@ -23,7 +23,7 @@ from voi import config
 from voi.agents import editor
 from voi.core import models
 from voi.execution import changes, suite
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.orchestration import executor
 from voi.runtime import review, supervisor
 from voi.security import engine
@@ -45,6 +45,8 @@ class Pencil:
         self.edit: Callable[[Path], None] = lambda _work: None
         self.claude: dict[str, Any] = {}
         self.tests: dict[str, Any] = {}
+        self.judge: Callable[[dict[str, str]], int] | None = None
+        self.models: list[str] = []
         self.seen: list[tuple[str, ...]] = []
         self.tested: dict[str, str] = {}
         self.token = executor.CancellationToken()
@@ -71,10 +73,14 @@ class Pencil:
         }
         if template.name == editor.TOOL:
             self.edit(work)
+            given = template.arguments
+            self.models.append(given[given.index("--model") + 1])
             said = {"is_error": False, "result": "I fixed it. Promise."}
             outcome["stdout"] = json.dumps(said).encode()
             return supervisor.ProcessOutcome(**(outcome | self.claude))
         self.tested = _tree(work)
+        if self.judge is not None:
+            outcome["exit_code"] = self.judge(self.tested)
         return supervisor.ProcessOutcome(**(outcome | self.tests))
 
     async def stop_attempt(self, _attempt_id: UUID) -> bool:
@@ -135,6 +141,7 @@ class Studio:
             self.base / "reports",
             store=self.changes,
             settle=self.desk.settle,
+            book=ledger.Ledger(self.store, lambda: 20.0),
             **self.options,
         ).execute(task, self.attempt, token)
 
@@ -146,7 +153,12 @@ class Studio:
 @pytest.fixture
 def plan(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let the project have tests."""
-    made = suite.Plan("pytest", ("/py", "-m"), (), verdicts={0: "The tests passed."})
+    made = suite.Plan(
+        "pytest",
+        ("/py", "-m"),
+        (),
+        verdicts={0: "The tests passed.", 2: "Some tests failed."},
+    )
     monkeypatch.setattr(suite, "plan_for", lambda _folder: made)
 
 
@@ -220,6 +232,32 @@ async def test_red_tests_are_said_first(
     result = await studio.job()
     assert result.summary.startswith(f"1 file changed, and {words}.")
     assert not studio.changes.get(studio.attempt.id)[0].is_calm
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("plan")
+async def test_red_tests_get_a_better_model_once(studio: Studio) -> None:
+    """The second model starts from a fresh copy, and its result counts."""
+    answers = iter(["return 4", "return 3"])
+    studio.pencil.edit = lambda work: (work / "app.py").write_text(next(answers))
+    studio.pencil.judge = lambda seen: 2 * int("return 4" in seen["app.py"])
+    result = await studio.job()
+    assert studio.pencil.models == ["claude-sonnet-5-5", "claude-opus-5-5"]
+    assert result.summary.startswith("1 file changed, and the tests passed.")
+    assert "Opus at high effort tried as well" in result.summary
+    found, _ = studio.changes.get(studio.attempt.id)
+    assert studio.changes.content(found.id, found.files[0].new) == b"return 3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("plan")
+async def test_tests_that_were_red_before_cost_nothing_extra(studio: Studio) -> None:
+    """Somebody else's broken test is no reason to pay for Opus."""
+    studio.pencil.edit = _fix
+    studio.pencil.judge = lambda _seen: 2
+    result = await studio.job()
+    assert studio.pencil.models == ["claude-sonnet-5-5"]
+    assert "tests already failed before the changes" in result.summary.partition(".")[0]
 
 
 @pytest.mark.asyncio
