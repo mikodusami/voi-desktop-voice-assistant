@@ -384,6 +384,7 @@ func check(_ truth: Bool, _ what: String) {
     if !truth { fail("FAILED: \(what)") }
 }
 
+@MainActor
 func selfTest() -> Never {
     let matcher = WakeMatcher([["hey"], ["voi", "voy", "boy"]])!
     func heard(_ text: String) -> Double? {
@@ -463,6 +464,26 @@ func selfTest() -> Never {
     check(rude.feed(Data([0xFF, 0, 0, 0, 0x4A])) == nil, "too long")
     var strange = Unpacker()
     check(strange.feed(Data([0, 0, 0, 1, 0x00])) == nil, "unknown kind")
+
+    let panel = DashboardModel()
+    let minuteStart = Date(timeIntervalSince1970: 1_700_000_040)
+    panel.now = minuteStart
+    var reading = Vitals()
+    reading.cores = [0.2]
+    let baseShape = panel.layoutShape
+    panel.take(reading, at: minuteStart.addingTimeInterval(2))
+    check(panel.now == minuteStart, "clock stays still within the same minute when idle")
+    check(panel.layoutShape == baseShape, "same row count keeps the same layout shape")
+    panel.take(reading, at: minuteStart.addingTimeInterval(60))
+    check(panel.now == minuteStart.addingTimeInterval(60), "clock advances on the next minute")
+    reading.busiest = [("App1", 0.5), ("App2", 0.2)]
+    reading.battery = 0.8
+    panel.take(reading, at: minuteStart.addingTimeInterval(62))
+    check(panel.layoutShape != baseShape, "more busiest rows or battery changes the layout shape")
+    panel.jobs = [Job(title: "Fix", status: "running", since: minuteStart)]
+    panel.take(reading, at: minuteStart.addingTimeInterval(64))
+    check(panel.now == minuteStart.addingTimeInterval(64), "active jobs advance the clock every tick")
+
     print("ok")
     exit(0)
 }
