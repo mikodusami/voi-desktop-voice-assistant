@@ -12,6 +12,7 @@ Requirements: R19.3, R19.4, R19.5; property P17.
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,6 +22,8 @@ from uuid import UUID, uuid4
 from voi.memory import state_store
 
 __all__ = ["Entry", "Kind", "Ledger", "LimitReachedError", "Month"]
+
+_log = logging.getLogger(__name__)
 
 Kind = Literal["job", "research", "conversation"]
 """What money can be spent on."""
@@ -101,9 +104,17 @@ class Ledger:
         try:
             await asyncio.shield(setting_aside)
         except asyncio.CancelledError:
-            await asyncio.gather(setting_aside, return_exceptions=True)
-            if setting_aside.exception() is None:
-                await self._settle(entry, (), 0, 0.0)
+
+            async def give_back() -> None:
+                """Wait for the entry, and free its budget if it was written."""
+                await asyncio.gather(setting_aside, return_exceptions=True)
+                if not setting_aside.cancelled() and setting_aside.exception() is None:
+                    await self._settle(entry, (), 0, 0.0)
+
+            try:
+                await _see_through(asyncio.ensure_future(give_back()))
+            except Exception as error:  # The cancellation matters more.
+                _log.error("a budget was not given back: %s", type(error).__name__)
             raise
         return entry
 
@@ -169,12 +180,9 @@ class Ledger:
         This finishes even if the caller is cancelled meanwhile. Otherwise the whole
         budget would stay counted for the rest of the month.
         """
-        writing = asyncio.ensure_future(self._settle(entry, models, tokens, cost))
-        try:
-            await asyncio.shield(writing)
-        except asyncio.CancelledError:
-            await asyncio.gather(writing, return_exceptions=True)
-            raise
+        await _see_through(
+            asyncio.ensure_future(self._settle(entry, models, tokens, cost))
+        )
 
     async def _settle(
         self, entry: UUID, models: tuple[str, ...], tokens: int, cost: float | None
@@ -235,3 +243,24 @@ class Ledger:
                 else sum(c for c in costs if c is not None) / _DOLLAR,
             )
         return result
+
+
+async def _see_through[T](job: asyncio.Future[T]) -> T:
+    """Wait for a write that must finish, however often the wait is cancelled.
+
+    Waiting with ``gather`` is not enough: cancelling the wait a second time would
+    cancel the write too, and a budget would stay set aside for the rest of the month.
+    A cancellation is passed on once the write is done. Raises the write's own error
+    otherwise.
+    """
+    cancelled = False
+    while not job.done():
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if not job.cancelled() and job.exception() is not None:
+            _log.error("a write failed: %s", type(job.exception()).__name__)
+        raise asyncio.CancelledError
+    return job.result()
