@@ -621,3 +621,16 @@ def test_folders_nested_too_deep_are_named(project: Project) -> None:
     assert found == ()
     assert len(refused) == 1
     assert refused[0].startswith("d" * 120)
+
+
+def test_big_files_are_counted_quickly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The quick count agrees with the careful one where nothing moved, and with
+    repeated lines it is exactly right."""
+    plain = b"".join(b"line %d\n" % number for number in range(30))
+    edited = plain.replace(b"line 3\n", b"three\n") + b"tail\n"
+    careful = changes._lines(plain, edited)
+    repeated = b"".join(b"%d\n" % (number % 7) for number in range(60))
+    monkeypatch.setattr(changes, "_MOST_DIFF_LINES", 10)
+    assert changes._lines(plain, edited) == careful == (2, 1)
+    assert changes._lines(repeated, repeated.replace(b"3\n", b"x\n", 2)) == (2, 2)
+    assert changes._lines(b"\xff", b"x") == (0, 0)
