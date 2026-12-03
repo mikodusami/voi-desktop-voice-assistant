@@ -239,15 +239,21 @@ async def test_instruction_matches_the_offered_tools() -> None:
     }
 
 
-async def test_instruction_is_honest_about_claude() -> None:
-    """Switched off: no promises. Switched on: every function it names exists."""
-    off = foreground.load_instruction()
-    on = foreground.load_instruction(can_delegate=True)
-    assert "You cannot do any tasks" in off
-    assert "delegate_to_claude" not in off
-    assert "You cannot do any tasks" not in on
-    assert "delegate_to_claude" in on
-    assert "check_task" in on
+async def test_instruction_promises_only_what_works() -> None:
+    """One page per worker that is there, and a plain word about the others."""
+    nobody = foreground.load_instruction()
+    assert "You cannot do any tasks" in nobody
+    for name in ("delegate_to_claude", "run_tests", "research_web", "check_task"):
+        assert name not in nobody
+    some = foreground.load_instruction(workers={"tests", "research"})
+    assert "You cannot do any tasks" not in some
+    assert "run_tests" in some
+    assert "research_web" in some
+    assert "Claude is switched off" in some
+    everyone = foreground.load_instruction(workers={"claude", "tests", "research"})
+    assert "delegate_to_claude" in everyone
+    assert "Claude is switched off" not in everyone
+    assert "check_task" in everyone
 
 
 async def test_job_requests_need_claude_switched_on(
@@ -418,8 +424,8 @@ async def test_instruction_covers_asking_and_confirming() -> None:
 
     This checks the text only. Whether Gemini follows it needs a real conversation.
     """
-    for can_delegate in (False, True):
-        text = foreground.load_instruction(can_delegate=can_delegate)
+    for workers in ((), ("claude",)):
+        text = foreground.load_instruction(workers=workers)
         assert "one short question at a time" in text
         assert "wait for a yes" in text
         assert "never replaces an approval" in text
