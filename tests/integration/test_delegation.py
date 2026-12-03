@@ -16,7 +16,7 @@ from voi.agents import claude, editor
 from voi.conversation import tools
 from voi.core import models
 from voi.execution import changes, file_map, research, suite
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.orchestration import executor
 from voi.runtime import delegation, review
 from voi.security import credentials, engine
@@ -195,14 +195,14 @@ async def test_editing_by_voice_stops_at_the_signature(
         job = {"title": "work", "objective": "x"}
         assert (
             "Find the project"
-            in (await w.ask("edit_code", folder_ticket=code.ticket, **job))["error"]
+            in (await w.ask("edit_files", folder_ticket=code.ticket, **job))["error"]
         )
-        done = await w.ask("edit_code", folder_ticket=shop.ticket, **job)
+        done = await w.ask("edit_files", folder_ticket=shop.ticket, **job)
         assert (done["accepted"], done["folder"]) == (True, "shop")
         first = done["task_id"]
         assert "no changes" in (await w.ask("show_changes", task_id=first))["error"]
         follow = {"folder_ticket": shop.ticket, "continue_task_id": first, **job}
-        assert "no changes" in (await w.ask("edit_code", **follow))["error"]
+        assert "no changes" in (await w.ask("edit_files", **follow))["error"]
 
         attempt = (await store.list_attempts(UUID(first)))[-1]
         before, after = tmp_path / "before", tmp_path / "after"
@@ -226,7 +226,7 @@ async def test_editing_by_voice_stops_at_the_signature(
         report = await w.reach(first, "completed")
         assert report["the_changes_are"] == "waiting"
         assert "facts_from_voi_then_claudes_own_words" in report
-        second = await w.ask("edit_code", **follow)
+        second = await w.ask("edit_files", **follow)
         task = await store.get_task(UUID(second["task_id"]))
         assert task.continues == attempt.id
 
@@ -409,6 +409,7 @@ def test_who_is_hired(store: state_store.StateStore, tmp_path: Path) -> None:
                 key,
                 places,
                 tmp_path,
+                ledger.Ledger(store, lambda: None),
                 desk,
                 shop,
             )
