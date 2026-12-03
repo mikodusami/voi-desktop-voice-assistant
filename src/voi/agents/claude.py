@@ -175,7 +175,9 @@ class ClaudeExecutor:
         async def work(rung: config.Rung) -> Try:
             """Let one model try."""
             self._board.note(task.id, "copy")
-            async with workspace.room(folder, in_part=True) as (room, copied):
+            async with workspace.room(
+                folder, in_part=True, cancellation=cancellation
+            ) as (room, copied):
                 if cancellation.is_cancelled:
                     return Try(None, "stopped before Claude started")
                 remarks[:] = [PARTIAL] if copied.partial else []
@@ -362,6 +364,7 @@ class ClaudeExecutor:
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 },
                 reader.feed,
+                private_roots=(room,),
             )
         reader.finish()
         if reader.final is None:
@@ -468,6 +471,8 @@ def _fixed(model: str, known: Sequence[config.Rung]) -> config.Rung:
 
 def text_in(outcome: supervisor.ProcessOutcome) -> tuple[str | None, str]:
     """Return Claude's final text, or ``None`` and why not. Odd means failed."""
+    if outcome.quota_exceeded:
+        return None, "Claude exceeded the disk quota"
     if outcome.timed_out:
         return None, "Claude ran out of time"
     if outcome.stopped:
