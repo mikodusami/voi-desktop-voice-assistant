@@ -107,6 +107,7 @@ async def test_nothing_outside_is_reached(bench: Bench) -> None:
         f"cat '{REAL_HOME}/.cargo/credentials.toml'",
         f"ls '{REAL_HOME}/Library/Application Support/Voi'",
         "ls /opt/homebrew/var /opt/homebrew/etc /usr/local/var",
+        "ls /opt/local/var || ls /opt/local/etc",
         f"/usr/bin/nc -z -w 2 127.0.0.1 {port}",
         "/usr/bin/curl -m 3 https://1.1.1.1/",
         "/usr/bin/security list-keychains",
@@ -152,6 +153,82 @@ def test_programs_are_folders_for_programs(
     assert str(home / ".cargo/bin") in found
     assert str(home) not in found
     assert "/" not in found
+
+
+def _conda(base: Path) -> Path:
+    """Install a pretend Conda, with keys where people keep them."""
+    conda = base.resolve() / "home" / "miniconda3"
+    for place in ("bin", "etc/conda/activate.d", "envs/work/etc/conda", "envs/a b"):
+        (conda / place).mkdir(parents=True)
+    (conda / "bin/tool").write_text("TOOL")
+    (conda / ".condarc").write_text("KEY1")
+    (conda / "etc/conda/activate.d/keys.sh").write_text("KEY2")
+    (conda / "envs/work/etc/conda/env_vars.sh").write_text("KEY3")
+    return conda
+
+
+@pytest.mark.asyncio
+async def test_condas_keys_stay_shut(
+    bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Conda's programs are open. Its settings and start scripts are not."""
+    conda = _conda(tmp_path)
+    monkeypatch.setenv("HOME", str(conda.parent))
+    shut = toolbox.closed()
+    assert str(conda / ".condarc") in shut
+    assert str(conda / "envs/work/etc/conda") in shut
+    assert not any("a b" in place for place in shut)
+    assert (await bench.run(f"cat '{conda}/bin/tool'"))[1] == "TOOL"
+    for secret in (".condarc", "etc/conda/activate.d/keys.sh"):
+        code, out = await bench.run(f"cat '{conda}/{secret}'")
+        assert code != 0
+        assert "KEY" not in out
+    code, out = await bench.run(f"cat '{conda}/envs/work/etc/conda/env_vars.sh'")
+    assert "KEY3" not in out
+
+
+@pytest.mark.asyncio
+async def test_voi_readers_see_no_installed_programs(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document built to break its reader finds nothing else to use. Big documents
+    are fine, and a reader that might still run is not trusted."""
+    asked: list[dict[str, Any]] = []
+    real = toolbox.run
+
+    async def run(*parts: Any, **options: Any) -> supervisor.ProcessOutcome:
+        """Note the options, then really run."""
+        asked.append(options)
+        return await real(*parts, **options)
+
+    monkeypatch.setattr(toolbox, "run", run)
+    book = bench.base / "big.xlsx"
+    _book(
+        book,
+        f'<worksheet {_SHEET}><sheetData><row><c t="inlineStr"><is><t>here</t></is>'
+        "</c></row></sheetData></worksheet>",
+        f"<sst {_SHEET}></sst>",
+    )
+    with zipfile.ZipFile(book, "a") as archive:
+        archive.writestr("padding.bin", os.urandom(6 * 1024 * 1024))
+    assert "here" in await bench.reader.text_of(str(book))
+    assert asked[-1]["installed"] is False
+
+    async def unproved(*_parts: Any, **_options: Any) -> supervisor.ProcessOutcome:
+        """Pretend that the reader could not be proved to have stopped."""
+        return supervisor.ProcessOutcome(
+            exit_code=0,
+            stdout=b"text",
+            stderr=b"",
+            truncated=False,
+            stopped=False,
+            timed_out=False,
+            verified=False,
+        )
+
+    monkeypatch.setattr(toolbox, "run", unproved)
+    with pytest.raises(documents.DocumentError, match="proved"):
+        await bench.reader.text_of(str(book))
 
 
 def test_services_have_plain_names() -> None:
