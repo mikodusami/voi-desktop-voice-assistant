@@ -1,9 +1,9 @@
 """Python's end of the line to the Swift app, which is Voi's ears and face.
 
 The app may say "I heard the wake phrase", send microphone audio while we ask for it,
-answer questions about the computer, pass on a menu choice (talk, mute, wake listening)
-and report a problem. That is all. It cannot start tasks, approve anything, touch the
-emergency stop or see a key, because there are no messages for that.
+answer questions about the computer and the front window, pass on a menu choice (talk,
+mute, wake listening) and report a problem. That is all. It cannot start tasks, approve
+anything, touch the emergency stop or see a key, because there are no messages for that.
 
 Who may call: one program at a time, run by the same Mac user. The socket sits in Voi's
 private folder, and macOS tells us who is calling.
@@ -44,6 +44,8 @@ _PING_SECONDS: Final[float] = 2.0
 _MAX_UNSENT: Final[int] = 256 * 1024
 _MAX_PATH: Final[int] = 103
 _VITALS_SECONDS: Final[float] = 5.0
+_MAX_PICTURE: Final[int] = 4 * 1024 * 1024
+_JPEG: Final[bytes] = b"\xff\xd8\xff"
 _NUMBERS: Final[tuple[str, ...]] = (
     "cpu",
     "memory_used",
@@ -72,6 +74,25 @@ def _is_same_user(writer: asyncio.StreamWriter) -> bool:
     except (OSError, struct.error):
         return False
     return bool(user == os.getuid())
+
+
+def _line(value: Any, limit: int) -> str | None:
+    """Return one printable line, or ``None`` for anything that is not text."""
+    if not isinstance(value, str):
+        return None
+    return "".join(c for c in value if c.isprintable()).strip()[:limit] or None
+
+
+def _clean_context(raw: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the fields we know, as short printable text."""
+    document = raw.get("document")
+    usable = isinstance(document, str) and document.startswith("/")
+    return {
+        "app": _line(raw.get("app"), 200),
+        "title": _line(raw.get("title"), 300),
+        "document": document if usable and "\0" not in str(document) else None,
+        "titles_allowed": raw.get("titles_allowed") is True,
+    }
 
 
 def _clean_vitals(raw: Any) -> dict[str, Any]:
@@ -143,6 +164,10 @@ class Companion:
         self._state: str | None = None
         self._jobs: list[dict[str, Any]] = []
         self._vitals: asyncio.Future[Any] | None = None
+        self._question = 0
+        self._waiting: asyncio.Future[Any] | None = None
+        self._picture: bytearray | None = None
+        self._asking = asyncio.Lock()
 
     @property
     def is_connected(self) -> bool:
@@ -265,6 +290,50 @@ class Companion:
         except TimeoutError:
             return None
 
+    async def ask_context(self) -> dict[str, Any] | None:
+        """Ask what is in front. ``None`` if the app does not answer in time."""
+        async with self._asking:
+            answer = await self._ask("context", {})
+        return _clean_context(answer) if isinstance(answer, dict) else None
+
+    async def ask_picture(
+        self, refused: Sequence[str]
+    ) -> tuple[str | None, bytes | None]:
+        """Ask for one picture of the front window.
+
+        Returns the app's name and a JPEG, or a reason that is safe to show and
+        ``None``.
+        """
+        async with self._asking:
+            try:
+                answer = await self._ask("picture", {"refuse": list(refused)})
+                picture = bytes(self._picture or b"")
+            finally:
+                self._picture = None
+        if not isinstance(answer, dict):
+            return None, None
+        name = _line(answer.get("app"), 200)
+        if answer.get("size") == len(picture) and picture.startswith(_JPEG) and name:
+            return name, picture
+        return _line(answer.get("problem"), 200), None
+
+    async def _ask(self, kind: str, details: dict[str, Any]) -> Any:
+        """Ask one question and wait for its answer, or return ``None``.
+
+        Each question has a number, so a late answer to an old one is ignored. Only one
+        is asked at a time.
+        """
+        if self._writer is None:
+            return None
+        self._question += 1
+        waiting = self._waiting = asyncio.get_running_loop().create_future()
+        self._send({"type": kind, "id": self._question, **details})
+        try:
+            async with asyncio.timeout(_VITALS_SECONDS):
+                return await waiting
+        except TimeoutError:
+            return None
+
     def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
         """Update the job list on the panel. Only changes are sent."""
         if jobs != self._jobs:
@@ -360,7 +429,22 @@ class Companion:
             if self._push is not None and self._delivering == self._capture:
                 self._push(content)
             return
+        if kind == protocol.IMAGE:
+            if self._picture is not None and len(self._picture) < _MAX_PICTURE:
+                self._picture += content
+            return
         match content.get("type"):
+            case "drawing":
+                # Announces a picture. Pieces of an older one are dropped from here on.
+                current = content.get("id") == self._question
+                self._picture = bytearray() if current else None
+            case "answer":
+                if (
+                    self._waiting is not None
+                    and not self._waiting.done()
+                    and content.get("id") == self._question
+                ):
+                    self._waiting.set_result(content.get("answer"))
             case "wake":
                 if self._standby:
                     self._on_wake()
