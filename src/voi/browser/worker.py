@@ -245,24 +245,37 @@ class BrowserWorker(claude.ClaudeExecutor):
                     await page.begin()
                 returning: set[asyncio.Task[None]] = set()
 
+                over = False
+
                 async def hand_over() -> str:
-                    """Stand up for the user, and sit down again when they are done."""
+                    """Stand up for the user, and sit down again when they are done.
+
+                    Only once at a time: the offer is withdrawn before anything waits.
+                    """
+                    self._hands.hand_over = None
                     await page.turn.acquire()
                     where = page.address
-                    await seat.aclose()
+                    try:
+                        await seat.aclose()
+                    except BaseException:
+                        page.turn.release()
+                        if not over:
+                            self._hands.hand_over = hand_over
+                        raise
 
                     async def come_back() -> None:
                         """Wait for the user, then carry on where the page was."""
                         try:
                             await self._hands.until_free()
                             await page.move_to(await sit_down())
-                        except chrome.ChromeError:
+                        except Exception:  # The job decides what comes next.
                             page.challenge = "the browser did not come back"
                         finally:
-                            self._hands.hand_over = hand_over
+                            if not over:
+                                # Offered again only while the job is still running.
+                                self._hands.hand_over = hand_over
                             page.turn.release()
 
-                    self._hands.hand_over = None
                     self._board.note(task.id, "open", "handed to you")
                     waiting = asyncio.ensure_future(come_back())
                     returning.add(waiting)
@@ -272,6 +285,7 @@ class BrowserWorker(claude.ClaudeExecutor):
                 try:
                     yield page
                 finally:
+                    over = True
                     self._hands.hand_over = None
                     for waiting in returning:
                         waiting.cancel()
