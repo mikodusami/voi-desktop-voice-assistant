@@ -23,12 +23,18 @@ __all__ = ["proposer", "register", "remember", "remembered"]
 
 
 def remembered() -> Mapping[str, str]:
-    """Read the allowed commands, right now. Trouble means none."""
+    """Read the allowed commands, right now, by folder as spelled on disk.
+
+    Trouble means none.
+    """
     try:
         settings = config.load_settings(config.default_config_path(Path.home()))
     except config.ConfigError:
         return {}
-    return settings.testing.by_folder
+    return {
+        files.true_path(place): words
+        for place, words in settings.testing.by_folder.items()
+    }
 
 
 _MARK = " :: "
@@ -47,7 +53,12 @@ def remember(folder: str, command: str | None) -> None:
     if command is not None and not command.strip():
         raise config.ConfigError(Path(folder), ("an empty command",))
     path = config.default_config_path(Path.home())
-    known = dict(config.load_settings(path).testing.by_folder)
+    folder = files.true_path(folder)
+    # One entry per folder, however it was spelled when it was saved.
+    known = {
+        files.true_path(place): words
+        for place, words in config.load_settings(path).testing.by_folder.items()
+    }
     known.pop(folder, None)
     if command is not None:
         known[folder] = command
