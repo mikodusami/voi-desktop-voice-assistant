@@ -19,11 +19,12 @@ from pydantic import SecretStr
 
 from voi import config
 from voi.agents import claude, editor, sandbox
+from voi.browser import by_hand, worker
 from voi.conversation import tools
 from voi.execution import changes, file_map, research, steps, suite
 from voi.memory import ledger, state_store
 from voi.orchestration import executor, orchestrator
-from voi.runtime import review, supervisor
+from voi.runtime import asking, review, supervisor
 from voi.security import credentials, engine, files
 from voi.security import models as security_models
 
@@ -145,6 +146,7 @@ def grant_template(
         allowed_tools=tuple(tool for need in needs for tool in need.tools),
         allowed_domains=tuple({name for need in needs for name in need.domains}),
         readable_paths=tuple(places),
+        any_site=any(need.any_site for need in needs),
         maximum_risk=max(
             (need.risk for need in needs), default=security_models.RiskLevel.READ_ONLY
         ),
@@ -163,6 +165,8 @@ def make_policies(
     desk: review.Reviewer | None = None,
     changed: changes.ChangeStore | None = None,
     board: steps.StepBoard | None = None,
+    asks: asking.ApprovalDesk | None = None,
+    hands: by_hand.BrowserDesk | None = None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -170,6 +174,9 @@ def make_policies(
     needs its program and key. An editing Claude also needs ``changed``, where changes
     are kept, and ``desk``, where the user approves them. Both kinds of Claude share one
     limit.
+
+    The browser needs Claude's program and key, ``asks`` to ask about steps, and
+    ``hands`` to give the browser to the user.
 
     ``board`` is where they pin their steps for the live map.
 
@@ -191,9 +198,35 @@ def make_policies(
             allowance=research.ALLOWANCE,
         )
     }
+    processes = supervisor.ProcessSupervisor(store)
+    if helper is not None and asks is not None and hands is not None:
+        limits = settings.agents.claude
+        policies[worker.EXECUTOR_ID] = executor.ExecutorPolicy(
+            worker.BrowserWorker(
+                processes,
+                ask,
+                limits,
+                helper.key,
+                helper.program,
+                report_folder,
+                book=book,
+                board=board,
+                rungs=settings.models.ladder,
+                desk=asks,
+                hands=hands,
+                warned=settings.browser.warned,
+                helpers=dict(
+                    (line.split()[0], line.split()[1:])
+                    for line in settings.browser.helpers
+                ),
+            ),
+            # One profile, one browser.
+            max_concurrent=1,
+            attempt_timeout_seconds=2 * limits.attempt_timeout_seconds + 120,
+            allowance=worker.ALLOWANCE,
+        )
     if not has_places:
         return policies
-    processes = supervisor.ProcessSupervisor(store)
     policies[suite.EXECUTOR_ID] = executor.ExecutorPolicy(
         suite.SuiteRunner(processes, ask, report_folder, board=board),
         attempt_timeout_seconds=620,
@@ -252,6 +285,7 @@ async def delegation(
     usual_folder: str | None = None,
     desk: review.Reviewer | None = None,
     book: ledger.Ledger | None = None,
+    hands: by_hand.BrowserDesk | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
@@ -268,7 +302,7 @@ async def delegation(
     guard = asyncio.create_task(made.watch_emergency())
     try:
         yield tools.TaskTools(
-            store, made, places, usual_folder, frozenset(policies), desk, book
+            store, made, places, usual_folder, frozenset(policies), desk, book, hands
         )
     finally:
         guard.cancel()
