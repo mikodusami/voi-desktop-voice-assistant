@@ -1,6 +1,7 @@
 """Adversarial tests for :mod:`voi.security.files` (R07.1, R10.4, P06)."""
 
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -294,3 +295,69 @@ def test_failed_close_does_not_lose_the_content(
     with monkeypatch.context() as patch:
         patch.setattr(os, "close", grumpy)
         assert read_file(str(root / "a.txt")) == b"fine"
+
+
+def test_copies_are_private_twins(root: Path) -> None:
+    """Same content, ordinary permissions, and neither notices changes to the other."""
+    source = root / "a"
+    source.write_bytes(b"x" * 100_000)
+    source.chmod(0o444)
+    os.chflags(source, stat.UF_IMMUTABLE)
+    try:
+        assert files.copy_file(str(source), str(root / "b")) == 100_000
+    finally:
+        os.chflags(source, 0)
+    copied = (root / "b").stat()
+    assert (stat.S_IMODE(copied.st_mode), copied.st_flags) == (0o644, 0)
+    (root / "b").write_bytes(b"new")
+    assert source.read_bytes() == b"x" * 100_000
+    with pytest.raises(files.FileAccessError):
+        files.copy_file(str(source), str(root / "b"))
+
+
+def test_copying_without_clones(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another disk cannot clone, so the content is copied the ordinary way."""
+    monkeypatch.setattr(files, "_clone", lambda *_: False)
+    (root / "a").write_bytes(b"hello")
+    assert files.copy_file(str(root / "a"), str(root / "b")) == 5
+    assert (root / "b").read_bytes() == b"hello"
+    with pytest.raises(files.FileAccessError, match="could not be written"):
+        files.copy_file(str(root / "a"), str(root / "b"))
+    monkeypatch.setattr(files, "MAX_FILE_BYTES", 4)
+    with pytest.raises(files.FileAccessError, match="too large"):
+        files.copy_file(str(root / "a"), str(root / "c"))
+
+
+def test_copying_refuses_what_reading_refuses(root: Path) -> None:
+    """Links, hard links, secrets, folders and things that are not there."""
+    (root / "real").write_text("SECRET")
+    (root / "link").symlink_to(root / "real")
+    (root / "twin").write_text("x")
+    os.link(root / "twin", root / "twin2")
+    (root / ".env").write_text("SECRET")
+    (root / "sub").mkdir()
+    for name in ("link", "twin", ".env", "sub", "gone"):
+        with pytest.raises(files.FileAccessError):
+            files.copy_file(str(root / name), str(root / "new"))
+        assert not (root / "new").exists()
+
+
+def test_new_files_follow_the_umask(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Somebody who keeps new files private gets private files from Voi too."""
+    for mask, mode in ((0o077, 0o600), (0o022, 0o644)):
+        monkeypatch.setattr(files, "_UMASK", mask)
+        files.write_file(str(root / f"{mask}"), b"", expected=None)
+        assert stat.S_IMODE((root / f"{mask}").stat().st_mode) == mode
+
+
+def test_scanning_tells_folders_from_links(root: Path) -> None:
+    """A link to a folder is not a folder, and secrets are counted, not hidden."""
+    (root / "sub").mkdir()
+    (root / "link").symlink_to(root / "sub")
+    (root / ".env").touch()
+    found = files.scan_directory(str(root))
+    assert found == ((".env", False), ("link", False), ("sub", True))
+    with pytest.raises(files.FileAccessError):
+        files.scan_directory(str(root / "link"))
