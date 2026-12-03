@@ -195,8 +195,9 @@ class ClaudeEditor(claude.ClaudeExecutor):
         try:
             async with workspace.room(folder) as (room, _copied):
                 work = Path(room) / "work"
+                # A clone, so a second copy costs no time and no space.
                 await asyncio.to_thread(
-                    shutil.copytree, work, untouched, dirs_exist_ok=True
+                    workspace.copy_folder, str(work), str(untouched)
                 )
                 skipped: tuple[str, ...] = ()
                 if task.continues is not None:
