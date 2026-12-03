@@ -70,11 +70,18 @@ def check_update(old: Task, new: Task) -> None:
         end as cancelled, the objective and revision do not change together,
         or an attempt is attached other than by starting a queued task.
     """
-    if (old.id, old.created_at, old.folder, old.context) != (
+    if (
+        old.id,
+        old.created_at,
+        old.folder,
+        old.context,
+        old.continues,
+    ) != (
         new.id,
         new.created_at,
         new.folder,
         new.context,
+        new.continues,
     ):
         raise IllegalTransitionError("a task's identity cannot change")
     allowed = ALLOWED_TRANSITIONS[old.status]
