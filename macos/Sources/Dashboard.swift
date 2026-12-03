@@ -41,24 +41,26 @@ struct Job: Equatable {
     var cost = ""
 }
 
-/// This month's costs, in dollars, as Voi estimated them.
-struct Money: Equatable {
-    let known, held: Double
-    let limit: Double?
-
-    var share: Double? { limit.map { $0 > 0 ? (known + held) / $0 : 1 } }
-    var note: String {
-        let base = limit.map { String(format: "Of $%.0f", $0) } ?? "No limit"
-        return base + (held > 0 ? String(format: ", $%.2f held", held) : ", estimate")
-    }
-}
-
 /// The parts of the panel that can change its height. Everything else fits in fixed space.
 struct DashboardLayoutShape: Equatable {
     let busiestRows: Int
     let jobRows: Int
     let hasBattery: Bool
-    let hasMoney: Bool
+}
+
+/// What is known about hearing you. Nil means that nobody measured it.
+struct Hearing: Equatable {
+    var name = "Unknown"
+    var level: Double?
+    /// Seconds from your last understood words to the first sound of the answer.
+    var delay: Double?
+    var connected = false
+    var talking = false
+
+    var note: String {
+        if !talking { return "No conversation" }
+        return connected ? "Connected" : "Connecting"
+    }
 }
 
 @MainActor
@@ -68,8 +70,10 @@ final class DashboardModel: ObservableObject {
     @Published var downHistory: [Double] = []
     @Published var upHistory: [Double] = []
     @Published var jobs: [Job] = []
-    @Published var money: Money?
     @Published var voice: PillState?
+    @Published var stopping = Stopping()
+    @Published var muted = false
+    @Published var microphone = Hearing()
     @Published var now = Date()
 
     /// Whether the panel's row count or optional sections changed since last layout.
@@ -77,8 +81,7 @@ final class DashboardModel: ObservableObject {
         DashboardLayoutShape(
             busiestRows: max(1, vitals.busiest.count),
             jobRows: max(1, min(jobs.count, 3)),
-            hasBattery: vitals.battery != nil,
-            hasMoney: money != nil
+            hasBattery: vitals.battery != nil
         )
     }
 
@@ -255,6 +258,8 @@ struct Row<Middle: View>: View {
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
     var close: () -> Void = {}
+    var mute: () -> Void = {}
+    var stop: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -282,7 +287,24 @@ struct DashboardView: View {
                 .foregroundStyle(ink.accent).padding(.horizontal, 10).padding(.vertical, 4)
                 .background(Capsule().fill(ink.track))
             Spacer()
+            if let words = model.stopping.words(at: Date()) {
+                Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.hex(0xDC3C3D)).lineLimit(1)
+            }
             Text(model.now, style: .time).font(.system(size: 13)).foregroundStyle(ink.secondary)
+            Button { mute() } label: {
+                Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(model.muted ? Ink.hex(0xDC3C3D) : ink.primary)
+                    .frame(width: 34, height: 28).background(RoundedRectangle(cornerRadius: 8).fill(ink.line)).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.muted ? "Unmute" : "Mute")
+            Button { stop() } label: {
+                Text("STOP").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 64, height: 28).background(RoundedRectangle(cornerRadius: 8).fill(Ink.hex(0xDC3C3D)))
+                    .opacity(model.stopping.isOn ? 0.4 : 1).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop all of Voi's work")
             Button(action: close) {
                 Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(ink.secondary)
                     .frame(width: 26, height: 26).background(Circle().fill(ink.line)).contentShape(Circle())
@@ -346,7 +368,17 @@ struct DashboardView: View {
         let hot = heat(vitals.heat)
         let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
         let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s link" } ?? ""
+        let hearing = model.microphone
         return VStack(alignment: .leading, spacing: 0) {
+            Row(
+                symbol: "mic", name: "Microphone", note: hearing.name,
+                value: model.muted ? "Muted" : hearing.level == nil ? "" : "On", ink: ink
+            ) { Meter(value: hearing.level.map { min($0 * 3, 1) }, alarm: .none, ink: ink) }
+            Row(
+                symbol: "bubble.left.and.bubble.right", name: "Conversation",
+                note: hearing.note + (hearing.delay == nil ? "" : ", time to answer"),
+                value: hearing.delay.map { String(format: "%.1f s", $0) } ?? "", ink: ink
+            ) { EmptyView() }
             Row(
                 symbol: "memorychip", name: "Memory",
                 note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
@@ -382,14 +414,6 @@ struct DashboardView: View {
                     note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "Not charging",
                     value: percent(battery), ink: ink
                 ) { Meter(value: battery, alarm: battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none, ink: ink) }
-            }
-            if let money = model.money {
-                Row(
-                    symbol: "dollarsign", name: "This month", note: money.note,
-                    value: String(format: "~$%.2f", money.known), ink: ink
-                ) {
-                    if let share = money.share { Meter(value: share, alarm: alarm(share), ink: ink) }
-                }
             }
             Text("Voi's jobs").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
                 .padding(.top, 10).padding(.bottom, 4)
@@ -442,7 +466,10 @@ final class Dashboard {
     private var lastShape: DashboardLayoutShape?
 
     init() {
-        host = ClickableHost(rootView: DashboardView(model: model) { [weak self] in self?.show(false) })
+        host = ClickableHost(
+            rootView: DashboardView(
+                model: model, close: { [weak self] in self?.show(false) }, mute: { [weak self] in self?.onMute() },
+                stop: { [weak self] in self?.stop() }))
         panel = FloatingPanel(content: host)
         panel.ignoresMouseEvents = false
         panel.isMovableByWindowBackground = true
@@ -450,10 +477,33 @@ final class Dashboard {
 
     var isVisible: Bool { panel.isVisible }
     var hasKeyboard: Bool { panel.isKeyWindow }
+    /// Writes the latch and says whether that worked. Tests put something harmless here.
+    var press: (@escaping @Sendable (Bool) -> Void) -> Void = { $0(false) }
+    var onMute: () -> Void = {}
 
     /// Nil follows the Mac.
     func setAppearance(_ name: NSAppearance.Name?) {
         panel.appearance = name.flatMap(NSAppearance.init(named:))
+    }
+
+    /// One click, no question. Then the panel stays open and shows how it goes.
+    func stop() {
+        show(true)
+        guard !model.stopping.isOn else { return }
+        model.stopping.pressed = Date()
+        press { [weak self] written in
+            DispatchQueue.main.async { self?.model.stopping.written = written }
+        }
+        // By then, either Voi has answered or the words have to change.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Stopping.patience + 0.1) { [weak self] in
+            self?.model.objectWillChange.send()
+        }
+    }
+
+    /// Moves the microphone's bar, if anybody can see it.
+    func setLevel(_ level: Double) {
+        guard isVisible, abs(level - (model.microphone.level ?? -1)) > 0.02 else { return }
+        model.microphone.level = level
     }
 
     func show(_ visible: Bool) {
