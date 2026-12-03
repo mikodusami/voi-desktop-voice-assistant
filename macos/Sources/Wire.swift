@@ -1,7 +1,8 @@
 // The phone line to Python: a private Unix socket with very simple messages.
 //
 // Every message is: 4 bytes length (big-endian), 1 byte kind, then the content.
-// Kind "J" is a JSON object, kind "A" is raw audio (16 kHz, 16-bit, mono).
+// Kind "J" is a JSON object, kind "A" is raw audio (16 kHz, 16-bit, mono) and kind "I" is
+// part of a picture.
 //
 // If the line drops, the app quits. No Python, no ears. That is a feature: the
 // microphone can never outlive the program that asked for it.
@@ -11,6 +12,7 @@ import Foundation
 enum Kind: UInt8 {
     case json = 0x4A
     case audio = 0x41
+    case image = 0x49
 }
 
 let maximumMessage = 64 * 1024
@@ -82,6 +84,14 @@ final class Wire: @unchecked Sendable {
         while !rest.isEmpty {
             send(.audio, Data(rest.prefix(32_000)))
             rest = Data(rest.dropFirst(32_000))
+        }
+    }
+
+    func send(picture: Data) {
+        var rest = picture
+        while !rest.isEmpty {
+            send(.image, Data(rest.prefix(60_000)))
+            rest = Data(rest.dropFirst(60_000))
         }
     }
 
