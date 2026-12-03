@@ -18,13 +18,13 @@ These functions do not authorise anything. Call them only after
 """
 
 import contextlib
+import ctypes
 import hashlib
 import os
 import secrets
 import stat
 import unicodedata
 from collections.abc import Iterator
-from fnmatch import fnmatchcase
 from itertools import pairwise
 from pathlib import PurePosixPath
 from typing import Final
@@ -34,10 +34,13 @@ __all__ = [
     "FileAccessError",
     "FileChangedError",
     "content_hash",
+    "copy_file",
     "delete_file",
     "is_protected",
     "list_directory",
+    "plain_name",
     "read_file",
+    "scan_directory",
     "write_file",
 ]
 
@@ -46,47 +49,53 @@ MAX_FILE_BYTES: Final[int] = 5 * 1024 * 1024
 
 _MAX_ENTRIES: Final[int] = 10_000
 
-_PROTECTED: Final[tuple[str, ...]] = (
-    ".env",
-    ".env.*",
-    "*.pem",
-    "*.key",
-    "*.p12",
-    "*.pfx",
-    "*.keychain",
-    "*.keychain-db",
-    "id_rsa*",
-    "id_dsa*",
-    "id_ecdsa*",
-    "id_ed25519*",
-    ".ssh",
-    ".aws",
-    ".azure",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".git",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-    "credentials",
-    "credentials.*",
-    "keychains",
-    ".pgpass",
-    ".gitconfig",
-    ".envrc",
-    ".profile",
-    ".zshrc",
-    ".zshenv",
-    ".zprofile",
-    ".zlogin",
-    ".zlogout",
-    ".bashrc",
-    ".bash_profile",
-    ".bash_login",
-    ".bash_logout",
-    "voi.sqlite3*",
+_PROTECTED_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        ".env",
+        ".ssh",
+        ".aws",
+        ".azure",
+        ".gnupg",
+        ".kube",
+        ".docker",
+        ".git",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
+        "credentials",
+        "keychains",
+        ".pgpass",
+        ".gitconfig",
+        ".envrc",
+        ".profile",
+        ".zshrc",
+        ".zshenv",
+        ".zprofile",
+        ".zlogin",
+        ".zlogout",
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+    }
+)
+_PROTECTED_STARTS: Final[tuple[str, ...]] = (
+    ".env.",
+    "credentials.",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "voi.sqlite3",
+)
+_PROTECTED_ENDS: Final[tuple[str, ...]] = (
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".keychain",
+    ".keychain-db",
 )
 """Names refused anywhere in a path. ``.git`` is listed because its hooks run
 code and its configuration can hold tokens. Shell start-up files run code every
@@ -97,6 +106,15 @@ _VOI_FOLDER: Final[tuple[str, str]] = ("application support", "voi")
 """Voi's own folder, as two neighbouring names. A project called Voi is fine."""
 
 _ALLOWED: Final[frozenset[str]] = frozenset({".env.example"})
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_AT_FDCWD: Final[int] = -2
+_CLONE_NOOWNERCOPY: Final[int] = 2
+
+_UMASK: Final[int] = os.umask(0o077)
+"""Which permissions new files do not get. It can only be read by setting it, so this
+happens once, at the start, and is put back at once."""
+os.umask(_UMASK)
 
 
 class FileAccessError(Exception):
@@ -112,18 +130,26 @@ def content_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _plain_names(path: str) -> list[str]:
-    """Return a path's names with the usual disguises removed.
+def plain_name(name: str) -> str:
+    """Return one name with the usual disguises removed.
 
-    Upper case, lookalike letters and invisible characters all come off here,
-    because the Mac's file system treats many of those spellings as equal.
+    Upper case, lookalike letters and invisible characters all come off here, because
+    the Mac's file system treats many of those spellings as equal. ``library`` opens
+    ``Library``. Ordinary names take the short way, and there are very many of them.
     """
-    return [
-        unicodedata.normalize(
-            "NFKC", "".join(c for c in part if unicodedata.category(c) != "Cf")
-        ).casefold()
-        for part in PurePosixPath(path).parts
-    ]
+    if name.isascii():
+        return name.lower()
+    visible = "".join(c for c in name if unicodedata.category(c) != "Cf")
+    return unicodedata.normalize("NFKC", visible).casefold()
+
+
+def _is_protected_name(name: str) -> bool:
+    """Return whether one plain name is a credential location."""
+    return name not in _ALLOWED and (
+        name in _PROTECTED_NAMES
+        or name.startswith(_PROTECTED_STARTS)
+        or name.endswith(_PROTECTED_ENDS)
+    )
 
 
 def is_protected(path: str, *, allow_voi_folder: bool = False) -> bool:
@@ -137,14 +163,10 @@ def is_protected(path: str, *, allow_voi_folder: bool = False) -> bool:
         Voi's database and every credential name stay refused.
     :returns: ``True`` if it must never be used.
     """
-    names = _plain_names(path)
+    names = [plain_name(part) for part in path.split("/")]
     if not allow_voi_folder and _VOI_FOLDER in pairwise(names):
         return True
-    return any(
-        name not in _ALLOWED
-        and any(fnmatchcase(name, pattern) for pattern in _PROTECTED)
-        for name in names
-    )
+    return any(map(_is_protected_name, names))
 
 
 def _split(path: str, *, allow_voi_folder: bool = False) -> tuple[str, str]:
@@ -190,15 +212,14 @@ def _directory(path: str) -> Iterator[int]:
             os.close(descriptor)
 
 
-def _read_at(directory: int, name: str) -> tuple[bytes, int]:
-    """Read a regular file inside an open directory.
+@contextlib.contextmanager
+def _open_at(directory: int, name: str) -> Iterator[tuple[int, os.stat_result]]:
+    """Open an ordinary file inside an open directory and check what it is.
 
-    :param directory: The directory's descriptor.
-    :param name: A single file name.
-    :returns: The content and permission bits.
-    :raises FileNotFoundError: If there is no such entry.
-    :raises FileAccessError: If it is not an ordinary file with one name, or is
-        too large.
+    Yields its descriptor and its status. The descriptor is closed afterwards.
+
+    Raises ``FileNotFoundError`` if there is no such entry, and ``FileAccessError`` if
+    it is not an ordinary file with one name.
     """
     try:
         descriptor = os.open(
@@ -218,14 +239,30 @@ def _read_at(directory: int, name: str) -> tuple[bytes, int]:
         if status.st_nlink != 1:
             # A second name may belong to a file outside the authorised folder.
             raise FileAccessError("the file has more than one name (hard link)")
-        with os.fdopen(descriptor, "rb", closefd=False) as file:
-            data = file.read(MAX_FILE_BYTES + 1)
+        yield descriptor, status
     except OSError:
         raise FileAccessError("the file could not be read") from None
     finally:
         # Everything has been read by now, so a grumpy close changes nothing.
         with contextlib.suppress(OSError):
             os.close(descriptor)
+
+
+def _read_at(directory: int, name: str) -> tuple[bytes, int]:
+    """Read a regular file inside an open directory.
+
+    :param directory: The directory's descriptor.
+    :param name: A single file name.
+    :returns: The content and permission bits.
+    :raises FileNotFoundError: If there is no such entry.
+    :raises FileAccessError: If it is not an ordinary file with one name, or is
+        too large.
+    """
+    with (
+        _open_at(directory, name) as (descriptor, status),
+        os.fdopen(descriptor, "rb", closefd=False) as file,
+    ):
+        data = file.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise FileAccessError("the file is too large")
     return data, stat.S_IMODE(status.st_mode)
@@ -245,6 +282,81 @@ def read_file(path: str, *, allow_voi_folder: bool = False) -> bytes:
             return _read_at(directory, name)[0]
         except FileNotFoundError:
             raise FileAccessError("the file does not exist") from None
+
+
+def copy_file(source: str, target: str) -> int:
+    """Copy one file to a new place that belongs to Voi, and return its size.
+
+    The source gets the same checks as in ``read_file``. On the Mac's own disk this is a
+    clone: both files share their content until one of them changes, so it takes no time
+    and no space. Elsewhere it is an ordinary copy. Only the content comes along, not
+    the owner's permissions or flags.
+
+    Raises ``FileAccessError`` if the source cannot be used safely, or if something is
+    already at ``target``.
+    """
+    folder, name = _split(source)
+    with _directory(folder) as directory:
+        try:
+            with _open_at(directory, name) as (descriptor, status):
+                if status.st_size > MAX_FILE_BYTES:
+                    raise FileAccessError("the file is too large")
+                if _clone(descriptor, target):
+                    size = os.stat(target, follow_symlinks=False).st_size
+                    if size <= MAX_FILE_BYTES:
+                        return size
+                    os.unlink(target)
+                    raise FileAccessError("the file is too large")
+                with os.fdopen(descriptor, "rb", closefd=False) as file:
+                    data = file.read(MAX_FILE_BYTES + 1)
+        except FileNotFoundError:
+            raise FileAccessError("the file does not exist") from None
+    if len(data) > MAX_FILE_BYTES:
+        raise FileAccessError("the file is too large")
+    try:
+        with open(target, "xb") as file:
+            file.write(data)
+    except OSError:
+        raise FileAccessError("the copy could not be written") from None
+    return len(data)
+
+
+def _clone(descriptor: int, target: str) -> bool:
+    """Clone an open file to a new path. ``False`` if this disk cannot do that."""
+    if _libc.fclonefileat(
+        ctypes.c_int(descriptor),
+        ctypes.c_int(_AT_FDCWD),
+        os.fsencode(target),
+        ctypes.c_uint32(_CLONE_NOOWNERCOPY),
+    ):
+        return False
+    # A locked original would give a locked copy that cannot be cleaned up.
+    os.chflags(target, 0, follow_symlinks=False)
+    os.chmod(target, 0o644, follow_symlinks=False)
+    return True
+
+
+def scan_directory(path: str) -> tuple[tuple[str, bool], ...]:
+    """Return each name in a directory, sorted, and whether it is a real folder.
+
+    Protected names are included, so that the caller can count them. The directory is
+    opened once, without following links, and that same open directory is read. So
+    nobody can swap it between the check and the reading.
+
+    Raises ``FileAccessError`` if it cannot be used safely.
+    """
+    _split(path)
+    with _directory(path) as directory:
+        try:
+            with os.scandir(directory) as entries:
+                return tuple(
+                    sorted(
+                        (entry.name, entry.is_dir(follow_symlinks=False))
+                        for entry in entries
+                    )
+                )
+        except OSError:
+            raise FileAccessError("the folder could not be read") from None
 
 
 def list_directory(path: str) -> tuple[str, ...]:
@@ -279,6 +391,8 @@ def write_file(
        For an existing file there is a very short moment between comparing the
        old content and replacing it. macOS offers no compare-and-replace.
 
+    A new file gets the permissions that any other program would give it here.
+
     :param path: An absolute, authorised path in an existing folder.
     :param data: The complete new content.
     :param expected: :func:`content_hash` of the current content, or ``None``
@@ -292,7 +406,7 @@ def write_file(
         raise FileAccessError("the content is too large")
     folder, name = _split(path, allow_voi_folder=allow_voi_folder)
     with _directory(folder) as directory:
-        mode = 0o644
+        mode = 0o666 & ~_UMASK
         if expected is not None:
             try:
                 current, mode = _read_at(directory, name)
