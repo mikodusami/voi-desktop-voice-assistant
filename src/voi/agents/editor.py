@@ -14,6 +14,7 @@ import contextlib
 import os
 import shutil
 import tempfile
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -69,10 +70,21 @@ class ClaudeEditor(claude.ClaudeExecutor):
     mode = "acceptEdits"
     writes = True
 
-    def __init__(self, *parts: Any, store: changes.ChangeStore, **options: Any) -> None:
-        """Take the same parts as a reading Claude, and where changes are kept."""
+    def __init__(
+        self,
+        *parts: Any,
+        store: changes.ChangeStore,
+        settle: Callable[[changes.ChangeSet], Awaitable[bool]],
+        **options: Any,
+    ) -> None:
+        """Take the same parts as a reading Claude, and two more.
+
+        - ``store``: where changes are kept.
+        - ``settle``: applies them if the user arranged that, and says whether it did.
+        """
         super().__init__(*parts, **options)
         self._store = store
+        self._settle = settle
 
     async def execute(
         self,
@@ -134,13 +146,16 @@ class ClaudeEditor(claude.ClaudeExecutor):
             tests_passed=passed,
             created_at=datetime.now(UTC),
         )
+        applied = False
         if found:
             await asyncio.to_thread(self._store.save, made, contents)
             if task.continues is not None and not skipped:
                 # The new set contains the old one's work, so only one may be applied.
                 with contextlib.suppress(changes.ChangeError):
                     await asyncio.to_thread(self._store.discard, task.continues)
-        facts = changes.facts_about(made)
+            calm = not skipped and not cancellation.is_cancelled
+            applied = calm and await self._settle(made)
+        facts = changes.facts_about(made, applied=applied)
         if skipped:
             facts += f" Left as you have them now: {', '.join(skipped[:5])}."
         return await reports.finished(
@@ -151,7 +166,12 @@ class ClaudeEditor(claude.ClaudeExecutor):
             text=f"# {task.title}\n\n{facts}\n\n## What Claude says\n\n{text}\n",
             summary=f"{facts}\nClaude says: {text}",
             side_effect="A copy of the folder was read and edited by Claude at"
-            " Anthropic. The real folder was not changed.",
+            " Anthropic. "
+            + (
+                "The changes were applied to the real folder by standing approval."
+                if applied
+                else "The real folder was not changed."
+            ),
             verification="Voi compared the files itself. " + verdict,
         )
 
