@@ -118,6 +118,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
             "max_budget_usd": 1.0,
             "folder": None,
             "model": "sonnet",
+            "auto_apply": (),
         },
     },
     "voice": {
@@ -727,9 +728,9 @@ def _toml_string(value: str) -> str:
 
 
 def _toml_value(value: object) -> str:
-    """Encode one scalar Python value as TOML.
+    """Encode one Python value as TOML.
 
-    :param value: A ``bool``, ``int``, finite ``float`` or ``str``.
+    :param value: A ``bool``, ``int``, finite ``float``, ``str`` or a tuple of them.
     :type value: object
     :returns: The TOML literal.
     :rtype: str
@@ -746,6 +747,8 @@ def _toml_value(value: object) -> str:
         return repr(value)
     if isinstance(value, str):
         return _toml_string(value)
+    if isinstance(value, tuple):
+        return f"[{', '.join(map(_toml_value, value))}]"
     raise TypeError(f"unsupported TOML value type: {type(value).__name__}")
 
 
@@ -821,7 +824,7 @@ def _without_none(document: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(value, Mapping):
             result[key] = _without_none(value)
         elif value is not None:
-            result[key] = value
+            result[key] = list(value) if isinstance(value, tuple) else value
     return result
 
 
@@ -886,6 +889,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
                 "max_budget_usd": draw(st.floats(min_value=0.01, max_value=100.0)),
                 "folder": draw(st.none() | _NON_BLANK_TEXT),
                 "model": draw(_NON_BLANK_TEXT),
+                "auto_apply": tuple(draw(st.lists(_NON_BLANK_TEXT, max_size=3))),
             },
         },
         "voice": {
@@ -2811,6 +2815,7 @@ max_turns = 10
 max_budget_usd = 2.5
 folder = "/project"
 model = "opus"
+auto_apply = ["/project"]
 
 [voice]
 provider = "gemini"
@@ -2871,6 +2876,7 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
                 "max_budget_usd": 2.5,
                 "folder": "/project",
                 "model": "opus",
+                "auto_apply": ("/project",),
             },
         },
         "voice": {
