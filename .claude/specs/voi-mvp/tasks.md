@@ -81,6 +81,7 @@ Strict mode, when the developer requests it, additionally requires:
   - The voice model fills in how hard a job is (simple, normal, hard); Voi maps that to models from a local list, so the choice costs no extra call. One step up after a failure, within the cost limit. Per-job cost record, monthly limit, and both on the computer panel. Compare models on a small set of sample jobs before choosing defaults, with the developer's approval for the cost (D-050).
   - _Requirements: R19_
 - [ ] 19. T19 — Any project, any work (D-071). (Do it after T18 and before T17, which becomes one more ability of the same worker.)
+  - Parts 1 and 2 built (D-083): the workbench, documents, test commands, big folders in part, the wake phrase in other languages. Part 3, acting on the Mac, needs its own design. Still open: a real billed job by the developer.
   - One general worker instead of a fixed menu: it plans, reads, writes, runs contained programs, researches and hands in files or changes for approval. Any file type, any language, large folders in part. Testing of any project, proposed once and remembered. Wake phrase and spoken answers in the Mac's language where Apple supports it. Show the design and obtain approval before coding, because running unknown commands is a containment decision (R13).
   - _Requirements: R04, R07, R09, R12–R13, R20_
 - [ ] 17. T17 — Background browser, the original reason for Voi (D-066). (Do it after T11, whose approval of exact changes it reuses, and after T18. Before T13.)
