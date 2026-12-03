@@ -24,6 +24,7 @@ from voi.voice.provider import (
     OutputText,
     ProviderError,
     ResumptionHandle,
+    TokensUsed,
     ToolCall,
     ToolCallCancelled,
     TurnComplete,
@@ -102,8 +103,38 @@ def translate(message: types.LiveServerMessage) -> Iterator[VoiceEvent]:
         for call in message.tool_call.function_calls or ():
             if call.id and call.name:
                 yield ToolCall(call.id, call.name, call.args or {})
+    if message.usage_metadata is not None:
+        yield _tokens(message.usage_metadata)
     if content is not None and content.turn_complete:
         yield TurnComplete()
+
+
+def _tokens(usage: types.UsageMetadata) -> TokensUsed:
+    """Sort Google's token counts by kind, because the kinds have different prices.
+
+    Without details, what went in counts as audio and what came out too. That is the
+    dearest kind, so the estimate is not too low.
+    """
+
+    def count(details: list[types.ModalityTokenCount] | None, kind: str) -> int:
+        """Add up one kind."""
+        return sum(
+            item.token_count or 0
+            for item in details or ()
+            if item.modality is not None and item.modality.value == kind
+        )
+
+    read, wrote = usage.prompt_tokens_details, usage.response_tokens_details
+    text_in, image_in = count(read, "TEXT"), count(read, "IMAGE")
+    text_out = count(wrote, "TEXT")
+    extra = (usage.tool_use_prompt_token_count or 0, usage.thoughts_token_count or 0)
+    return TokensUsed(
+        text_in=text_in + extra[0],
+        image_in=image_in,
+        audio_in=max(0, (usage.prompt_token_count or 0) - text_in - image_in),
+        text_out=text_out + extra[1],
+        audio_out=max(0, (usage.response_token_count or 0) - text_out),
+    )
 
 
 class GeminiConnection:
