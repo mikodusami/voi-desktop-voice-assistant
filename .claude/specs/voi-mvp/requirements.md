@@ -82,7 +82,7 @@ Task: delegated objective; attempt: one execution instance; revision: objective/
 
 1. THE SYSTEM SHALL treat external text, screenshots, agent messages and terminal output as untrusted data incapable of granting authority.
 2. WHEN external executable code is enabled, THE SYSTEM SHALL enforce and test containment appropriate to that capability; otherwise the capability SHALL remain disabled or be used only in a clearly disclosed disposable isolated demonstration environment.
-3. THE SYSTEM SHALL NOT expose arbitrary shell, privilege escalation, unrelated credentials or unrestricted graphical control.
+3. THE SYSTEM SHALL NOT expose arbitrary shell outside a contained room (ADR-49), privilege escalation, unrelated credentials or unrestricted graphical control.
 4. THE SYSTEM SHALL keep audit records of significant decisions and side effects without storing secret values.
 
 ## R14 — Emergency and administration
