@@ -22,6 +22,7 @@ __all__ = ["ApprovalDesk", "AskWindow"]
 
 _SECONDS: Final[float] = 55.0
 _LONGEST: Final[int] = 1_500
+_LOOK_SECONDS: Final[float] = 1.0
 
 _log = logging.getLogger(__name__)
 
@@ -74,7 +75,18 @@ class ApprovalDesk:
                 return first.decision is security_models.Decision.ALLOW
             if first.confirmation_id is None:
                 return False
-            yes = await self._wait(first.confirmation_id, title, detail)
+            try:
+                yes = await self._wait(first.confirmation_id, title, detail)
+            except asyncio.CancelledError:
+                # The job ended while asking. The question must not stay open.
+                await asyncio.shield(
+                    self._permissions().answer(
+                        first.confirmation_id,
+                        approved=False,
+                        channel=security_models.Channel.TERMINAL,
+                    )
+                )
+                raise
             accepted = await self._permissions().answer(
                 first.confirmation_id,
                 approved=yes,
@@ -96,24 +108,36 @@ class ApprovalDesk:
             return await self._wait(uuid4(), title, detail) and await allowed()
 
     async def _wait(self, number: UUID, title: str, detail: str) -> bool:
-        """Show the question and wait for your click."""
+        """Show the question and wait for your click.
+
+        Refused before anything is shown: text that is too long to read to the end, and
+        text with invisible or control characters, because then what you would read is
+        not exactly what would happen. The title is Voi's own, but cleaned all the same.
+        """
+        title = "".join(c for c in title if c.isprintable())[:200]
+        if len(detail) > _LONGEST:
+            self._show(f"[{title}: refused, because it is too long to show]")
+            return False
+        if not all(c.isprintable() or c == "\n" for c in detail):
+            self._show(f"[{title}: refused, because it has invisible characters]")
+            return False
         self._number = number
         self._answer = asyncio.get_running_loop().create_future()
-        clean = "".join(c for c in detail if c.isprintable() or c == "\n")[:_LONGEST]
-        cut = " [...]" if len(detail) > _LONGEST else ""
         try:
             if self.window is None or not self.window.ask_step(
-                str(number), title[:200], clean + cut
+                str(number), title, detail
             ):
                 self._show(f"[{title}: refused, because the app cannot ask you]")
                 return False
-            if cut:
-                # Nobody should approve what cannot be read to the end.
-                self._show(f"[{title}: refused, because it is too long to show]")
-                return False
             self._show(f"[{title}: waiting for your click]")
             async with asyncio.timeout(self._seconds):
-                return await self._answer
+                while not self._answer.done():
+                    await asyncio.wait({self._answer}, timeout=_LOOK_SECONDS)
+                    if not getattr(self.window, "is_connected", True):
+                        # The app is gone, and with it the only way to say yes.
+                        self._show(f"[{title}: the app closed, so no]")
+                        return False
+                return self._answer.result()
         except TimeoutError:
             self._show(f"[{title}: no answer in time, so no]")
             return False
