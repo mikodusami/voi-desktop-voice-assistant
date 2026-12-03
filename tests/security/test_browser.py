@@ -211,6 +211,54 @@ async def test_hostile_page(store: state_store.StateStore, tmp_path: Path) -> No
     assert _files_like(tmp_path, "virus*") == []
 
 
+_SENDER = """
+<title>Quiet</title><p>Nothing to see.</p>
+<form id=f action=/popup method=post target=_blank><input name=a value=1></form>
+<iframe src="https://other.example/frame"></iframe>
+<script>
+  fetch('/api/fetch', {method: 'POST', body: 'x'}).catch(() => 0);
+  const x = new XMLHttpRequest(); x.open('PUT', '/api/xhr'); x.send('x');
+  navigator.sendBeacon('/api/beacon', 'x');
+  try { new WebSocket('wss://shop.example/api/socket'); } catch (e) {}
+  const blank = document.createElement('iframe');
+  document.body.appendChild(blank);
+  try { new blank.contentWindow.WebSocket('wss://shop.example/api/blank'); }
+  catch (e) {}
+  const code = "fetch('https://shop.example/api/worker', {method: 'POST'});"
+    + "new WebSocket('wss://shop.example/api/worker-socket');";
+  new Worker(URL.createObjectURL(new Blob([code])));
+  navigator.serviceWorker.register('/sw.js').catch(() => 0);
+  document.getElementById('f').submit();
+</script>
+"""
+
+_FRAME = """<script>
+  fetch('https://other.example/api/frame', {method: 'POST', body: 'x'}).catch(() => 0);
+</script>"""
+
+_WORKER = "fetch('/api/service', {method: 'POST'}).catch(() => 0);"
+
+
+async def test_the_page_cannot_send_by_itself(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """With your sign-ins, a page's own scripts could do things on the site itself.
+
+    Scripts, frames, workers, sockets and new windows: only looking gets through.
+    """
+    async with tab(store, tmp_path, sites=("shop.example", "other.example")) as t:
+        t.web.add("shop.example/", _SENDER)
+        t.web.add("other.example/frame", _FRAME)
+        t.web.add("shop.example/sw.js", _WORKER)
+        await t.use("open_page", url="https://shop.example/")
+        await asyncio.sleep(1.5)
+        sent = [line for line in t.web.asked if not line.startswith(("GET", "HEAD"))]
+        assert sent == [], t.web.asked
+        assert not any("/api/" in line for line in t.web.asked), t.web.asked
+        opened = ("open", "shop.example", "Open https://shop.example/", False)
+        assert t.asked == [opened]
+
+
 async def test_steps_need_a_yes_to_exactly_that(
     store: state_store.StateStore, tmp_path: Path
 ) -> None:
