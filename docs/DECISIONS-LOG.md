@@ -2140,6 +2140,23 @@ Verified time sources:
 - **Supersedes / Superseded by:** Corrects one figure in D-068 / None
 - **Source:** `pytest --cov=voi --cov-branch`.
 
+### D-070: T11 and the T17/T18 plan merged into main and pushed
+
+- **Timestamp (UTC):** recorded 2026-12-03T02:50:36Z (`date -u`)
+- **Task/step:** Repository, branches `feat/t11-edits` and `main`
+- **Status:** Approved (developer: "yes and yes" to merging and pushing, and to starting the
+  T18 design).
+- **Decision:**
+  1. `main` is fast-forwarded to `feat/t11-edits`, which contains
+     `docs/browser-and-models`, and is pushed to `origin` without force.
+  2. This is permission for this push only. "Never push" in `AGENTS.md` stays.
+  3. T18's design is shown to the developer before any code.
+- **Checks before pushing:** the repository is private; the new changes contain no key
+  patterns and no email address of the developer; `git fsck` is clean.
+- **Affected files:** this log
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
