@@ -33,6 +33,8 @@ Requirements: R14.3 (terminal admin), R13.4 (no secrets on screen).
 
 import asyncio
 import contextlib
+import logging
+import signal
 import sys
 from collections.abc import Awaitable, Callable
 from importlib import metadata
@@ -44,7 +46,13 @@ import typer
 from voi import config
 from voi.audio import backend
 from voi.audio import mic_check as audio_mic_check
-from voi.cli import change_commands, diagnostics, money_commands, settings_file
+from voi.cli import (
+    change_commands,
+    control_commands,
+    diagnostics,
+    money_commands,
+    settings_file,
+)
 from voi.memory import database, ledger, state_store
 from voi.security import credentials, engine, files
 from voi.voice import provider as voice_provider
@@ -75,6 +83,7 @@ app = typer.Typer(
 """The switchboard. Typer turns the functions below into terminal commands."""
 
 change_commands.register(app)
+control_commands.register(app)
 money_commands.register(app)
 
 
@@ -443,8 +452,9 @@ def start(
     foreground: Annotated[
         bool, typer.Option("--foreground", help="Run in this terminal.")
     ] = False,
+    detached: Annotated[bool, typer.Option("--detached", hidden=True)] = False,
 ) -> None:
-    """Talk to Voi. Press Enter to start and end a conversation.
+    """Start Voi in the background, or in this terminal with --foreground.
 
     \f
 
@@ -452,9 +462,10 @@ def start(
     sense, you named a voice model, and the Gemini key is in the Keychain. Miss one
     and it tells you which and exits with code 1.
 
-    ``--foreground`` means "live in this terminal window". It is compulsory for now,
-    because living in the background is task T12 and T12 does not exist yet.
-    Forget it and you get code 2.
+    ``--foreground`` means "live in this terminal window", where Enter starts and ends a
+    conversation. Without it, Voi moves out and lives in the menu bar, which needs the
+    Swift app. ``--detached`` is how the one that moves out is told that it did. It has
+    no keyboard and says nothing on any screen.
 
     While a conversation is open, your voice goes to Google. Voi prints that before
     you start. No small print.
@@ -462,9 +473,11 @@ def start(
     A broken database also stops the show with code 1. Trouble with Claude does not: Voi
     says what is wrong and carries on as chat only.
     """
-    if not foreground:
-        typer.echo("Background operation is not available yet. Use: --foreground")
-        raise typer.Exit(code=2)
+    from voi.runtime import instance, logs
+
+    if instance.is_running(Path.home()):
+        typer.echo("Voi is already running. See: voi status")
+        raise typer.Exit(code=1)
     try:
         settings = config.load_settings(config.default_config_path(Path.home()))
         if settings.voice.model is None:
@@ -484,10 +497,11 @@ def start(
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
     from voi.execution import file_map
-    from voi.ipc import companion
+    from voi.ipc import companion, control, sockets
+    from voi.memory import notices
     from voi.notifications import announcer
     from voi.notifications import voice as local_voice
-    from voi.runtime import delegation
+    from voi.runtime import commands, delegation, switchboard
     from voi.runtime import foreground as runtime_foreground
     from voi.runtime import wake as runtime_wake
     from voi.voice import gemini
@@ -516,6 +530,9 @@ def start(
     allowed = file_map.FileMap(tuple(dict.fromkeys(spots + usual)))
     if allowed.places:
         typer.echo(f"Voi may look in: {', '.join(allowed.places)}")
+    if not foreground and not detached:
+        control_commands.start_detached()
+        return
     if allowed.places and limits.enabled:
         try:
             helper = delegation.prepare()
@@ -529,6 +546,9 @@ def start(
         Database, Gemini, microphone, emergency button: everyone meets here. The
         database gets closed no matter how the party ends.
         """
+        loop = asyncio.get_running_loop()
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            loop.add_signal_handler(number, stop)
         location = database.default_database_path(Path.home())
         store = await state_store.StateStore.open(location)
         keeper: list[engine.PermissionEngine] = []
@@ -566,12 +586,14 @@ def start(
                 )
                 bus = event_bus.EventBus(store.events_after)
                 store.set_commit_listener(bus.notify)
+                news = notices.Notices(store)
                 herald = announcer.Announcer(
                     store,
                     bus,
                     local_voice.LocalVoice(),
                     typer.echo,
                     permissions.emergency_engaged,
+                    notices=news,
                     silent=settings.notifications.mode == "silent",
                     wakes=lambda text: phrase.command_in(text) is not None,
                     window_seconds=settings.notifications.consolidation_window_seconds,
@@ -579,7 +601,10 @@ def start(
                 calling = asyncio.create_task(herald.run())
                 running.push_async_callback(_cancelled, calling)
                 offered = runtime_foreground.TOOLS + tasks.declarations
-                offered += (runtime_foreground.SPENDING_TOOL,)
+                offered += (
+                    runtime_foreground.SPENDING_TOOL,
+                    runtime_foreground.NEWS_TOOL,
+                )
                 looking: file_tools.FileTools | None = None
                 if allowed.places:
                     looking = file_tools.FileTools(allowed, permissions)
@@ -624,13 +649,18 @@ def start(
                         microphone = audio_companion.CompanionAudio(
                             line,
                             microphone,
-                            lambda: stage.wake_enabled if stage else waking,
+                            # Without a terminal, only the app may have the microphone.
+                            lambda: (
+                                detached or (stage.wake_enabled if stage else waking)
+                            ),
                         )
                         if waking:
                             typer.echo(
                                 f'Say "{settings.audio.wake_word}" or press Enter.'
                             )
                     except (runtime_wake.WakeError, companion.CompanionError) as error:
+                        if detached:
+                            raise  # No keyboard and no app: nobody could talk to Voi.
                         line = desk.window = None
                         typer.echo(
                             f"No pill, panel or wake phrase. Enter works: {error}"
@@ -665,6 +695,7 @@ def start(
                     book=book,
                     voice_price=lambda used: _voice_cost(settings.models, used),
                     voice_model=model,
+                    notices=news,
                     save_wake=lambda on: settings_file.save_setting(
                         config.default_config_path(Path.home()),
                         "audio",
@@ -680,14 +711,43 @@ def start(
                     refresh()
 
                 store.set_commit_listener(committed)
-                await stage.run(runtime_foreground.typed_commands(sys.stdin.readline))
+                board = switchboard.Switchboard(stage, tasks, stop)
+                try:
+                    await running.enter_async_context(
+                        control.ControlServer(
+                            control.socket_path(Path.home()), board.handle
+                        )
+                    )
+                except sockets.SocketError as error:
+                    typer.echo(f"voi status and voi stop do not work now: {error}")
+                await stage.run(
+                    commands.until(over)
+                    if detached
+                    else runtime_foreground.typed_commands(keyboard.read)
+                )
         finally:
             await store.close()
 
     typer.echo("While a conversation is open, your speech is sent to Google Gemini.")
+    logs.start(Path.home(), settings.logging)
+    keyboard = commands.Keyboard(sys.stdin)
+    over = asyncio.Event()
+
+    def stop() -> None:
+        """End Voi in good order, whoever asked: the terminal, or macOS."""
+        keyboard.close()
+        over.set()
+
     try:
-        asyncio.run(run())
-    except database.DatabaseError as error:
+        with instance.only_one(Path.home()):
+            asyncio.run(run())
+    except (
+        database.DatabaseError,
+        instance.AlreadyRunningError,
+        runtime_wake.WakeError,
+        companion.CompanionError,
+    ) as error:
+        logging.getLogger(__name__).error("Voi did not start: %s", error)
         typer.echo(f"Cannot start: {error}")
         raise typer.Exit(code=1) from None
     except KeyboardInterrupt:
