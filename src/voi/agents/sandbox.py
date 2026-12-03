@@ -99,21 +99,37 @@ nothing in here. This is the second lock, and the last matching rule wins. They 
 be read either, or a copy under another name would run."""
 
 
-def code_profile(room: str, reads: Sequence[str]) -> str:
+def code_profile(
+    room: str,
+    reads: Sequence[str],
+    *,
+    also: Sequence[str] = (),
+    never: Sequence[str] = (),
+    services: Sequence[str] = (),
+) -> str:
     """Return the rules for a project's own code, which may start programs but not call.
 
     Unlike Claude, tests need to start other programs and write files. So they may run
     what they can read, and write anywhere in the room. In exchange they get no network
     at all, not even this Mac's own.
 
-    ``reads`` are extra folders, such as installed packages. All paths must be real.
-    Raises ``ValueError`` for one that cannot be used.
+    ``reads`` are extra folders, such as installed packages. ``also`` are further
+    folders that are treated like the room, and ``never`` stays closed whatever else is
+    said. ``services`` are parts of macOS that the program may talk to; a project's own
+    code gets none. All paths must be real. Raises ``ValueError`` for one that cannot be
+    used.
     """
-    inside = f"(subpath {_quoted(room)})"
+    inside = " ".join(f"(subpath {_quoted(path)})" for path in (room, *also))
     usable = " ".join(
         f"(subpath {_quoted(path)})" for path in dict.fromkeys((*_SYSTEM, *reads))
     )
     barred = " ".join(f"(literal {_quoted(path)})" for path in _BARRED)
+    shut = " ".join(f"(subpath {_quoted(path)})" for path in never)
+    doors = " ".join(f'(global-name "{name}")' for name in services)
+    if any(not name.replace(".", "").isalnum() for name in services):
+        raise ValueError("that is not the name of a service")
+    opened = f"(allow mach-lookup {doors})\n" if doors else ""
+    closed = f"(deny file-read-data process-exec* {shut})\n" if shut else ""
     return f"""(version 1)
 (deny default)
 (import "system.sb")
@@ -126,4 +142,4 @@ def code_profile(room: str, reads: Sequence[str]) -> str:
 (allow file-write* {inside})
 (deny appleevent-send)
 (deny file-read-data process-exec* {barred})
-"""
+{closed}{opened}"""
