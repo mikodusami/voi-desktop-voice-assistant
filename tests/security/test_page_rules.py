@@ -330,3 +330,12 @@ def test_who_has_the_profile(
 def test_no_lock_no_browser(tmp_path: Path) -> None:
     """Without the lock, nobody has the profile."""
     assert not chrome.is_open(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("given", "text"),
+    [({"w": "a b"}, "a b"), ({"w": None}, ""), ({}, ""), ({"w": 5}, "")],
+)
+def test_a_null_is_no_text(given: dict[str, Any], text: str) -> None:
+    """A null from Claude is nothing, never the word "None" shown to the user."""
+    assert pages._text(given, "w") == text
