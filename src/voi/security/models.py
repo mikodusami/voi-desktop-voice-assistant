@@ -19,6 +19,7 @@ from voi.core.models import Record, Title, UtcDatetime
 
 __all__ = [
     "Allowance",
+    "Approval",
     "Authorization",
     "Channel",
     "Confirmation",
@@ -162,6 +163,19 @@ class Channel(StrEnum):
 
     VOICE = "voice"
     TERMINAL = "terminal"
+
+
+class Approval(StrEnum):
+    """Where a yes to changed files came from. The voice model is not among them.
+
+    ``VOICE`` is speech that this Mac understood by itself. ``STANDING`` is an
+    arrangement the user made earlier for one project.
+    """
+
+    BUTTON = "button"
+    TERMINAL = "terminal"
+    VOICE = "voice"
+    STANDING = "standing"
 
 
 class Confirmation(Record):
