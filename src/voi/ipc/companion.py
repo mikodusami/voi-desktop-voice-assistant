@@ -183,7 +183,8 @@ class Companion:
         self._delivering = 0
         self._state: str | None = None
         self._jobs: list[dict[str, Any]] = []
-        self._money: dict[str, Any] = {}
+        self._emergency: dict[str, Any] = {}
+        self._voice: dict[str, Any] = {}
         self._vitals: asyncio.Future[Any] | None = None
         self._question = 0
         self._waiting: asyncio.Future[Any] | None = None
@@ -367,12 +368,19 @@ class Companion:
         except TimeoutError:
             return None
 
-    def show_money(self, known: float, held: float, limit: float | None) -> None:
-        """Update this month's costs on the panel. Only changes are sent."""
-        money = {"known": round(known, 2), "held": round(held, 2), "limit": limit}
-        if money != self._money:
-            self._money = money
-            self._send({"type": "money", **money})
+    def show_emergency(self, engaged: bool, running: int) -> None:
+        """Report the red button, and how many jobs are not proved to have stopped."""
+        emergency = {"engaged": engaged, "running": running}
+        if emergency != self._emergency:
+            self._emergency = emergency
+            self._send({"type": "emergency", **emergency})
+
+    def show_voice(self, connected: bool, delay: float | None) -> None:
+        """Report the line to Gemini and the last measured answer delay in seconds."""
+        voice = {"connected": connected, "delay": delay, "microphone": self._device}
+        if voice != self._voice:
+            self._voice = voice
+            self._send({"type": "voice", **voice})
 
     def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
         """Update the job list on the panel. Only changes are sent."""
@@ -444,8 +452,10 @@ class Companion:
             self._send({"type": "state", "name": self._state})
             self._send({"type": "jobs", "jobs": self._jobs})
             self._send({"type": "status", **self._status})
-            if self._money:
-                self._send({"type": "money", **self._money})
+            if self._emergency:
+                self._send({"type": "emergency", **self._emergency})
+            if self._voice:
+                self._send({"type": "voice", **self._voice})
             pinging = asyncio.create_task(self._ping())
             while True:
                 self._receive(*await protocol.read(reader))
