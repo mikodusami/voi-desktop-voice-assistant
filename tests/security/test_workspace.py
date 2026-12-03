@@ -111,3 +111,22 @@ def test_missing_folder(project: Path, copy: Path) -> None:
     """A folder that is not there is explained, not a raw error."""
     with pytest.raises(workspace.WorkspaceError, match="cannot be copied"):
         workspace.copy_folder(str(project / "gone"), str(copy))
+
+
+def test_a_big_folder_in_part(
+    project: Path, copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What is near the top comes first, and the report says that it is a part."""
+    (project / "deep/deeper").mkdir(parents=True)
+    (project / "deep/deeper/z").write_text("12345")
+    for name in ("a", "b"):
+        (project / name).write_text("12345")
+    monkeypatch.setattr(workspace, "MAX_TOTAL_BYTES", 10)
+    whole = copy.parent / "whole"
+    whole.mkdir()
+    with pytest.raises(workspace.WorkspaceError, match="too big"):
+        workspace.copy_folder(str(project), str(whole))
+    report = workspace.copy_folder(str(project), str(copy), in_part=True)
+    assert (report.partial, report.copied, report.size) == (True, 2, 10)
+    assert (copy / "a").exists()
+    assert not (copy / "deep/deeper/z").exists()
