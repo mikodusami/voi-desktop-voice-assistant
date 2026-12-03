@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from voi.agents import workspace
+from voi.security import files
 
 
 @pytest.fixture
@@ -54,6 +55,16 @@ def test_code_is_copied_and_secrets_are_not(project: Path, copy: Path) -> None:
     assert (report.copied, report.left_out, report.size) == (2, 13, 16)
 
 
+def test_case_does_not_hide_anything(project: Path, copy: Path) -> None:
+    """``Node_Modules`` is the same folder to a Mac, so it is skipped too."""
+    for name in ("Node_Modules", "VENV", ".Git"):
+        (project / name).mkdir()
+        (project / name / "x").touch()
+    (project / "a").touch()
+    report = workspace.copy_folder(str(project), str(copy))
+    assert (_names(copy), report.left_out) == (["a"], 3)
+
+
 def test_limits(project: Path, copy: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Too many files, too many bytes or too deep: refused, not half done."""
     (project / "a").write_text("12345")
@@ -80,17 +91,17 @@ def test_folder_swapped_for_a_link(
     outside.mkdir()
     (outside / "s").write_text("SECRET")
     (project / "sub").mkdir()
-    real = os.lstat
+    real = files.scan_directory
 
-    def swap(path: str) -> os.stat_result:
+    def swap(path: str) -> tuple[tuple[str, bool], ...]:
         """Report a folder, then replace it."""
-        status = real(path)
-        if path.endswith("/sub"):
+        found = real(path)
+        if path == str(project):
             (project / "sub").rmdir()
             (project / "sub").symlink_to(outside)
-        return status
+        return found
 
-    monkeypatch.setattr("voi.agents.workspace.os.lstat", swap)
+    monkeypatch.setattr(files, "scan_directory", swap)
     with pytest.raises(workspace.WorkspaceError):
         workspace.copy_folder(str(project), str(copy))
     assert _names(copy) == []
