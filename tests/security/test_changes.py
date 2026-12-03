@@ -291,6 +291,15 @@ def test_paths_cannot_leave_the_folder(project: Project) -> None:
     assert not (project.base / "evil.py").exists()
 
 
+_RUNNING = (
+    *("setup.cfg", "tox.ini", "noxfile.py", "pytest.ini", "sitecustomize.py", "x.pth"),
+    *("vite.config.ts", "jest.config.js", "vitest.config.mts", "webpack.config.cjs"),
+    *("eslint.config.mjs", "jest.setup.js", ".eslintrc.cjs", "sub/next.config.js"),
+    *("CMakeLists.txt", "Package.swift", ".mise.toml", ".gitmodules", "Taskfile.yml"),
+    *(".devcontainer/devcontainer.json", ".idea/workspace.xml", ".cargo/config.toml"),
+)
+
+
 @pytest.mark.parametrize(
     ("path", "runs"),
     [
@@ -298,8 +307,11 @@ def test_paths_cannot_leave_the_folder(project: Project) -> None:
         ("sub/Makefile", True),
         (".github/workflows/x.txt", True),
         ("go.sh", True),
+        *((name, True) for name in _RUNNING),
         ("src/app.py", False),
         ("docs/readme.md", False),
+        ("src/config.ts", False),
+        ("src/setup-guide.md", False),
     ],
 )
 def test_files_that_run_things_are_flagged(
@@ -319,7 +331,7 @@ def test_files_that_run_things_are_flagged(
         ("tests/test_a.py", "edit", False),
         ("tests/test_a.py", "delete", False),
         ("src/app.spec.ts", "edit", False),
-        ("tests/test_new.py", "add", True),
+        ("tests/test_new.py", "add", False),
         ("src/latest.py", "edit", True),
     ],
 )
@@ -339,7 +351,7 @@ def test_weakened_tests_are_never_calm(
     assert found.is_calm is calm
     facts = changes.facts_about(found)
     assert facts.startswith("1 file changed, and the tests passed.")
-    assert ("existing tests" in facts) is not calm
+    assert ("existing tests" in facts) is (not calm and kind != "add")
 
 
 def test_untested_changes_are_never_calm(project: Project) -> None:
@@ -387,6 +399,54 @@ def test_continuing_from_earlier_changes(project: Project, tmp_path: Path) -> No
     assert (fresh / "src/app.py").read_text() == "mine\n"
     assert not (fresh / "old.py").exists()
     assert (fresh / "src/deep/new.py").read_text() == "new\n"
+
+
+def test_continuing_follows_the_same_path_rules(
+    project: Project, tmp_path: Path
+) -> None:
+    """A forged list cannot leave the copy, touch secrets or walk through a link."""
+    fresh, outside = tmp_path.resolve() / "fresh", tmp_path.resolve() / "outside"
+    fresh.mkdir()
+    outside.mkdir()
+    (fresh / "link").symlink_to(outside)
+    data = b"evil"
+    for path in ("../evil", "/tmp/evil", "link/evil", ".git/hooks/x"):  # noqa: S108
+        change = changes.FileChange(
+            path=path, kind=changes.Kind.ADDED, new=files.content_hash(data)
+        )
+        forged = changes.ChangeSet(
+            id=uuid4(),
+            title="x",
+            folder=str(project.real),
+            files=(change,),
+            created_at=datetime.now(UTC),
+        )
+        project.store.save(forged, {files.content_hash(data): data})
+        with pytest.raises(changes.ChangeError):
+            project.store.overlay(forged.id, fresh)
+        if path != "link/evil":  # In the real folder there is no such link.
+            with pytest.raises(changes.ChangeError):
+                project.store.apply(forged.id, forged.digest)
+    assert os.listdir(outside) == []
+    assert sorted(os.listdir(fresh)) == ["link"]
+
+
+def test_turned_back_clocks_fool_nobody(project: Project) -> None:
+    """Same size and same date, but other content: that is a change."""
+    path = project.after / "same.py"
+    before = path.stat()
+    path.write_text("SAME\n")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert [change.path for change in project.propose().files] == ["same.py"]
+
+
+def test_finding_by_the_start_of_an_id(project: Project) -> None:
+    """Only the matching change sets are opened."""
+    one, two = project.edit(), project.propose()
+    assert project.store.matching(str(one.id)[:12]) == (one,)
+    assert set(project.store.matching("")) == {one, two}
+    assert project.store.matching("zzz") == ()
+    assert len(project.store.recent(None)) == 2
 
 
 def test_store_is_private_and_discarding_is_final(project: Project) -> None:
