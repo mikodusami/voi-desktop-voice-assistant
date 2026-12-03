@@ -463,3 +463,33 @@ async def test_orphans_without_a_leader_are_reported_not_signalled(
 
     assert not await runner.supervisor.stop_attempt(runner.context.attempt_id)
     assert _alive(strays[0])
+
+
+@pytest.mark.asyncio
+async def test_output_can_be_watched_as_it_comes(runner: Runner) -> None:
+    """Also what is not kept. A watcher that falls over stops nothing."""
+    pieces: list[bytes] = []
+    template = python("print('x' * 5000)", max_output_bytes=10)
+    seen = await runner.supervisor.run(
+        template,
+        runner.workspace,
+        runner.context,
+        runner.token,
+        None,
+        pieces.append,
+    )
+    assert (len(b"".join(pieces)), len(seen.stdout), seen.truncated) == (5001, 10, True)
+
+    def broken(_piece: bytes) -> None:
+        """Fall over."""
+        raise RuntimeError
+
+    again = await runner.supervisor.run(
+        python("print('fine')"),
+        runner.workspace,
+        runner.context,
+        runner.token,
+        None,
+        broken,
+    )
+    assert (again.exit_code, again.stdout) == (0, b"fine\n")
