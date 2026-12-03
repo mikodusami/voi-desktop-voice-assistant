@@ -43,6 +43,7 @@ from voi.security import models as security_models
 __all__ = [
     "ALLOWANCE",
     "EXECUTOR_ID",
+    "PARTIAL",
     "TOOL",
     "TOO_HARD_RULE",
     "ClaudeExecutor",
@@ -65,6 +66,12 @@ If the job is clearly beyond you, do not deliver something half right. Answer wi
 words TOO HARD alone on the first line and one sentence why.
 """
 """Ends every brief. An honest "no" is what lets a cheap model go first."""
+
+PARTIAL: Final[str] = (
+    "The folder is very big, so only a part of it was copied: what is nearest to its"
+    " top."
+)
+"""Said to Claude and to the user, so that nobody mistakes a part for the whole."""
 
 _BRIEF: Final[str] = """\
 You are studying a copy of one of the user's folders for a voice assistant. It can \
@@ -163,14 +170,17 @@ class ClaudeExecutor:
         await self._ask(task.folder, context)
         folder = task.folder
 
+        remarks: list[str] = []
+
         async def work(rung: config.Rung) -> Try:
             """Let one model try."""
             self._board.note(task.id, "copy")
-            async with workspace.room(folder) as (room, _copied):
+            async with workspace.room(folder, in_part=True) as (room, copied):
                 if cancellation.is_cancelled:
                     return Try(None, "stopped before Claude started")
+                remarks[:] = [PARTIAL] if copied.partial else []
                 outcome = await self._run(
-                    room, task, context, cancellation, rung, purse
+                    room, task, context, cancellation, rung, purse, remarks=remarks
                 )
             if not outcome.verified:
                 raise RuntimeError("Claude could not be proved to have stopped")
@@ -183,6 +193,7 @@ class ClaudeExecutor:
             return reports.failed(task, attempt, str(error))
         if done.text is None:
             return reports.failed(task, attempt, done.problem)
+        note = " ".join([*remarks, note]).strip()
         return await reports.finished(
             task,
             attempt,
@@ -274,6 +285,7 @@ class ClaudeExecutor:
         rung: config.Rung,
         purse: purses.Purse,
         counter: toolserver.ToolServer | None = None,
+        remarks: Sequence[str] = (),
     ) -> supervisor.ProcessOutcome:
         """Start Claude behind the wall and wait for it to finish or be stopped.
 
@@ -287,17 +299,17 @@ class ClaudeExecutor:
         brief = f"{self.brief}\n# The job\n\n{task.objective}\n"
         if wishes:
             brief += f"\nThe user added:\n{wishes}\n"
-        brief += TOO_HARD_RULE
+        brief += "".join(f"\n{remark}\n" for remark in remarks) + TOO_HARD_RULE
         (Path(home) / "brief.md").write_text(brief, encoding="utf-8")
         tools: tuple[str, ...] = ("--safe-mode",)
         if counter is not None:
             place = Path(home) / "tools.json"
             place.write_text(counter.config, encoding="utf-8")
-            # Safe mode would forbid our own tools too. Bare mode ignores everything
-            # that a folder or a home could smuggle in, and was tested with exactly
-            # that.
+            # Safe mode would forbid our own tools too. These do its other work: nothing
+            # that a folder or a home could smuggle in is read. Tests plant all of it.
             tools = (
-                *("--bare", "--mcp-config", str(place)),
+                *("--setting-sources", "", "--disable-slash-commands"),
+                *("--mcp-config", str(place)),
                 *("--allowedTools", ",".join(counter.names)),
             )
         reader = stream.StreamReader(
@@ -345,6 +357,7 @@ class ClaudeExecutor:
                     "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{door.port}",
                     "ANTHROPIC_API_KEY": door.token,
                     "DISABLE_AUTOUPDATER": "1",
+                    "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 },
                 reader.feed,
