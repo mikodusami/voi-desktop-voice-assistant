@@ -394,9 +394,11 @@ class Orchestrator:
             return _refuse("the task queue is full")
         now = self._clock()
         try:
-            grant = self._permissions.new_grant(uuid4(), payload.folder)
-        except ValueError:
-            return _refuse("the folder is outside the allowed places")
+            grant = self._permissions.new_grant(
+                uuid4(), payload.folder, self._executors[executor_id].allowance
+            )
+        except ValueError as error:
+            return _refuse(str(error))
         task = await tx.add_task(
             Task(
                 id=grant.task_id,
