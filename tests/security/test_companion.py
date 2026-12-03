@@ -8,21 +8,26 @@ import asyncio
 import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from fake_companion import FakeApp, short_folder
 from fake_voice import FakeAudio, eventually
+from store_builders import start
 
 from voi.audio import companion as audio_companion
 from voi.audio import wake as audio_wake
 from voi.ipc import companion, protocol
+from voi.memory import state_store
 from voi.runtime import wake
+from voi.security import engine
 
 pytestmark = pytest.mark.asyncio
 
@@ -698,3 +703,86 @@ async def test_real_app_ignores_what_is_no_clear_yes(
 ) -> None:
     """Part of a sentence is no answer, and neither is a voice at a locked Mac."""
     assert await _answers(words, tmp_path, *extra, seconds=6) == []
+
+
+async def test_emergency_and_voice_are_reported_also_after_a_restart() -> None:
+    """Only changes are sent, and a new app gets the current state."""
+    async with line() as a:
+        a.end.show_emergency(True, 2)
+        a.end.show_voice(True, 1.2)
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: app.last("voice") != {})
+        assert app.last("emergency") == {
+            "type": "emergency",
+            "engaged": True,
+            "running": 2,
+        }
+        assert app.last("voice")["delay"] == 1.2
+        a.end.show_emergency(True, 2)
+        a.end.show_emergency(True, 0)
+        await eventually(lambda: app.last("emergency")["running"] == 0)
+        assert [m["type"] for m in app.told].count("emergency") == 2
+
+
+def _program() -> str:
+    """Return the built app's program, or skip."""
+    try:
+        app = wake.find_app()
+    except wake.WakeError as error:
+        pytest.skip(str(error))
+    return str(app / "Contents" / "MacOS" / "Voi")
+
+
+@pytest.mark.macos
+async def test_real_stop_works_without_voi(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """The second copy of the app writes the latch, even if it has to wait its turn.
+
+    Nothing of Voi's own code runs meanwhile, as if Voi were frozen.
+    """
+    permissions = engine.PermissionEngine(store)
+    task, _ = await start(store)
+    async with store.transaction("test", uuid4()) as tx:
+        await tx.connection.execute(
+            "INSERT INTO confirmations VALUES ('c', ?, 'h', 1, '{}')", (str(task.id),)
+        )
+    command = (_program(), "--engage-stop", str(tmp_path / "voi.sqlite3"))
+    async with store.transaction("test", uuid4()):  # Somebody holds the database.
+        helper = await asyncio.create_subprocess_exec(*command)
+        await asyncio.sleep(2.5)
+        assert helper.returncode is None
+        assert not await permissions.emergency_engaged()
+    assert await helper.wait() == 0
+    assert await permissions.emergency_engaged()
+    for question, answer in (
+        ("SELECT open FROM confirmations", 0),
+        (
+            "SELECT reason FROM audit_log ORDER BY sequence DESC LIMIT 1",
+            "local request",
+        ),
+    ):
+        async with store.connection.execute(question) as rows:
+            row = await rows.fetchone()
+        assert row is not None
+        assert row[0] == answer
+    await permissions.reset_emergency()
+    assert not await permissions.emergency_engaged()
+
+
+@pytest.mark.macos
+async def test_real_stop_never_invents_a_database(tmp_path: Path) -> None:
+    """A wrong path or a link is refused instead of looking like a success."""
+    program = _program()
+    real = tmp_path / "real.sqlite3"
+    sqlite3.connect(real).close()
+    (tmp_path / "link.sqlite3").symlink_to(real)
+    for name in ("none.sqlite3", "link.sqlite3"):
+        helper = await asyncio.create_subprocess_exec(
+            program, "--engage-stop", str(tmp_path / name)
+        )
+        await asyncio.sleep(1)
+        assert helper.returncode is None  # Still trying, so nothing is claimed.
+        helper.kill()
+        await helper.wait()
+    assert not (tmp_path / "none.sqlite3").exists()
