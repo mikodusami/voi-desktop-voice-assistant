@@ -352,12 +352,21 @@ def test_folder_rules(tmp_path: Path) -> None:
     assert delegation.check_folder("~/project") == str(project.resolve())
     assert delegation.check_folder(str(tmp_path / "link")) == str(project.resolve())
     (Path.home() / ".ssh").mkdir()
+    for name in ("Safari", "Messages", "Mobile Documents/com~apple~CloudDocs/Work"):
+        (Path.home() / "Library" / name).mkdir(parents=True)
+    work = "~/Library/Mobile Documents/com~apple~CloudDocs/Work"
+    assert delegation.check_folder(work).endswith("/Work")
     for folder, words in (
         ("~", "home"),
         ("/", "home"),
         (str(Path.home().parent), "home"),
         ("~/gone", "not exist"),
         ("~/.ssh", "protected"),
+        ("~/Library", "protected"),
+        ("~/Library/Safari", "protected"),
+        ("~/library/messages", "protected"),
+        ("/etc", "protected"),
+        ("/System/Library", "protected"),
     ):
         with pytest.raises(delegation.DelegationError, match=words):
             delegation.check_folder(folder)
