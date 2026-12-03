@@ -33,6 +33,7 @@ delegated. Unknown names and bad arguments are its responsibility to refuse."""
 
 _MAX_REMEMBERED_CALLS: Final[int] = 200
 _MAX_PARALLEL_CALLS: Final[int] = 8
+_MAX_REFUSALS: Final[int] = 64
 
 
 class SessionState(Enum):
@@ -121,6 +122,10 @@ class VoiceSession:
             OrderedDict()
         )
         self._calls: dict[str, asyncio.Task[None]] = {}
+        self._refusals: set[asyncio.Task[None]] = set()
+        # Held while something is being sent, so that "the microphone is closed" cannot
+        # arrive after the first words of a microphone that is open again.
+        self._sending = asyncio.Lock()
         self._input_incomplete = False
         self._last_activity = 0.0
 
@@ -165,8 +170,10 @@ class VoiceSession:
         self._microphone.close()
         self._audio.stop_capture()
         if self._connection is not None:
-            with contextlib.suppress(voice_provider.ProviderError):
-                await self._connection.end_audio()
+            connection = self._connection
+            async with self._sending:
+                with contextlib.suppress(voice_provider.ProviderError):
+                    await connection.end_audio()
 
     def unmute(self) -> None:
         """Open the mic again. Only for something the user did on this computer.
@@ -200,9 +207,14 @@ class VoiceSession:
             self._audio.stop_capture()
             self._playback.interrupt()
             self._audio.stop_playback()
-            for call in list(self._calls.values()):
+            for call in [*self._calls.values(), *self._refusals]:
                 call.cancel()
             self._on_event(SessionState.CLOSED)
+            # A request that has begun is not cut off, but nobody may close the
+            # database under it. The time limit for requests ends this wait.
+            begun = [answer for answer in self._answers.values() if not answer.done()]
+            if begun:
+                await asyncio.wait(begun)
 
     # ------------------------------------------------------------------
     # Connection lifecycle
@@ -322,8 +334,9 @@ class VoiceSession:
                 frame = await self._microphone.get()
             if self._microphone.take_loss():
                 self._input_incomplete = True
-            if not self._muted:
-                await connection.send_audio(frame)
+            async with self._sending:
+                if not self._muted:
+                    await connection.send_audio(frame)
 
     # ------------------------------------------------------------------
     # Events
@@ -382,15 +395,37 @@ class VoiceSession:
     ) -> None:
         """Deal with Gemini's request on the side, so we keep listening meanwhile.
 
-        At most eight at once, and never the same one twice at the same time. The rest
-        are ignored and logged.
+        At most eight at once. More are refused with an answer, because a model that
+        hears nothing waits forever. The same request twice at the same time is ignored:
+        its first copy will be answered.
         """
-        if len(self._calls) >= _MAX_PARALLEL_CALLS or call.id in self._calls:
+        if call.id in self._calls:
             _log.warning("tool call ignored")
+            return
+        if len(self._calls) >= _MAX_PARALLEL_CALLS:
+            _log.warning("tool call refused: too many at once")
+            if len(self._refusals) < _MAX_REFUSALS:
+                refusal = asyncio.create_task(self._refuse_call(connection, call))
+                self._refusals.add(refusal)
+                refusal.add_done_callback(self._refusals.discard)
             return
         task = asyncio.create_task(self._answer(connection, call))
         self._calls[call.id] = task
         task.add_done_callback(lambda _task: self._calls.pop(call.id, None))
+
+    @staticmethod
+    async def _refuse_call(
+        connection: voice_provider.VoiceConnection, call: voice_provider.ToolCall
+    ) -> None:
+        """Say that there are too many requests at once. Nothing was done."""
+        with contextlib.suppress(voice_provider.ProviderError):
+            await connection.send_tool_response(
+                call,
+                {
+                    "error": "Too many requests at once. This one was not carried out."
+                    " Ask again when the others are done."
+                },
+            )
 
     async def _answer(
         self, connection: voice_provider.VoiceConnection, call: voice_provider.ToolCall
@@ -462,12 +497,25 @@ class VoiceSession:
 
         Voi talking and requests in progress both count as something happening. Hanging
         up on someone mid-sentence is for exes.
+
+        While the line is down, the clock stands still, for as long as all the redials
+        may take. Nobody can be told anything then, so it is not *your* silence.
         """
         loop = asyncio.get_running_loop()
+        limits = self._limits
+        patience = limits.connect * (len(limits.retry_delays) + 1)
+        patience += sum(limits.retry_delays) + 1
+        since, down, last_look = self._last_activity, 0.0, loop.time()
         while True:
+            now = loop.time()
             if self._playback.is_playing or self._calls:
                 self._touch()
-            remaining = self._last_activity + self._limits.idle - loop.time()
+            if self._last_activity != since:
+                since, down = self._last_activity, 0.0
+            elif self._connection is None:
+                down = min(down + now - last_look, patience)
+            last_look = now
+            remaining = since + limits.idle + down - now
             if remaining <= 0:
                 return
             await asyncio.sleep(min(remaining, 0.25))
