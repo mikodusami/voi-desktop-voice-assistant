@@ -17,6 +17,7 @@ import contextlib
 import os
 import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 from uuid import UUID
@@ -51,6 +52,15 @@ _SHOWN: Final[int] = 20_000
 _MOST_SEARCHES: Final[int] = 5
 _MOST_RESULTS: Final[int] = 500
 _MOST_BYTES: Final[int] = 500 * 1024 * 1024
+_LEFT_BEHIND: Final[frozenset[str]] = frozenset(
+    {
+        *(".venv", "venv", "node_modules", "__pycache__", "__pypackages__", ".cache"),
+        *(".mypy_cache", ".pytest_cache", ".ruff_cache", ".hypothesis", ".tox"),
+        *(".nox", ".gradle", ".dart_tool", "deriveddata"),
+    }
+)
+"""Folders that programs fill with what they downloaded or want to remember, in lower
+case. A job's own products, such as ``dist``, ``build`` or ``coverage``, are kept."""
 
 _BRIEF: Final[str] = """\
 You are doing a job for a voice assistant, at a workbench in a locked room. The \
@@ -155,7 +165,7 @@ class Handyman(editor.ClaudeEditor):
             ),
         )
         place = self._results / str(attempt.id)
-        kept: list[str] = []
+        kept = [_Kept()]
 
         async def work(rung: config.Rung) -> claude.Try:
             """Let one model try, at a clean bench."""
@@ -169,8 +179,13 @@ class Handyman(editor.ClaudeEditor):
                 if not outcome.verified:
                     raise RuntimeError("Claude could not be proved to have stopped")
                 done = claude.judge(outcome)
-                if done.text is not None:
-                    kept[:] = await asyncio.to_thread(_keep, Path(room) / "work", place)
+                if done.text is not None and not cancellation.is_cancelled:
+                    kept[0] = await asyncio.to_thread(
+                        _keep,
+                        Path(room) / "work",
+                        place,
+                        lambda: cancellation.is_cancelled,
+                    )
                 return done
 
         try:
@@ -179,13 +194,13 @@ class Handyman(editor.ClaudeEditor):
         except (workspace.WorkspaceError, ledger.LimitReachedError) as error:
             return reports.failed(task, attempt, str(error))
         if cancellation.is_cancelled:
+            # Nothing of a stopped job is kept, so nothing is left without a report.
+            await asyncio.to_thread(shutil.rmtree, place, True)
             return reports.failed(task, attempt, "Claude was stopped")
         if done.text is None:
             return reports.failed(task, attempt, done.problem)
-        facts = "No files were made."
-        if kept:
-            names = ", ".join(kept[:5]) + (" and more" if len(kept) > 5 else "")
-            facts = f"{len(kept)} files were made: {names}. They are in {place}."
+        facts = kept[0].describe(place)
+        found = kept[0].names
         return await reports.finished(
             task,
             attempt,
@@ -196,7 +211,7 @@ class Handyman(editor.ClaudeEditor):
             ),
             summary=f"{facts} {note}\nClaude says: {done.text}".strip(),
             side_effect="Files were saved in Voi's results."
-            if kept
+            if found
             else "Nothing was changed.",
             verification="Voi listed the files itself. Their content was not checked.",
         )
@@ -420,29 +435,75 @@ def _throw_out(untouched: Path, work: Path) -> tuple[str, ...]:
     return tuple(gone)
 
 
-def _keep(work: Path, place: Path) -> list[str]:
-    """Copy the results out of the room and return their names.
+@dataclass
+class _Kept:
+    """What came out of the room, and what did not."""
 
-    Only ordinary files with plain names, checked like everything that comes out.
+    names: list[str] = field(default_factory=list)
+    left_behind: set[str] = field(default_factory=set)
+    """Folders that programs fill, not copied."""
+    refused: int = 0
+    """Files that were too big, or not ordinary files."""
+    full: bool = False
+    """The limit was reached, so later files were not even looked at."""
+
+    def describe(self, place: Path) -> str:
+        """Say it in a few sentences, for the report."""
+        if not self.names:
+            said = ["No files were made."]
+        else:
+            more = " and more" if len(self.names) > 5 else ""
+            names = ", ".join(self.names[:5]) + more
+            said = [f"{len(self.names)} files were made: {names}. They are in {place}."]
+        if self.left_behind:
+            folders = ", ".join(sorted(self.left_behind)[:5])
+            said.append(f"Left behind, because programs fill them: {folders}.")
+        if self.refused:
+            said.append(
+                f"{self.refused} files were not kept, because they were too big or not"
+                " ordinary files."
+            )
+        if self.full:
+            said.append(
+                f"Only the first files were kept: at most {_MOST_RESULTS} files and"
+                f" {_MOST_BYTES // 2**20} MB."
+            )
+        return " ".join(said)
+
+
+def _keep(work: Path, place: Path, stopped: Callable[[], bool]) -> _Kept:
+    """Copy the results out of the room and say what came out.
+
+    Only ordinary files with plain names, checked like everything that comes out. The
+    room is thrown away afterwards, so nothing in it is deleted here. Whatever an
+    earlier try left in ``place`` goes first. If the job is stopped meanwhile, the
+    copying stops; the caller then removes what was copied.
     """
-    _throw_out(work / "nowhere", work)
-    found: list[str] = []
+    shutil.rmtree(place, ignore_errors=True)
+    kept = _Kept()
     total = 0
     for folder, names, leaves in os.walk(work):
+        for name in list(names):
+            if files.plain_name(name) in _LEFT_BEHIND:
+                names.remove(name)
+                kept.left_behind.add(name)
         names.sort()
         for leaf in sorted(leaves):
+            if stopped():
+                return kept
+            room = _MOST_BYTES - total
+            if len(kept.names) >= _MOST_RESULTS or room <= 0:
+                kept.full = True
+                return kept
             relative = (Path(folder) / leaf).relative_to(work)
             if files.is_protected(str(relative)) or not str(relative).isprintable():
                 continue
             target = place / relative
             target.parent.mkdir(0o700, parents=True, exist_ok=True)
             try:
-                total += files.copy_file(
-                    f"{work}/{relative}", str(target), limit=_MOST_BYTES
-                )
+                total += files.copy_file(f"{work}/{relative}", str(target), limit=room)
             except files.FileAccessError:
+                kept.refused += 1
                 continue
-            found.append(str(relative))
-            if len(found) >= _MOST_RESULTS or total > _MOST_BYTES:
-                return found
-    return found
+            kept.names.append(str(relative))
+    return kept
