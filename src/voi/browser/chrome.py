@@ -193,16 +193,28 @@ async def window(
         raise ChromeError("Voi's browser window is still open; close it first")
     await asyncio.to_thread(profile.mkdir, 0o700, True, True)
     to_chrome, from_chrome = os.pipe(), os.pipe()
+    # Chrome's ends. Once they are handed to the supervisor, it closes them; until then,
+    # this does.
+    theirs = [to_chrome[0], from_chrome[1]]
+    ours = [from_chrome[0], to_chrome[1]]
     token = executor.CancellationToken()
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=_MAX_MESSAGE)
-    incoming, _ = await loop.connect_read_pipe(
-        lambda: asyncio.StreamReaderProtocol(reader),
-        os.fdopen(from_chrome[0], "rb", buffering=0),
-    )
-    outgoing, _ = await loop.connect_write_pipe(
-        asyncio.Protocol, os.fdopen(to_chrome[1], "wb", buffering=0)
-    )
+    try:
+        incoming, _ = await loop.connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader),
+            os.fdopen(ours.pop(0), "rb", buffering=0),
+        )
+        try:
+            outgoing, _ = await loop.connect_write_pipe(
+                asyncio.Protocol, os.fdopen(ours.pop(0), "wb", buffering=0)
+            )
+        except BaseException:
+            incoming.close()
+            raise
+    except BaseException:
+        _close_all([*theirs, *ours])
+        raise
     made = Chrome(outgoing.write)
     running = asyncio.ensure_future(
         processes.run(
@@ -242,16 +254,26 @@ async def window(
         await started
         yield made
     finally:
-        with contextlib.suppress(ChromeError):
-            if not running.done():
-                # Saying goodbye lets Chrome write down its cookies.
-                await made.ask("Browser.close")
-                await asyncio.wait({running}, timeout=3)
-        token.cancel()
-        outcome = await running
-        listening.cancel()
-        await asyncio.gather(listening, return_exceptions=True)
-        incoming.close()
-        outgoing.close()
+        try:
+            with contextlib.suppress(ChromeError):
+                if not running.done():
+                    # Saying goodbye lets Chrome write down its cookies.
+                    await made.ask("Browser.close")
+                    await asyncio.wait({running}, timeout=3)
+            token.cancel()
+            outcome = await running
+        finally:
+            # Also when the supervisor itself failed: nothing stays open.
+            listening.cancel()
+            await asyncio.gather(listening, return_exceptions=True)
+            incoming.close()
+            outgoing.close()
         if not outcome.verified:
             raise RuntimeError("the browser could not be proved to have stopped")
+
+
+def _close_all(numbers: list[int]) -> None:
+    """Close file numbers that are still open, once, and forget them."""
+    while numbers:
+        with contextlib.suppress(OSError):
+            os.close(numbers.pop())
