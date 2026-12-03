@@ -1,5 +1,7 @@
 """From a spoken request to a finished job, with a fake worker (R04, R05, R06, P13)."""
 
+import asyncio
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -497,3 +499,129 @@ async def test_a_proposed_test_command_is_never_blank(
         "propose_test_command", folder_ticket="t", command=" make check "
     )
     assert proposed == [("/project", "make check")]
+
+
+@pytest.mark.asyncio
+async def test_check_task_ticks_notice_and_surfaces_other_finished_tasks(
+    store: state_store.StateStore,
+) -> None:
+    """Checking one finished task tells Gemini about any other untold finished tasks."""
+    from store_builders import CORRELATION, make_result, start
+
+    from voi.memory import notices as memory_notices
+
+    first, a1 = await start(store, title="Research GTA 6")
+    second, a2 = await start(store, title="Research Habits")
+    news = memory_notices.Notices(store)
+    async with store.transaction("test", CORRELATION) as tx:
+        await tx.record_result(make_result(a1, summary="GTA 6 summary."))
+        await tx.record_result(make_result(a2, summary="Habits summary."))
+    events = await store.events_after(0)
+    for event in events:
+        if event.type is models.EventType.TASK_COMPLETED:
+            await news.add(event)
+
+    made = tools.TaskTools(
+        store,
+        Any,  # type: ignore[arg-type]
+        file_map.FileMap([]),
+        notices=news,
+    )
+    w = Window(store, made)
+    answer = await w.ask("check_task", task_id=str(first.id))
+    assert answer["status"] == "completed"
+    others = answer["other_finished_tasks_not_yet_reported"]
+    assert len(others) == 1
+    assert others[0]["task_id"] == str(second.id)
+    assert others[0]["title"] == "Research Habits"
+    # Checking the second task ticks it too, leaving nothing untold.
+    second_answer = await w.ask("check_task", task_id=str(second.id))
+    assert "other_finished_tasks_not_yet_reported" not in second_answer
+    assert await news.untold() == ()
+
+
+@pytest.mark.asyncio
+async def test_input_task_ids_validation_and_report_loader(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """Only completed tasks can be passed as input_task_ids, and reports load safely."""
+    from store_builders import CORRELATION, make_result, start
+
+    running_task, _ = await start(store, title="Still working")
+    done_task, done_attempt = await start(store, title="Research Summary")
+    reports_dir = Path(await asyncio.to_thread(os.path.realpath, tmp_path)) / "reports"
+    os.mkdir(reports_dir)
+    report_file = reports_dir / f"{done_attempt.id}.md"
+    await asyncio.to_thread(
+        report_file.write_text, "# Research Summary\n\nReal findings.", encoding="utf-8"
+    )
+    now = done_attempt.started_at
+    artifact = models.Artifact(
+        id=uuid4(),
+        task_id=done_task.id,
+        attempt_id=done_attempt.id,
+        name="Report",
+        path=str(report_file),
+        media_type="text/markdown",
+        created_at=now,
+    )
+    async with store.transaction("test", CORRELATION) as tx:
+        await tx.record_result(
+            make_result(done_attempt, summary="Short summary", artifacts=(artifact,))
+        )
+
+    class Engine:
+        def __init__(self) -> None:
+            self.commands: list[models.Command] = []
+
+        async def handle(self, command: models.Command) -> Any:
+            self.commands.append(command)
+            return type(
+                "Res",
+                (),
+                {
+                    "accepted": True,
+                    "task_id": uuid4(),
+                    "status": models.TaskStatus.QUEUED,
+                    "reason": None,
+                },
+            )()
+
+    fake_engine = Engine()
+    made = tools.TaskTools(
+        store,
+        fake_engine,  # type: ignore[arg-type]
+        file_map.FileMap([]),
+        workers=frozenset({"worker"}),
+    )
+    w = Window(store, made)
+    bad_missing = await w.ask(
+        "do_work",
+        title="Save",
+        objective="Save summary",
+        input_task_ids=[str(uuid4())],
+    )
+    assert "does not exist" in bad_missing["error"]
+
+    bad_running = await w.ask(
+        "do_work",
+        title="Save",
+        objective="Save summary",
+        input_task_ids=[str(running_task.id)],
+    )
+    assert "not completed" in bad_running["error"]
+
+    good = await w.ask(
+        "do_work",
+        title="Save",
+        objective="Save summary",
+        input_task_ids=[str(done_task.id), str(done_task.id)],
+    )
+    assert good["accepted"] is True
+    created = fake_engine.commands[-1].payload
+    assert isinstance(created, models.CreateTask)
+    assert created.input_tasks == (done_task.id,)
+
+    loader = delegation._report_loader(store, reports_dir)
+    loaded = await loader(done_task.id)
+    assert loaded == ("Research Summary", "# Research Summary\n\nReal findings.")
