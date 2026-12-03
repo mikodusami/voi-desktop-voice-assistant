@@ -1,7 +1,7 @@
 """Tests for the announcer and the Mac's voice (R15, P09)."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -12,7 +12,7 @@ from store_builders import CORRELATION, make_result, start
 
 from voi.core import models
 from voi.events import bus
-from voi.memory import state_store
+from voi.memory import notices, state_store
 from voi.notifications import announcer, voice
 
 pytestmark = pytest.mark.asyncio
@@ -217,15 +217,55 @@ async def test_silent_mode_and_emergency_stop(store: state_store.StateStore) -> 
         assert (s.voice.said, len(s.shown)) == ([], 1)
 
 
-async def test_history_is_not_announced(store: state_store.StateStore) -> None:
-    """What ended before Voi started is not news."""
-    async with scene(store) as s:
-        await s.finish("Old")
+async def test_news_survives_until_you_have_heard_it(
+    store: state_store.StateStore,
+) -> None:
+    """Cut off, silent or while Voi was off: said next time, and then never again."""
+    async with scene(store, silent=True) as s:
+        await s.finish("Silent")
         await eventually(lambda: len(s.shown) == 1)
-    async with scene(store) as s:
-        await s.finish("New")
+    task, attempt = await start(store, title="Alone")
+    async with store.transaction("test", CORRELATION) as tx:
+        await tx.record_result(make_result(attempt))
+    async with scene(store, window_seconds=0.1) as s:
         await eventually(lambda: len(s.voice.said) == 1)
-        assert s.shown == ["[New: completed]"]
+        assert s.voice.said == ["Voi here. Silent is done. Alone is done."]
+        await eventually_async(lambda: _nothing_untold(store))
+    async with scene(store) as s:
+        await asyncio.sleep(0.1)
+        assert (s.voice.said, s.shown) == ([], [])
+    assert task.title == "Alone"
+
+
+async def test_what_was_told_in_a_conversation_is_not_said_again(
+    store: state_store.StateStore,
+) -> None:
+    """You asked, you know. And a broken voice does not count as telling."""
+    listed = notices.Notices(store)
+    async with scene(store) as s:
+        await s.herald.hold()
+        task = await s.finish("Asked")
+        await eventually(lambda: len(s.shown) == 1)
+        await listed.tick(task.id)
+        s.herald.release()
+        await asyncio.sleep(0.1)
+        assert s.voice.said == []
+        s.voice.broken = True
+        await s.finish("Broken")
+        await eventually(lambda: len(s.shown) == 2 and s.herald._pending == {})
+        assert [item.title for item in await listed.untold()] == ["Broken"]
+
+
+async def _nothing_untold(store: state_store.StateStore) -> bool:
+    """Return whether all news has been ticked."""
+    return await notices.Notices(store).untold() == ()
+
+
+async def eventually_async(condition: Callable[[], Awaitable[bool]]) -> None:
+    """Wait until a condition that asks the database holds."""
+    async with asyncio.timeout(5):
+        while not await condition():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
 
 
 async def test_broken_voice_does_not_stop_later_news(
