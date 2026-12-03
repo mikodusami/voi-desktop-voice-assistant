@@ -218,3 +218,33 @@ async def test_unusable_path_fails_closed(tmp_path: Path, kind: str) -> None:
 
     with pytest.raises(DatabaseError, match="cannot open"):
         await open_connection(path)
+
+
+async def test_frequent_questions_use_an_index(tmp_path: Path) -> None:
+    """No reading whole tables and no sorting, however long the history gets."""
+    connection = await open_connection(tmp_path / "db")
+    try:
+        await migrate(connection)
+        for question in (
+            "SELECT record_json FROM tasks ORDER BY created_at DESC, id LIMIT 5",
+            "SELECT record_json FROM tasks WHERE active_attempt_id IS NOT NULL"
+            " ORDER BY created_at, rowid",
+            "SELECT record_json FROM tasks"
+            " WHERE status NOT IN ('failed', 'completed', 'cancelled')"
+            " ORDER BY created_at, rowid",
+            "SELECT record_json FROM confirmations"
+            " WHERE open = 1 AND open = ? ORDER BY rowid",
+            "UPDATE confirmations SET open = 0 WHERE open = 1 AND task_id = ?",
+            "SELECT count(*) FROM audit_log"
+            " WHERE task_id = ? AND decision = 'allow' AND action = 'operation'",
+            "SELECT sum(coalesce(cost, reserved)) FROM spending WHERE month = ?",
+            "SELECT models, cost FROM spending WHERE task_id = ? ORDER BY started_at",
+        ):
+            async with connection.execute(
+                f"EXPLAIN QUERY PLAN {question}", ("x",) * question.count("?")
+            ) as rows:
+                plan = " ".join([str(row[3]) async for row in rows])
+            assert "INDEX" in plan, question
+            assert "TEMP B-TREE" not in plan, question
+    finally:
+        await connection.close()
