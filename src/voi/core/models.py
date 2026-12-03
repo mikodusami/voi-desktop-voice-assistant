@@ -221,6 +221,18 @@ class TaskContext(Record):
     captured_at: UtcDatetime
 
 
+Sites = Annotated[
+    tuple[
+        Annotated[
+            str, StringConstraints(pattern=r"^([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$")
+        ],
+        ...,
+    ],
+    Field(max_length=10),
+]
+"""Plain names of public websites, such as ``example.com``."""
+
+
 class Task(Record):
     """An objective delegated by the user.
 
@@ -241,6 +253,7 @@ class Task(Record):
     :ivar context: What was open when the task was given. It never changes either.
     :ivar continues: The change set that an editing job starts from, if any.
     :ivar needs: How hard and long the job is. It decides the model.
+    :ivar sites: The public websites a browser job may open. They never change.
 
     :invariant: ``RUNNING`` and ``CANCELLING`` have an active attempt.
     :invariant: ``QUEUED``, ``CANCELLED``, ``COMPLETED`` and ``FAILED`` have
@@ -267,6 +280,7 @@ class Task(Record):
     context: TaskContext | None = None
     continues: UUID | None = None
     needs: Needs | None = None
+    sites: Sites = ()
     created_at: UtcDatetime
     updated_at: UtcDatetime
     completed_at: UtcDatetime | None = None
@@ -413,6 +427,7 @@ class CreateTask(Record):
     context: TaskContext | None = None
     continues: UUID | None = None
     needs: Needs | None = None
+    sites: Sites = ()
 
 
 class ModifyTask(Record):
