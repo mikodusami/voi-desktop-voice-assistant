@@ -34,7 +34,7 @@ __all__ = ["MENU_ACTIONS", "Companion", "CompanionError"]
 _log = logging.getLogger(__name__)
 
 MENU_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"talk", "mute", "wake", "review", "map"}
+    {"talk", "mute", "wake", "review", "map", "browser"}
 )
 """What the menu may ask for. Each one is also a key or a terminal command, so the menu
 adds convenience and no power. ``map`` says whether somebody looks at the live map."""
@@ -155,6 +155,7 @@ class Companion:
         on_review: Callable[
             [str, str, str, tuple[float, float] | None], None
         ] = lambda *_wish: None,
+        on_asked: Callable[[str, bool], None] = lambda _number, _yes: None,
     ) -> None:
         """Prepare the line.
 
@@ -167,6 +168,7 @@ class Companion:
         - ``on_review``: called for an answer in the review window: what, which change
           set, its fingerprint, and for a spoken one, how many seconds ago it began and
           ended.
+        - ``on_asked``: called for a click on a question about one step.
         """
         self._path = path
         self._words = [list(word) for word in words]
@@ -175,6 +177,7 @@ class Companion:
         self._show = show
         self._on_menu = on_menu
         self._on_review = on_review
+        self._on_asked = on_asked
         self._reviewing = asyncio.Lock()
         self._status: dict[str, Any] = {}
         self._server: asyncio.Server | None = None
@@ -398,6 +401,16 @@ class Companion:
             self._map = jobs
             self._send({"type": "map", "jobs": jobs})
 
+    def ask_step(self, number: str, title: str, detail: str) -> bool:
+        """Ask the user about one step. ``False`` means that the app is not there."""
+        writer = self._writer
+        message = {"type": "ask", "id": number, "title": title, "detail": detail}
+        return writer is not None and self._send_to(writer, message)
+
+    def end_ask(self, number: str) -> None:
+        """Take the question away."""
+        self._send({"type": "ask_end", "id": number})
+
     def open_map(self, visible: bool) -> bool:
         """Open or close the live map. ``False`` means the app is not there."""
         self._send({"type": "map_panel", "visible": visible})
@@ -565,6 +578,10 @@ class Companion:
                         self._on_review(action, which, digest, None)
                     elif (spoken := _spoken(content)) is not None:
                         self._on_review(action, which, digest, spoken)
+            case "asked":
+                number, yes = content.get("id"), content.get("yes")
+                if isinstance(number, str) and isinstance(yes, bool):
+                    self._on_asked(number, yes)
             case "vitals":
                 if self._vitals is not None and not self._vitals.done():
                     self._vitals.set_result(content.get("vitals"))
