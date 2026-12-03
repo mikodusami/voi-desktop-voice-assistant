@@ -29,8 +29,10 @@ from typing import Any, Final
 from voi.audio import backend, buffers, mic_check
 from voi.context import screen
 from voi.conversation import file_tools, tools
+from voi.core import models
 from voi.ipc import companion
 from voi.memory import ledger, state_store
+from voi.memory import notices as memory_notices
 from voi.notifications import announcer as notifications
 from voi.runtime import review
 from voi.security import engine
@@ -61,6 +63,17 @@ TOOLS: Final[tuple[Mapping[str, Any], ...]] = (
     },
 )
 """Everything Gemini may ask for. Short list, on purpose. Neither changes a task."""
+
+NEWS_TOOL: Final[Mapping[str, Any]] = {
+    "name": "whats_new",
+    "description": (
+        "Tell which jobs have ended that the user has not heard about yet, for example"
+        " because Voi was off or silent. Call it when the user asks what they missed."
+        " Each piece of news is given once, so tell the user all of it."
+    ),
+    "parameters": {"type": "object", "properties": {}},
+}
+"""Offered when there is a list of news."""
 
 SPENDING_TOOL: Final[Mapping[str, Any]] = {
     "name": "check_spending",
@@ -132,6 +145,15 @@ def load_instruction(
     )
 
 
+_ENDED: Final[frozenset[models.TaskStatus]] = frozenset(
+    {
+        models.TaskStatus.COMPLETED,
+        models.TaskStatus.FAILED,
+        models.TaskStatus.INTERRUPTED,
+    }
+)
+"""What counts as news. A job you cancelled does not."""
+
 _QUIET_SECONDS: Final[float] = 3.0
 _TICK_SLACK: Final[float] = 0.5
 """Voi's speech is noticed every tenth of a second, so short gaps are not gaps."""
@@ -162,6 +184,7 @@ class Foreground:
         book: ledger.Ledger | None = None,
         voice_price: Callable[[voice_provider.TokensUsed], float] = lambda _used: 0.0,
         voice_model: str = "",
+        notices: memory_notices.Notices | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -188,6 +211,7 @@ class Foreground:
         - ``book``: where costs are written down.
         - ``voice_price``: what a stretch of conversation costs, roughly.
         - ``voice_model``: the name of the model that talks, for the book.
+        - ``notices``: the news that the user may not have heard yet.
         """
         self._store = store
         self._provider = provider
@@ -208,6 +232,7 @@ class Foreground:
         self._book = book
         self._voice_price = voice_price
         self._voice_model = voice_model
+        self._notices = notices
         self._voice_cost = 0.0
         self._voice_tokens = 0
         self._plays_until = 0.0
@@ -268,6 +293,25 @@ class Foreground:
     def wake_enabled(self) -> bool:
         """Whether "Hey Voi" is switched on now."""
         return self._wake_enabled
+
+    def status(self) -> Mapping[str, Any]:
+        """Return what the terminal may know: facts about now, and nothing said."""
+        session = self._session
+        return {
+            "talking": session is not None,
+            "muted": session.is_muted if session else self._deaf,
+            "waiting_for_phrase": self._line is not None
+            and self._wake_enabled
+            and not self._deaf
+            and session is None
+            and not self._blocked,
+            "app": self._line is not None and self._line.is_connected,
+        }
+
+    async def mute(self, on: bool) -> dict[str, Any]:
+        """Mute or unmute for the terminal, and report how it is now."""
+        await self._menu("mute", on)
+        return {"ok": self.status()["muted"] is on, "muted": self.status()["muted"]}
 
     def menu(self, action: str, on: bool) -> None:
         """Do what was chosen in the menu bar. Returns at once; the work follows."""
@@ -625,6 +669,8 @@ class Foreground:
                     return {"error": "Voi does not allow this now."}
                 vitals = await self._line.ask_vitals()
                 return vitals or {"error": "The computer could not be measured now."}
+            case "whats_new" if self._notices is not None:
+                return await self._whats_new(self._notices)
             case "check_spending" if self._book is not None:
                 return await self._spending(self._book)
             case "list_tasks":
@@ -645,6 +691,21 @@ class Foreground:
                 return {"ok": True}
             case _:
                 return {"error": "There is no such function."}
+
+    async def _whats_new(self, notices: memory_notices.Notices) -> Mapping[str, Any]:
+        """Hand over the news, and tick it as told."""
+        news = []
+        for task in await notices.untold():
+            if task.status in _ENDED:
+                news.append(
+                    {
+                        "task_id": str(task.id),
+                        "title": task.title,
+                        "status": task.status.value,
+                    }
+                )
+                await notices.tick(task.id)
+        return {"news": news}
 
     async def _spending(self, book: ledger.Ledger) -> Mapping[str, Any]:
         """Return this month's numbers, called what they are: estimates."""
