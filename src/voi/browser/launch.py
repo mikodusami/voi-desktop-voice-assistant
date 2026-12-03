@@ -11,13 +11,22 @@ import sys
 
 def main(words: list[str]) -> None:
     """Take two file numbers and a command, renumber, and run the command."""
-    orders, answers = int(words[0]), int(words[1])
-    # Out of the way first, in case one of them already is 3 or 4.
-    orders, answers = (os.dup(os.dup(os.dup(one))) for one in (orders, answers))
+    given = int(words[0]), int(words[1])
+    # Copies above 4 first, in case one of them already is 3 or 4. Copies made here are
+    # closed by themselves when Chrome starts.
+    spare = [os.dup(one) for one in given]
+    while min(spare) <= 4:
+        spare = [os.dup(one) for one in spare]
+    orders, answers = spare
     os.dup2(orders, 3)
     os.dup2(answers, 4)
     for number in (3, 4):
         os.set_inheritable(number, True)
+    # The originals were handed down to this program on purpose. Chrome needs only the
+    # two at 3 and 4.
+    for one in given:
+        if one not in (3, 4):
+            os.close(one)
     os.execv(words[2], words[2:])  # noqa: S606 (no shell, and that is the point)
 
 
