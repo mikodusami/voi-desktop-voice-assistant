@@ -70,15 +70,35 @@ def _run[T](work: Callable[[state_store.StateStore], Awaitable[T]]) -> T:
         raise typer.Exit(code=1) from None
 
 
-def _ask(question: str, **details: Any) -> dict[str, Any] | None:
-    """Ask the running Voi. ``None`` means that none is running."""
+def _ask(
+    question: str, *, starting: bool = False, **details: Any
+) -> dict[str, Any] | None:
+    """Ask the running Voi. ``None`` means that none is running.
+
+    No side door is not proof of that: it can fail to open, or be deleted. So the lock
+    that every running Voi holds is checked too, and a Voi that holds it but cannot be
+    asked is reported as such. While Voi is ``starting``, that is no news, and neither
+    is a side door that does not answer yet: both are ``None``.
+    """
     try:
-        return asyncio.run(
+        answer = asyncio.run(
             control.ask(control.socket_path(Path.home()), question, **details)
         )
     except control.ControlError as error:
+        if starting:
+            return None
         typer.echo(f"Not done: {error}")
         raise typer.Exit(code=1) from None
+    if answer is None and not starting and instance.is_running(Path.home()):
+        typer.echo(
+            "Voi is running, but it cannot be asked. It may be starting or ending,"
+        )
+        typer.echo(
+            "or its side door is missing. Try again in a moment. If that does not"
+        )
+        typer.echo("help: voi emergency-stop, then quit Voi in Activity Monitor.")
+        raise typer.Exit(code=1)
+    return answer
 
 
 def _visible(text: str) -> str:
@@ -112,11 +132,13 @@ def start_detached() -> None:
         if child.poll() is not None:
             typer.echo("Voi did not start. This shows why: voi start --foreground")
             raise typer.Exit(code=1)
-        if _ask("status") is not None:
+        if _ask("status", starting=True) is not None:
             typer.echo("Voi is running. Use its icon in the menu bar, or: voi stop")
             return
         time.sleep(0.2)
-    typer.echo("Voi has not answered yet. Try: voi status")
+    # It may still be starting, so it is left alone, and the way to end it is said.
+    typer.echo("Voi has not answered yet. It may still be starting. Try: voi status")
+    typer.echo("To end it: voi stop")
     raise typer.Exit(code=1)
 
 
@@ -259,7 +281,7 @@ async def _cancel_offline(
 
 def _cancel(task_id: UUID | None) -> None:
     """Cancel one job or all, through the running Voi if there is one."""
-    details = {} if task_id is None else {"task": str(task_id)}
+    details: dict[str, Any] = {} if task_id is None else {"task": str(task_id)}
     answer = _ask("cancel_all" if task_id is None else "cancel", **details)
     if answer is None:
 
@@ -379,17 +401,23 @@ def forget(
                     f"changes {str(change_id)[:8]} are not decided yet; apply or"
                     " discard them first"
                 )
-        done = await retention.forget(
-            store, [item.id for item in chosen], root / "reports"
-        )
+        # The saved changes go first. If that fails, the jobs are still listed and
+        # can be forgotten again; the other way round, their files would stay behind
+        # with nothing left that points at them.
         for change_id in sets:
             kept.forget(change_id)
-        return done
+        return await retention.forget(
+            store, [item.id for item in chosen], root / "reports"
+        )
 
     done = _run(delete)
     typer.echo(f"Forgotten: {done.jobs}")
     for path in done.left_behind:
         typer.echo(f"This file could not be deleted: {_visible(path)}")
+    if done.side_file_kept:
+        typer.echo(
+            "SQLite still holds a copy in its side file. It goes when Voi stops."
+        )
     if done.left_behind:
         raise typer.Exit(code=1)
 
