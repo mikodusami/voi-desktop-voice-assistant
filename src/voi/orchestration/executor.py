@@ -78,6 +78,8 @@ class ExecutorPolicy:
     :ivar attempt_timeout_seconds: Ceiling for one attempt, or ``None`` for the
         task budget only. The smaller of the two applies (ADR-18).
     :ivar counts_as: Another executor's ID, if both share its ``max_concurrent``.
+    :ivar max_tool_calls: How many checked steps a task may take, or ``None`` for the
+        usual number.
     :ivar allowance: Cuts every grant for this executor down to what it needs.
     """
 
@@ -86,3 +88,4 @@ class ExecutorPolicy:
     attempt_timeout_seconds: float | None = None
     allowance: Allowance | None = None
     counts_as: str | None = None
+    max_tool_calls: int | None = None
