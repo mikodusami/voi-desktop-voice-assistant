@@ -15,6 +15,7 @@ Requirements: R04, R07.1, R10.4, R13.1, R13.3.
 """
 
 import difflib
+import heapq
 import os
 import re
 import secrets
@@ -33,8 +34,9 @@ from voi.security import files
 __all__ = ["Entry", "FileMap", "Match", "SearchResult"]
 
 _SKIPPED: Final[frozenset[str]] = frozenset(
-    {"node_modules", "__pycache__", "venv", "Library", "dist", "build", "target"}
+    {"node_modules", "__pycache__", "venv", "library", "dist", "build", "target"}
 )
+"""In lower case, like the endings below. On a Mac, ``library`` opens ``Library``."""
 _BUNDLES: Final[tuple[str, ...]] = (
     ".app",
     ".bundle",
@@ -53,6 +55,7 @@ _SECONDS: Final[float] = 8.0
 _FRESH: Final[float] = 60.0
 _MAX_TICKETS: Final[int] = 500
 _WORD: Final[re.Pattern[str]] = re.compile(r"[^\W_]+")
+_HUMP: Final[re.Pattern[str]] = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _FILLER: Final[frozenset[str]] = frozenset(
     {
         *("a", "an", "and", "in", "my", "of", "on", "the", "to"),
@@ -64,7 +67,7 @@ Kind = Literal["file", "folder", "any"]
 """What to look for."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Entry:
     """One thing on the map. ``project`` marks a folder with a Git repository in it."""
 
@@ -107,8 +110,21 @@ class SearchResult:
 
 def _words(text: str) -> list[str]:
     """Split a name into lower-case words: ``ShopApp_v2`` becomes shop, app, v2."""
-    parted = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
-    return _WORD.findall(parted.casefold().replace("_", " "))
+    return _WORD.findall(_HUMP.sub(" ", text).casefold())
+
+
+def _is_left_out(name: str) -> bool:
+    """Return whether a name is hidden, downloaded stuff or a secret."""
+    return (
+        name.startswith(".")
+        or files.plain_name(name) in _SKIPPED
+        or files.is_protected(name)
+    )
+
+
+def _is_bundle(name: str) -> bool:
+    """Return whether a folder is really one thing, such as an app."""
+    return files.plain_name(name).endswith(_BUNDLES)
 
 
 def _closeness(wanted: str, word: str) -> float:
@@ -150,16 +166,33 @@ class _Wanted:
         return best
 
 
+_Row = tuple[Entry, list[str], list[str]]
+"""An entry, the words of its name and the words of the folders above it."""
+
+
+@dataclass(frozen=True)
+class _Walked:
+    """A finished map. It is replaced as a whole and never changed."""
+
+    rows: tuple[_Row, ...] = ()
+    complete: bool = True
+    made: float | None = None
+
+
 class FileMap:
-    """Searches the allowed places. Its methods block, so call them from a thread."""
+    """Searches the allowed places. Its methods block, so call them from a thread.
+
+    ``redeem`` is the exception: it only looks up a ticket and never waits for a walk.
+    """
 
     def __init__(self, places: Sequence[str]) -> None:
         """Remember the places, as real paths without links."""
         self._places = tuple(places)
+        # Two locks, because a walk takes seconds and a ticket takes no time. Whoever
+        # wants a ticket must never wait for a walk.
+        self._walking = threading.Lock()
         self._lock = threading.Lock()
-        self._entries: tuple[tuple[Entry, list[str], list[str]], ...] = ()
-        self._complete = True
-        self._made: float | None = None
+        self._walked = _Walked()
         self._tickets: OrderedDict[str, Entry] = OrderedDict()
 
     @property
@@ -176,18 +209,18 @@ class FileMap:
         words = _words(query)
         words = [word for word in words if word not in _FILLER] or words
         wanted = [_Wanted(word) for word in words]
+        walked = self._fresh()
+        scored: list[tuple[float, float, Entry]] = []
+        for entry, name, above in walked.rows if wanted else ():
+            if kind != "any" and entry.is_folder != (kind == "folder"):
+                continue
+            score = _score(wanted, entry, name, above)
+            if score > 0:
+                scored.append((score, entry.changed, entry))
+        best = heapq.nlargest(limit, scored, key=lambda found: found[:2])
         with self._lock:
-            self._refresh()
-            scored: list[tuple[float, float, Entry]] = []
-            for entry, name, above in self._entries if wanted else ():
-                if kind != "any" and entry.is_folder != (kind == "folder"):
-                    continue
-                score = _score(wanted, entry, name, above)
-                if score > 0:
-                    scored.append((score, entry.changed, entry))
-            scored.sort(key=lambda found: found[:2], reverse=True)
-            matches = tuple(self._ticket(entry) for _, _, entry in scored[:limit])
-            return SearchResult(matches, self._complete)
+            matches = tuple(self._ticket(entry) for _, _, entry in best)
+        return SearchResult(matches, walked.complete)
 
     def inside(self, ticket: str, limit: int = 40) -> SearchResult | None:
         """Return what is in a folder, newest first, or ``None`` for a bad ticket."""
@@ -205,7 +238,10 @@ class FileMap:
         return SearchResult(matches, len(found) <= limit)
 
     def redeem(self, ticket: str) -> Entry | None:
-        """Return what a ticket stands for, or ``None`` if Voi never printed it."""
+        """Return what a ticket stands for, or ``None`` if Voi never printed it.
+
+        The thing may have moved or changed since. Whoever opens it checks that.
+        """
         with self._lock:
             return self._tickets.get(ticket)
 
@@ -215,23 +251,24 @@ class FileMap:
         It must be a real path, without links, inside the places, and visible on the
         map: nothing hidden, protected or inside a bundle anywhere on the way.
         """
-        if not path.startswith("/") or os.path.realpath(path) != path:
+        if not self.covers(path):
             return None
-        where = Path(path)
-        place = next((p for p in self._places if where.is_relative_to(p)), None)
-        if place is None or place == path:
-            return None
-        parts = where.relative_to(place).parts
-        if any(
-            part.startswith(".") or part in _SKIPPED or part.endswith(_BUNDLES)
-            for part in parts
-        ):
-            return None
-        entry = self._look(path, where.name)
+        entry = self._look(path, Path(path).name)
         if entry is None:
             return None
         with self._lock:
             return self._ticket(entry)
+
+    def covers(self, path: str) -> bool:
+        """Return whether a path is one that the map would show, if it exists."""
+        if not path.startswith("/") or os.path.realpath(path) != path:
+            return False
+        where = Path(path)
+        place = next((p for p in self._places if where.is_relative_to(p)), None)
+        if place is None or place == path:
+            return False
+        parts = where.relative_to(place).parts
+        return not any(_is_left_out(part) or _is_bundle(part) for part in parts)
 
     def project_of(self, path: str) -> Match | None:
         """Return the closest code project that a file belongs to, if it is allowed."""
@@ -241,52 +278,31 @@ class FileMap:
         return None
 
     # ------------------------------------------------------------------
-    # Making the map (the lock is held)
+    # Making the map
     # ------------------------------------------------------------------
 
-    def _refresh(self) -> None:
-        """Walk the places again if the map is older than a minute."""
-        now = time.monotonic()
-        if self._made is not None and now - self._made < _FRESH:
-            return
-        found: dict[str, Entry] = {}
-        self._complete = True
-        deadline = now + _SECONDS
-        for place in self._places:
-            self._walk(place, found, deadline, 0)
-        self._entries = tuple(self._split(entry) for entry in found.values())
-        self._made = time.monotonic()
+    def _fresh(self) -> _Walked:
+        """Return the map, walking the places again if it is older than a minute.
 
-    def _walk(
-        self, folder: str, found: dict[str, Entry], deadline: float, depth: int
-    ) -> None:
-        """Add one folder's contents, then go deeper. Too much to see is admitted."""
-        try:
-            with os.scandir(folder) as listing:
-                names = [item.name for item in listing]
-        except OSError:
-            # Often macOS saying no, for example to Desktop. Not the whole story, then.
-            self._complete = False
-            return
-        for name in names:
-            if len(found) >= _MAX_ENTRIES or time.monotonic() > deadline:
-                self._complete = False
-                return
-            path = f"{folder}/{name}"
-            entry = self._look(path, name)
-            if entry is None or path in found:
-                continue
-            found[path] = entry
-            if entry.is_folder and not name.endswith(_BUNDLES):
-                if depth < _MAX_DEPTH:
-                    self._walk(path, found, deadline, depth + 1)
-                else:
-                    self._complete = False
+        Two searches at once share one walk: the second waits and takes the result.
+        """
+        with self._walking:
+            now = time.monotonic()
+            made = self._walked.made
+            if made is None or now - made >= _FRESH:
+                walk = _Walk(now + _SECONDS)
+                for place in self._places:
+                    if not files.is_protected(place):
+                        walk.enter(place, _words(Path(place).name), 0)
+                self._walked = _Walked(
+                    tuple(walk.found.values()), walk.complete, time.monotonic()
+                )
+            return self._walked
 
     @staticmethod
     def _look(path: str, name: str) -> Entry | None:
         """Return one thing for the map, or ``None`` if it is left out."""
-        if name.startswith(".") or name in _SKIPPED or files.is_protected(path):
+        if _is_left_out(name) or files.is_protected(path):
             return None
         try:
             status = os.lstat(path)
@@ -298,13 +314,6 @@ class FileMap:
             return Entry(path, False, status.st_mtime)
         return None
 
-    def _split(self, entry: Entry) -> tuple[Entry, list[str], list[str]]:
-        """Return an entry with the words of its name and of the folders above it."""
-        path = Path(entry.path)
-        place = next(p for p in self._places if path.is_relative_to(p))
-        above = [Path(place).name, *path.relative_to(place).parts[:-1]]
-        return entry, _words(path.name), _words(" ".join(above))
-
     def _ticket(self, entry: Entry) -> Match:
         """Print a ticket. The oldest ones expire when there are too many."""
         ticket = f"t-{secrets.token_hex(4)}"
@@ -312,6 +321,61 @@ class FileMap:
         while len(self._tickets) > _MAX_TICKETS:
             self._tickets.popitem(last=False)
         return Match(ticket, entry)
+
+
+class _Walk:
+    """One walk through the places. It belongs to one thread."""
+
+    def __init__(self, deadline: float) -> None:
+        """Start with nothing, and stop at the deadline whatever happens."""
+        self._deadline = deadline
+        self.found: dict[str, _Row] = {}
+        self.complete = True
+
+    def enter(self, folder: str, above: list[str], depth: int) -> None:
+        """Add one folder's contents, then go deeper. Too much to see is admitted.
+
+        ``above`` are the words of this folder and the ones above it. Everything in here
+        shares them, so they are worked out once. The folder's own path has been
+        checked, so each thing in it only needs a look at its own name.
+        """
+        try:
+            with os.scandir(folder) as listing:
+                items = list(listing)
+        except OSError:
+            # Often macOS saying no, for example to Desktop. Not the whole story, then.
+            self.complete = False
+            return
+        for item in items:
+            if len(self.found) >= _MAX_ENTRIES or time.monotonic() > self._deadline:
+                self.complete = False
+                return
+            self._add(item, above, depth)
+
+    def _add(self, item: os.DirEntry[str], above: list[str], depth: int) -> None:
+        """Add one thing, unless it is left out or already there."""
+        name, path = item.name, item.path
+        if _is_left_out(name) or path in self.found:
+            return
+        try:
+            is_folder = item.is_dir(follow_symlinks=False)
+            if not is_folder and not item.is_file(follow_symlinks=False):
+                return
+            changed = item.stat(follow_symlinks=False).st_mtime
+        except OSError:
+            return
+        words = _words(name)
+        if not is_folder:
+            self.found[path] = Entry(path, False, changed), words, above
+            return
+        project = os.path.exists(f"{path}/.git")
+        self.found[path] = Entry(path, True, changed, project), words, above
+        if _is_bundle(name):
+            return
+        if depth < _MAX_DEPTH:
+            self.enter(path, [*above, *words], depth + 1)
+        else:
+            self.complete = False
 
 
 def _score(
