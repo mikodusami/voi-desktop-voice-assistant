@@ -7,6 +7,8 @@
 //   Voi --context                     prints the front app's name, without title or document
 //   Voi --menu-test                   clicks through the menu by program
 //   Voi --pictures FOLDER             draws every pill state into PNG files
+//   Voi --show FOLDER                 shows the real windows with made-up work, photographs them
+//                                     (and nothing else on the screen) and ends
 //   Voi --vitals                      prints one reading of the computer's vitals
 //   Voi --engage-stop DATABASE        writes the emergency stop and ends (see Stop.swift)
 //   Voi --focus-test                  shows the pill and checks that focus stays put
@@ -43,6 +45,8 @@ MainActor.assumeIsolated {
         menuTest()
     } else if let folder = value(after: "--pictures") {
         drawPictures(into: folder)
+    } else if let folder = value(after: "--show") {
+        photographWindows(into: folder)
     } else if CommandLine.arguments.contains("--vitals") {
         printVitals()
     } else if CommandLine.arguments.contains("--focus-test") {
@@ -62,7 +66,9 @@ func serve(_ path: String) {
     let dashboard = Dashboard()
     var listeners: [(Bool) -> Void] = []
     let window = ReviewWindow(send: wire.send) { visible in listeners.forEach { $0(visible) } }
-    let menu = MenuIcon(dashboard: dashboard, pill: pill, window: window) { action, on in
+    let map = WorkMap()
+    map.onVisible = { wire.send(["type": "menu", "action": "map", "on": $0]) }
+    let menu = MenuIcon(dashboard: dashboard, pill: pill, window: window, map: map) { action, on in
         wire.send(["type": "menu", "action": action, "on": on])
     }
     // The database lies next to the socket. Nobody sends its path over the line.
@@ -133,6 +139,12 @@ func serve(_ path: String) {
             case "panel":
                 let visible = message["visible"] as? Bool ?? false
                 DispatchQueue.main.async { dashboard.show(visible) }
+            case "map":
+                let jobs = (message["jobs"] as? [[String: Any]] ?? []).map(MapJob.init)
+                DispatchQueue.main.async { map.take(jobs) }
+            case "map_panel":
+                let visible = message["visible"] as? Bool ?? false
+                DispatchQueue.main.async { map.show(visible) }
             case "review":
                 let review = Review(message)
                 DispatchQueue.main.async { window.begin(review) }
@@ -265,6 +277,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let mute = NSMenuItem(title: "", action: #selector(toggleMute), keyEquivalent: "")
     private let wake = NSMenuItem(title: "Listen for Wake Phrase", action: #selector(toggleWake), keyEquivalent: "")
     private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
+    private let work = NSMenuItem(title: "", action: #selector(toggleMap), keyEquivalent: "")
     private let stop = NSMenuItem(title: "STOP All Work", action: #selector(stopEverything), keyEquivalent: "")
     private let changes = NSMenuItem(title: "Review Changes", action: #selector(reviewChanges), keyEquivalent: "")
     private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
@@ -277,12 +290,14 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let dashboard: Dashboard
     private let pill: Pill
     private let window: ReviewWindow
+    private let map: WorkMap
     private var location: LocationPermission!
     private let wish: (String, Bool) -> Void
     var status = (talking: false, muted: false, wake: false) { didSet { refresh() } }
 
-    init(dashboard: Dashboard, pill: Pill, window: ReviewWindow, wish: @escaping (String, Bool) -> Void) {
+    init(dashboard: Dashboard, pill: Pill, window: ReviewWindow, map: WorkMap, wish: @escaping (String, Bool) -> Void) {
         self.wish = wish
+        self.map = map
         self.dashboard = dashboard
         self.pill = pill
         self.window = window
@@ -296,6 +311,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         for entry in [talk, mute, wake] { menu.addItem(entry) }
         menu.addItem(.separator())
         menu.addItem(panel)
+        menu.addItem(work)
         menu.addItem(changes)
         menu.addItem(.separator())
         menu.addItem(stop)
@@ -311,7 +327,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         appearance.submenu = submenu
         menu.addItem(appearance)
         for entry in [place, windowTitles, pictures] { menu.addItem(entry) }
-        for entry in [talk, mute, wake, panel, changes, stop, place, windowTitles, pictures] + lookItems { entry.target = self }
+        for entry in [talk, mute, wake, panel, work, changes, stop, place, windowTitles, pictures] + lookItems { entry.target = self }
         item.menu = menu
         refresh()
     }
@@ -328,6 +344,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         stop.isEnabled = !dashboard.model.stopping.isOn
         stop.title = dashboard.model.stopping.isOn ? "STOP Is Active" : "STOP All Work"
         panel.title = dashboard.isVisible ? "Hide Computer Panel" : "Show Computer Panel"
+        work.title = map.isVisible ? "Hide Work Map" : "Show Work Map"
         place.title = location.label
         windowTitles.title = AXIsProcessTrusted() ? "Window Titles: Allowed" : "Allow Window Titles (Accessibility)..."
         pictures.title = CGPreflightScreenCaptureAccess() ? "Window Pictures: Allowed" : "Allow Window Pictures (Screen Recording)..."
@@ -337,12 +354,14 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         dashboard.setAppearance(looks[look].name)
         pill.setAppearance(looks[look].name)
         window.setAppearance(looks[look].name)
+        map.setAppearance(looks[look].name)
     }
 
     @objc private func toggleTalk() { wish("talk", !status.talking) }
     @objc private func toggleMute() { wish("mute", !status.muted) }
     @objc private func toggleWake() { wish("wake", !status.wake) }
     @objc private func reviewChanges() { wish("review", true) }
+    @objc private func toggleMap() { map.show(!map.isVisible) }
     @objc private func stopEverything() { dashboard.stop() }
     @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
     @objc private func chooseLocation() { location.choose() }
@@ -390,7 +409,7 @@ func printVitals() -> Never {
 @MainActor
 func menuTest() -> Never {
     var wishes: [String] = []
-    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill(), window: ReviewWindow(send: { _ in })) { wishes.append("\($0) \($1)") }
+    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill(), window: ReviewWindow(send: { _ in }), map: WorkMap()) { wishes.append("\($0) \($1)") }
     let start = menu.titles
     check(start.contains("Start Talking") && start.contains("Mute"), "titles at rest")
     menu.click("Start Talking")
@@ -492,6 +511,14 @@ func selfTest() -> Never {
     last.clear()
     check(last.total == 0 && last.from(0).isEmpty, "forgotten")
     check(pieces(of: Data(1...7).dropFirst(2), size: 2) == [Data([3, 4]), Data([5, 6]), Data([7])], "pieces")
+    let job = MapJob(["id": "1", "title": "T", "status": "failed", "steps": [["kind": "read", "place": "a.py", "reported": false], ["kind": "evil"], 5]])
+    check(job.steps.isEmpty && job.look(Ink.of(.light)).word == "Failed", "a map message with nonsense in it")
+    let steps = MapJob(["steps": [["kind": "read", "place": "a.py", "reported": false], ["kind": "evil", "place": ""]]]).steps
+    check(steps.map(\.words) == ["Read a.py", "Step"] && !steps[0].reported && steps[1].reported, "steps in words")
+    for count in 1...6 {
+        let places = (0..<count).map { MapModel.place(of: $0, count: count) }
+        check(Set(places.map { "\($0)" }).count == count && places.allSatisfy { $0.y > 60 && $0.y < 500 }, "\(count) cards, each in its own place")
+    }
     check(WakeMatcher([]) == nil && WakeMatcher([["hey"], []]) == nil, "empty phrases")
 
     var unpacker = Unpacker()
@@ -574,6 +601,17 @@ func drawPictures(into folder: String) -> Never {
             (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
         else { fail("could not draw \(name)") }
     }
+    for (name, scheme, full, chosen) in [("map-light", ColorScheme.light, true, false), ("map-dark", .dark, true, false), ("map-detail", .light, true, true), ("map-empty", .dark, false, false)] {
+        let model = full ? sampleMap() : MapModel()
+        if chosen { model.chosen = "1" }
+        let renderer = ImageRenderer(
+            content: MapView(model: model).padding(16).background(Color.gray).environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+            (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
+        else { fail("could not draw \(name)") }
+    }
     for (name, scheme) in [("review-light", ColorScheme.light), ("review-dark", .dark)] {
         let renderer = ImageRenderer(
             content: ReviewView(model: sampleReview(), forPicture: true).padding(16).background(Color.gray)
@@ -622,6 +660,88 @@ func sampleReview() -> ReviewModel {
     return model
 }
 
+/// Puts every window on the screen for a moment, in light and dark, and lets each one draw
+/// itself into a file. That shows the real size, layout and colours, needs no permission and
+/// sees nothing else on the screen.
+@MainActor
+func photographWindows(into folder: String) {
+    func take(_ name: String, _ window: NSWindow) {
+        guard let view = window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            fail("no picture of \(name)")
+        }
+        view.cacheDisplay(in: view.bounds, to: image)
+        let data = image.representation(using: .png, properties: [:])
+        check((try? data?.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil, "a picture of \(name)")
+    }
+    Task { @MainActor in
+        for (look, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            let pill = Pill()
+            let dashboard = Dashboard()
+            let map = WorkMap()
+            let window = ReviewWindow(send: { _ in })
+            pill.setAppearance(name)
+            dashboard.setAppearance(name)
+            map.setAppearance(name)
+            window.setAppearance(name)
+            pill.show(.listening)
+            dashboard.model.jobs = sampleDashboard().jobs
+            dashboard.model.voice = .listening
+            dashboard.model.microphone = sampleDashboard().microphone
+            dashboard.show(true)
+            try? await Task.sleep(for: .seconds(5))
+            take("real-pill-\(look)", pill.shown)
+            take("real-panel-\(look)", dashboard.shown)
+            dashboard.press = { $0(true) }
+            dashboard.stop()
+            dashboard.model.stopping.take(engaged: true, running: 2)
+            try? await Task.sleep(for: .seconds(0.5))
+            take("real-panel-stopping-\(look)", dashboard.shown)
+            dashboard.show(false)
+            pill.show(nil)
+            map.take(sampleMap().jobs)
+            map.show(true)
+            try? await Task.sleep(for: .seconds(1))
+            take("real-map-\(look)", map.shown)
+            map.model.chosen = "1"
+            try? await Task.sleep(for: .seconds(0.5))
+            take("real-map-detail-\(look)", map.shown)
+            map.show(false)
+            let sample = sampleReview()
+            window.begin(sample.review)
+            window.add(sample.lines.joined(separator: "\n"))
+            window.finish(sample.review.id)
+            try? await Task.sleep(for: .seconds(1))
+            take("real-review-\(look)", window.shown)
+            window.click("close")
+        }
+        print("ok")
+        exit(0)
+    }
+}
+
+/// Made-up work, for pictures only.
+@MainActor
+func sampleMap() -> MapModel {
+    let model = MapModel()
+    let now = Date()
+    func steps(_ list: [(String, String, Bool)]) -> [MapStep] {
+        list.enumerated().map { MapStep(kind: $1.0, place: $1.1, reported: $1.2, at: now - Double((list.count - $0) * 7)) }
+    }
+    model.now = now
+    model.jobs = [
+        MapJob(id: "1", title: "Find out why totals are wrong", worker: "Claude reads", status: "running", since: now - 95, count: 14,
+            steps: steps([("copy", "", false), ("think", "Haiku", false), ("search", "", true), ("read", "src/orders/totals.py", true), ("read", "a/very/long/path/that/does/not/fit/into/the/card/at/all.py", true)])),
+        MapJob(id: "2", title: "Compare three note apps", worker: "Web research", status: "running", since: now - 40, count: 3,
+            steps: steps([("web", "Google Search", false), ("web", "example.com", true)])),
+        MapJob(id: "3", title: "Tests of shop", worker: "Tests", status: "failed", since: now - 12, count: 2,
+            steps: steps([("copy", "", false), ("run", "pytest", false)])),
+        MapJob(id: "4", title: "Tidy up the recipes", worker: "Claude edits", status: "queued", since: now - 5, count: 0, steps: []),
+        MapJob(id: "5", title: "Translate the letter", worker: "Claude edits", status: "completed", since: now - 70, count: 22,
+            steps: steps([("edit", "letter.md", true), ("compare", "", false)])),
+    ]
+    return model
+}
+
 /// Made-up numbers, for pictures only. The real panel never uses them.
 @MainActor
 func sampleDashboard(trouble: Bool = false) -> DashboardModel {
@@ -661,6 +781,11 @@ func focusTest() {
     let dashboard = Dashboard()
     dashboard.show(true)
     var sent: [String] = []
+    let map = WorkMap()
+    var looking: [Bool] = []
+    map.onVisible = { looking.append($0) }
+    map.show(true)
+    map.show(true)
     let window = ReviewWindow(send: { sent.append("\($0["action"]!) \($0["by"]!)") })
     let review = sampleReview().review
     window.begin(review)
@@ -686,6 +811,9 @@ func focusTest() {
             check(!pill.hasKeyboard, "the pill has no keyboard focus")
             check(dashboard.isVisible && !dashboard.hasKeyboard, "the panel is visible without focus")
             check(window.isVisible && !window.hasKeyboard, "the review is visible without focus")
+            check(map.isVisible && !map.hasKeyboard, "the map is visible without focus")
+            map.show(false)
+            check(!map.isVisible && looking == [true, false], "the map says once whether it is seen")
             window.click("close")
             window.hear(.apply, began: 1, ended: 0.5)
             check(!window.isVisible && sent.last == "close button", "a closed review hears nothing")
