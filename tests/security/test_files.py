@@ -298,7 +298,7 @@ def test_failed_close_does_not_lose_the_content(
 
 
 def test_copies_are_private_twins(root: Path) -> None:
-    """Same content, ordinary permissions, and neither notices changes to the other."""
+    """Same content, private permissions, and neither notices changes to the other."""
     source = root / "a"
     source.write_bytes(b"x" * 100_000)
     source.chmod(0o444)
@@ -308,7 +308,7 @@ def test_copies_are_private_twins(root: Path) -> None:
     finally:
         os.chflags(source, 0)
     copied = (root / "b").stat()
-    assert (stat.S_IMODE(copied.st_mode), copied.st_flags) == (0o644, 0)
+    assert (stat.S_IMODE(copied.st_mode), copied.st_flags) == (0o600, 0)
     (root / "b").write_bytes(b"new")
     assert source.read_bytes() == b"x" * 100_000
     with pytest.raises(files.FileAccessError):
@@ -321,6 +321,7 @@ def test_copying_without_clones(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
     (root / "a").write_bytes(b"hello")
     assert files.copy_file(str(root / "a"), str(root / "b")) == 5
     assert (root / "b").read_bytes() == b"hello"
+    assert stat.S_IMODE((root / "b").stat().st_mode) == 0o600
     with pytest.raises(files.FileAccessError, match="could not be written"):
         files.copy_file(str(root / "a"), str(root / "b"))
     monkeypatch.setattr(files, "MAX_FILE_BYTES", 4)
@@ -373,3 +374,18 @@ def test_the_true_spelling(root: Path) -> None:
         assert files.true_path(spelled) == f"{real}/Project"
     assert files.true_path(f"{real}/project/notes.MD") == f"{real}/Project/Notes.md"
     assert files.true_path(f"{real}/gone/Away") == f"{real}/gone/Away"
+
+
+def test_a_folder_that_cannot_be_read_is_said(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listing a folder the Mac will not show is a refusal, not a crash."""
+    (root / "a").touch()
+
+    def refuse(_where: object) -> None:
+        """Be a folder without permission to read."""
+        raise PermissionError("no")
+
+    monkeypatch.setattr(os, "scandir", refuse)
+    with pytest.raises(files.FileAccessError, match="could not be read"):
+        files.list_directory(str(root))
