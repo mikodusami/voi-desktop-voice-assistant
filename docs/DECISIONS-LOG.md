@@ -2510,6 +2510,55 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; probes and test output.
 
+### D-083: T19 built: Voi does (almost) anything
+
+- **Timestamp (UTC):** recorded 2026-12-03T18:20:48Z (`date -u`)
+- **Task/step:** T19, branch `feat/t19-anything`
+- **Status:** Built as approved in D-075 (Part 1 and the rule "any command, only inside the
+  room"), with Part 2. Part 3, acting on the Mac, needs its own design. Waiting for the
+  developer's own test.
+- **Decisions made while building:**
+  1. A general worker, `do_work`: the editing Claude plus a workbench of Voi's tools over the
+     door from T17. With a folder it ends in the review; without one, its files are saved in
+     Voi's results. The voice instruction now says to use the most general function instead of
+     refusing an unusual request.
+  2. `run_command` runs any shell command behind the code wall: a copy, a scratch folder
+     outside Claude's own home, installed programs readable, the data folders of installed
+     services closed, no network, ten minutes. Each command is checked by the permission
+     engine and counted; such jobs may take 300 steps.
+  3. Web questions go through Voi to Google, at most five a job, with sources, paid from the
+     monthly limit like research.
+  4. Documents: Word, RTF, OpenDocument and PDF through the Swift app, Excel and PowerPoint
+     through a small program of Voi's, each on a copy of one file in the room. The PDF reader
+     needs one macOS service, which cannot open apps. Pictures and scans are not read in the
+     room, because Apple's text recognition wants the neural chip's driver; Claude can look at
+     them in a job. The voice can now read documents too.
+  5. Tests of any project: Voi proposes a command, the user decides with a click, and it is
+     remembered in `[testing] commands`. `voi test-command` does the same. A command with
+     invisible characters is refused, so that what is shown is what is saved.
+  6. Big folders are copied in part, nearest to the top first, and everybody is told. Edits on a
+     part are not tested.
+  7. Generated folders such as `node_modules` and `target` are thrown out before changes are
+     compared.
+  8. Jobs with Voi's tools no longer use `--bare`, which silently removed Write. They use
+     `--setting-sources ""`, `--disable-slash-commands`, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`,
+     `--restricted` and Voi's own system prompt. Instructions planted in eleven known places,
+     settings, a hook and a tool server were all ignored; with the protections off, five of them
+     reached Claude, which proves the test.
+  9. The wake phrase can be listened for in another language (`[audio] wake_language`). "Apply
+     it" stays English.
+- **Evidence:** 1,545 tests and 48 free Mac tests pass, 90% coverage in the normal run, which
+  leaves out the code that needs a real Chrome. 23 escape attempts from the workbench failed,
+  among them keys, other apps, the network, other programs, home files and copied tools.
+- **Not tested:** a real billed job, real documents of the developer, other languages, and
+  long-running builds.
+- **Affected files:** `src/voi/agents/` (handyman, claude, editor, sandbox, workspace),
+  `src/voi/execution/` (toolbox, documents, office, suite, research), `src/voi/cli/`
+  (project_commands, app), `src/voi/conversation/`, `src/voi/runtime/`, `src/voi/config.py`,
+  `src/voi/voice/`, `macos/Sources/` (Document, Ears, main), tests and documents
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; probes and test output.
+
 ---
 
 ## Open items
