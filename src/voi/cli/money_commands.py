@@ -9,8 +9,9 @@ Requirements: R14.3, R19.3, R19.4, R19.5.
 """
 
 import asyncio
+import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Final
 
 import typer
 
@@ -21,10 +22,35 @@ from voi.security import files
 
 __all__ = ["monthly_limit", "register"]
 
+_MOST: Final[float] = 100_000.0
+"""The most that the settings accept as a monthly limit."""
+
+
+_Seen = tuple[str, tuple[int, int, int, int] | None]
+_last: tuple[_Seen, float | None] | None = None
+
 
 def monthly_limit() -> float | None:
-    """Read the limit from the settings file, right now. Raises ``ConfigError``."""
-    return config.load_settings(config.default_config_path(Path.home())).models.limit
+    """Read the limit from the settings file, right now. Raises ``ConfigError``.
+
+    The panel asks often, so an unchanged file is not read again. "Unchanged" means the
+    same file, size and times, and Voi replaces the whole file when it saves.
+    """
+    global _last
+    path = config.default_config_path(Path.home())
+    try:
+        status = os.stat(path)
+        mark = (status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+        seen: _Seen | None = (str(path), mark)
+    except OSError:
+        # Missing or unreadable: the proper way decides what that means.
+        seen = None
+    kept = _last
+    if seen is not None and kept is not None and kept[0] == seen:
+        return kept[1]
+    limit = config.load_settings(path).models.limit
+    _last = None if seen is None else (seen, limit)
+    return limit
 
 
 def costs() -> None:
@@ -78,10 +104,15 @@ def spending_limit(
             typer.echo("There is no monthly limit now.")
             return
         dollars = float(amount.strip().lstrip("$"))
-        settings_file.save_setting(path, "models", "monthly_limit_usd", dollars)
-        settings_file.save_setting(path, "models", "limit_enabled", True)
+        if not 0 <= dollars <= _MOST:  # Also false for "nan".
+            raise ValueError
+        settings_file.save_settings(
+            path, "models", {"monthly_limit_usd": dollars, "limit_enabled": True}
+        )
     except ValueError:
-        typer.echo("Nothing was changed: give an amount such as 20, or off.")
+        typer.echo(
+            "Nothing was changed: give an amount from 0 to 100000, such as 20, or off."
+        )
         raise typer.Exit(code=2) from None
     except (config.ConfigError, files.FileAccessError) as error:
         typer.echo(f"Nothing was changed: {error}")
