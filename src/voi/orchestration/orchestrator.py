@@ -411,6 +411,7 @@ class Orchestrator:
                 folder=payload.folder,
                 context=payload.context,
                 continues=payload.continues,
+                needs=payload.needs,
                 budget=ExecutionBudget(
                     max_duration_seconds=self._settings.default_task_timeout_seconds
                 ),
