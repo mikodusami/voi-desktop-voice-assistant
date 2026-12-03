@@ -19,23 +19,36 @@ let maximumMessage = 64 * 1024
 
 /// Takes bytes as they arrive and hands back whole messages.
 struct Unpacker {
-    private var buffer = Data()
+    private var buffer: [UInt8] = []
 
     /// Returns nil if the other side is talking nonsense. Hang up in that case.
     mutating func feed(_ data: Data) -> [(Kind, Data)]? {
-        buffer.append(data)
+        buffer.append(contentsOf: data)
         var messages: [(Kind, Data)] = []
-        while buffer.count >= 5 {
-            let head = [UInt8](buffer.prefix(5))
-            let length = head[0..<4].reduce(0) { $0 << 8 | Int($1) }
-            guard length <= maximumMessage, let kind = Kind(rawValue: head[4]) else { return nil }
-            guard buffer.count >= 5 + length else { break }
-            messages.append((kind, Data(buffer.dropFirst(5).prefix(length))))
-            buffer = Data(buffer.dropFirst(5 + length))
+        // A place marker moves along, and what was read is thrown away once at the end.
+        var place = 0
+        while buffer.count - place >= 5 {
+            let length = buffer[place..<place + 4].reduce(0) { $0 << 8 | Int($1) }
+            guard length <= maximumMessage, let kind = Kind(rawValue: buffer[place + 4]) else { return nil }
+            guard buffer.count - place >= 5 + length else { break }
+            messages.append((kind, Data(buffer[place + 5..<place + 5 + length])))
+            place += 5 + length
         }
+        buffer.removeFirst(place)
         return messages
     }
 }
+
+/// Cuts data into pieces without copying what is left over and over.
+func pieces(of data: Data, size: Int) -> [Data] {
+    stride(from: 0, to: data.count, by: size).map { start in
+        data.subdata(in: data.startIndex + start..<data.startIndex + min(start + size, data.count))
+    }
+}
+
+/// Ends the app from any thread, at once. The polite `exit` runs clean-up code while the
+/// sound and window threads are still working, and that can crash.
+func quit() -> Never { _exit(0) }
 
 func pack(_ kind: Kind, _ content: Data) -> Data {
     let length = UInt32(content.count).bigEndian
@@ -74,40 +87,39 @@ final class Wire: @unchecked Sendable {
     }
 
     func send(_ object: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        // Without this question, a number like "not a number" would crash the app.
+        guard JSONSerialization.isValidJSONObject(object), let data = try? JSONSerialization.data(withJSONObject: object),
+            data.count <= maximumMessage
+        else { return }
         send(.json, data)
     }
 
     func send(audio: Data) {
         // Pieces of one second at most, well below the message limit.
-        var rest = audio
-        while !rest.isEmpty {
-            send(.audio, Data(rest.prefix(32_000)))
-            rest = Data(rest.dropFirst(32_000))
-        }
+        for piece in pieces(of: audio, size: 32_000) { send(.audio, piece) }
     }
 
     func send(picture: Data) {
-        var rest = picture
-        while !rest.isEmpty {
-            send(.image, Data(rest.prefix(60_000)))
-            rest = Data(rest.dropFirst(60_000))
-        }
+        for piece in pieces(of: picture, size: 60_000) { send(.image, piece) }
     }
 
     private func send(_ kind: Kind, _ content: Data) {
         let message = pack(kind, content)
         writing.async { [descriptor] in
-            var rest = message
-            while !rest.isEmpty {
-                let sent = rest.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
-                guard sent > 0 else { exit(0) }
-                rest = Data(rest.dropFirst(sent))
+            message.withUnsafeBytes { bytes in
+                var done = 0
+                while done < bytes.count {
+                    let sent = write(descriptor, bytes.baseAddress! + done, bytes.count - done)
+                    if sent < 0 && errno == EINTR { continue }  // Interrupted, not broken.
+                    guard sent > 0 else { quit() }
+                    done += sent
+                }
             }
         }
     }
 
     /// Reads until the line drops or goes silent for ten seconds, then quits the app.
+    /// `handle` must never wait for anything: while it does, nobody reads.
     func listen(_ handle: @escaping ([String: Any]) -> Void) {
         Thread.detachNewThread { [descriptor] in
             var patience = timeval(tv_sec: 10, tv_usec: 0)
@@ -116,10 +128,11 @@ final class Wire: @unchecked Sendable {
             var chunk = [UInt8](repeating: 0, count: 16_384)
             while true {
                 let count = read(descriptor, &chunk, chunk.count)
-                guard count > 0, let messages = unpacker.feed(Data(chunk[0..<count])) else { exit(0) }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0, let messages = unpacker.feed(Data(chunk[0..<count])) else { quit() }
                 for (kind, content) in messages where kind == .json {
                     guard let object = try? JSONSerialization.jsonObject(with: content) as? [String: Any]
-                    else { exit(0) }
+                    else { quit() }
                     handle(object)
                 }
             }
