@@ -11,6 +11,7 @@ import pytest_asyncio
 from fake_voice import eventually
 
 from voi.execution import changes
+from voi.ipc import protocol
 from voi.memory import state_store
 from voi.runtime import review
 from voi.security import engine
@@ -191,6 +192,33 @@ async def test_voice_cannot_approve_what_does_not_fit(desk: Desk) -> None:
     assert desk.content == "old\n"
 
 
+async def test_voice_cannot_approve_when_file_list_is_truncated(desk: Desk) -> None:
+    """More than 60 files omits names from the window, so speech must not count."""
+    before, after = (desk.base / f"{uuid4()}" for _ in range(2))
+    before.mkdir()
+    after.mkdir()
+    for number in range(65):
+        (after / f"f{number}.txt").write_text("x\n")
+    found_files, refused, contents = changes.compare(before, after)
+    made = changes.ChangeSet(
+        id=uuid4(),
+        title="Many",
+        folder=str(desk.project),
+        files=found_files,
+        refused=refused,
+        tests="The tests passed.",
+        tests_passed=True,
+        created_at=datetime.now(UTC),
+    )
+    desk.changes.save(made, contents)
+    await desk.reviewer.open(made.id)
+    head, _ = desk.shown[-1]
+    assert head["can_hear"] is False
+    assert any("Not everything fits" in line for line in head["warnings"])
+    await desk.press("apply", made, SPOKEN)
+    assert desk.state(made.id) == "waiting"
+
+
 async def test_standing_approval_is_for_buttons_to_set(desk: Desk) -> None:
     """Not for speech. Taking it back works at once."""
     found = desk.propose()
@@ -208,6 +236,75 @@ async def test_standing_approval_is_for_buttons_to_set(desk: Desk) -> None:
     await desk.press("ask", later)
     assert await desk.reviewer.settle(later) is False
     assert desk.content == "new\n"
+
+
+async def test_standing_approval_goes_past_the_engine(
+    desk: Desk, store: state_store.StateStore
+) -> None:
+    """Not outside your places, and not during an emergency stop. Both are recorded.
+
+    Taking one back always works, because it only removes power.
+    """
+    found = desk.propose()
+    elsewhere = desk.propose(folder="/somewhere/else")
+    await desk.reviewer.open(elsewhere.id)
+    await desk.press("always", elsewhere)
+    assert desk.arranged == set()
+    await desk.reviewer.open(found.id)
+    await desk.press("always", found)
+    assert desk.arranged == {str(desk.project)}
+    await desk.permissions.engage_emergency()
+    await desk.press("ask", found)
+    assert desk.arranged == set()
+    await desk.press("always", found)
+    assert desk.arranged == set()
+    async with store.connection.execute(
+        "SELECT tool, decision FROM audit_log WHERE action = 'arrange'"
+    ) as rows:
+        assert [tuple(row) for row in await rows.fetchall()] == [
+            ("changes.always", "deny"),
+            ("changes.always", "allow"),
+            ("changes.ask", "allow"),
+            ("changes.always", "deny"),
+        ]
+
+
+async def test_the_window_always_gets_a_message_that_fits(desk: Desk) -> None:
+    """Sixty long names in a non-Latin script used to be too big for the line."""
+    before, after = (desk.base / f"{uuid4()}" for _ in range(2))
+    before.mkdir()
+    place = after / ("\u754c" * 80) / ("\u754c" * 80)
+    place.mkdir(parents=True)
+    for number in range(60):
+        (place / f"{number}{chr(0x1F600) * 30}").write_text("x\n")
+    found, refused, contents = changes.compare(before, after)
+    made = changes.ChangeSet(
+        id=uuid4(),
+        title="\u754c" * 200,
+        folder=str(desk.project),
+        files=found,
+        refused=refused,
+        created_at=datetime.now(UTC),
+    )
+    desk.changes.save(made, contents)
+    await desk.reviewer.open(made.id)
+    head, text = desk.shown[-1]
+    protocol.pack({"type": "review", **head})
+    protocol.pack({"type": "review_text", "text": text[:5000]})
+    assert head["total"] == 60
+    if len(head["files"]) < 60:
+        assert head["can_hear"] is False
+
+
+async def test_two_answers_at_once_are_one_after_the_other(desk: Desk) -> None:
+    """Apply and discard in the same moment: exactly one of them wins."""
+    found = desk.propose()
+    await desk.reviewer.open(found.id)
+    for action in ("apply", "discard"):
+        desk.reviewer.hear(action, str(found.id), found.digest, None)
+    await desk.reviewer.finish()
+    assert desk.state(found.id) in {"applied", "discarded"}
+    assert (desk.content == "new\n") is (desk.state(found.id) == "applied")
 
 
 async def test_standing_approval_never_covers_odd_changes(desk: Desk) -> None:
