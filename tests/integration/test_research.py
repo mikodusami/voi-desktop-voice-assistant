@@ -113,6 +113,25 @@ async def test_report_has_numbered_receipts(desk: Desk) -> None:
     assert "Nobody has checked" in (result.verification or "")
 
 
+async def test_only_https_sources_become_links(desk: Desk) -> None:
+    """A script or file address among good sources keeps its number, not its link."""
+    odd = (
+        research.Source("Click", "javascript:alert(1)"),
+        research.Source("Disk", "file:///etc/passwd"),
+        research.Source("Broken", "https://[::1"),
+    )
+    result = await desk.run(
+        research.Findings("Yes.", (*GOOD.sources, *odd), support=((4, (2,)),))
+    )
+    report = _read(result)
+    assert "Yes.[3]" in report
+    assert "3. Click (left out: not an https address)" in report
+    assert "4. Disk (left out" in report
+    assert "5. Broken (left out" in report
+    assert "javascript:" not in report
+    assert "file:" not in report
+
+
 @pytest.mark.parametrize(
     "found",
     [
