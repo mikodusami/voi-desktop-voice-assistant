@@ -144,7 +144,7 @@ def load_instruction(
     personality on a Friday night.
     """
     pages = ["instruction", "can_look" if can_look else "cannot_look"]
-    order = ("claude", "claude_edit", "tests", "research")
+    order = ("claude", "claude_edit", "tests", "research", "browser")
     pages += [f"can_{name}" for name in order if name in workers]
     if can_see:
         pages.append("can_see")
@@ -171,6 +171,7 @@ _WORKERS: Final[Mapping[str, str]] = {
     "claude_edit": "Claude edits",
     "tests": "Tests",
     "research": "Web research",
+    "browser": "Browser",
 }
 """What the map calls the workers. Others are simply called "Worker"."""
 
@@ -363,6 +364,8 @@ class Foreground:
                 case "map":
                     # The app says whether anybody is looking. Nobody? No work for it.
                     self._map_open = self._map_old = on
+                case "browser" if self._tasks is not None:
+                    self._show(await self._tasks.open_browser())
                 case "talk" if on != (session is not None):
                     await self._toggle_conversation()
                 case "mute" if on != (session.is_muted if session else self._deaf):
