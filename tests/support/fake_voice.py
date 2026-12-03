@@ -54,6 +54,7 @@ class FakeConnection:
         """Create an open connection."""
         self.audio: list[bytes] = []
         self.pictures: list[bytes] = []
+        self.notes: list[str] = []
         self.responses: list[tuple[str, Mapping[str, Any]]] = []
         self.ended_audio = 0
         self.closed = False
@@ -77,6 +78,10 @@ class FakeConnection:
     async def send_picture(self, jpeg: bytes) -> None:
         """Record a picture."""
         self.pictures.append(jpeg)
+
+    async def send_note(self, text: str) -> None:
+        """Record a live update note."""
+        self.notes.append(text)
 
     async def send_tool_response(
         self, call: ToolCall, response: Mapping[str, Any]
