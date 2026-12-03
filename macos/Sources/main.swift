@@ -1,8 +1,10 @@
 // Voi's ears and face. Python is the brain.
 //
 //   Voi --socket PATH                 normal use, started by `voi start`
-//   Voi --socket PATH --file AUDIO    hears a file instead of the microphone (tests)
+//   Voi --socket PATH --file AUDIO    hears a file instead of the microphone (tests), and
+//                                     with --locked behaves as if the screen were locked
 //   Voi --self-test                   checks the parts that need no hardware
+//   Voi --context                     prints the front app's name, without title or document
 //   Voi --menu-test                   clicks through the menu by program
 //   Voi --pictures FOLDER             draws every pill state into PNG files
 //   Voi --vitals                      prints one reading of the computer's vitals
@@ -29,6 +31,9 @@ MainActor.assumeIsolated {
 
     if CommandLine.arguments.contains("--self-test") {
         selfTest()
+    } else if CommandLine.arguments.contains("--context") {
+        print(String(decoding: try! JSONSerialization.data(withJSONObject: frontContext().filter { $0.key != "title" && $0.key != "document" }), as: UTF8.self))
+        exit(0)
     } else if CommandLine.arguments.contains("--menu-test") {
         menuTest()
     } else if let folder = value(after: "--pictures") {
@@ -62,6 +67,15 @@ func serve(_ path: String) {
             return Microphone(name: name)
         })
 
+    let center = DistributedNotificationCenter.default()
+    for (name, on) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+        center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in ears.setLocked(on) }
+    }
+    // Voi may also be started while the screen is already locked.
+    let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+    let alreadyLocked = session?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    ears.setLocked(CommandLine.arguments.contains("--locked") || (file == nil && alreadyLocked))
+
     func listen() {
         wire.listen { message in
             switch message["type"] as? String {
@@ -92,6 +106,25 @@ func serve(_ path: String) {
                 let muted = message["muted"] as? Bool ?? false
                 let wake = message["wake"] as? Bool ?? false
                 DispatchQueue.main.async { menu.status = (talking, muted, wake) }
+            case "context":
+                let id = message["id"] as? Int ?? 0
+                DispatchQueue.global(qos: .userInitiated).async {
+                    wire.send(["type": "answer", "id": id, "answer": frontContext()])
+                }
+            case "picture":
+                let id = message["id"] as? Int ?? 0
+                let refused = message["refuse"] as? [String] ?? []
+                Task {
+                    do {
+                        let picture = try await frontPicture(refusing: refused)
+                        wire.send(["type": "drawing", "id": id])
+                        wire.send(picture: picture.data)
+                        wire.send(["type": "answer", "id": id, "answer": ["app": picture.app, "size": picture.data.count]])
+                    } catch {
+                        let text = (error as? Problem)?.text ?? "The picture could not be taken."
+                        wire.send(["type": "answer", "id": id, "answer": ["problem": text]])
+                    }
+                }
             case "vitals":
                 // Only when somebody asked Voi about the computer.
                 DispatchQueue.global(qos: .utility).async { wire.send(["type": "vitals", "vitals": measure()]) }
@@ -138,6 +171,8 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let wake = NSMenuItem(title: "Listen for Wake Phrase", action: #selector(toggleWake), keyEquivalent: "")
     private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
     private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
+    private let windowTitles = NSMenuItem(title: "", action: #selector(allowTitles), keyEquivalent: "")
+    private let pictures = NSMenuItem(title: "", action: #selector(allowPictures), keyEquivalent: "")
     private let looks: [(title: String, key: String, name: NSAppearance.Name?)] = [
         ("Same as Mac", "auto", nil), ("Light", "light", .aqua), ("Dark", "dark", .darkAqua),
     ]
@@ -173,8 +208,8 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         let appearance = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
         appearance.submenu = submenu
         menu.addItem(appearance)
-        menu.addItem(place)
-        for entry in [talk, mute, wake, panel, place] + lookItems { entry.target = self }
+        for entry in [place, windowTitles, pictures] { menu.addItem(entry) }
+        for entry in [talk, mute, wake, panel, place, windowTitles, pictures] + lookItems { entry.target = self }
         item.menu = menu
         refresh()
     }
@@ -190,6 +225,8 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         wake.state = status.wake ? .on : .off
         panel.title = dashboard.isVisible ? "Hide Computer Panel" : "Show Computer Panel"
         place.title = location.label
+        windowTitles.title = AXIsProcessTrusted() ? "Window Titles: Allowed" : "Allow Window Titles (Accessibility)..."
+        pictures.title = CGPreflightScreenCaptureAccess() ? "Window Pictures: Allowed" : "Allow Window Pictures (Screen Recording)..."
         let chosen = UserDefaults.standard.string(forKey: "appearance") ?? "auto"
         let look = looks.firstIndex { $0.key == chosen } ?? 0
         for entry in lookItems { entry.state = entry.tag == look ? .on : .off }
@@ -202,6 +239,11 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     @objc private func toggleWake() { wish("wake", !status.wake) }
     @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
     @objc private func chooseLocation() { location.choose() }
+    @objc private func allowTitles() {
+        // Shows macOS's own question. Saying yes happens in System Settings.
+        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+    @objc private func allowPictures() { CGRequestScreenCaptureAccess() }
     @objc private func chooseLook(_ sender: NSMenuItem) {
         UserDefaults.standard.set(looks[sender.tag].key, forKey: "appearance")
         refresh()
@@ -282,6 +324,8 @@ func selfTest() -> Never {
     check(heard("hey") == nil, "half a phrase")
     check(heard("") == nil, "silence")
     check(heard("hey - voi") == 2, "loose punctuation")
+    check(isRefused("com.1password.mac", ["com.1password"]) && isRefused("COM.APPLE.PASSWORDS", ["com.apple.Passwords"]), "refused apps")
+    check(!isRefused("com.apple.Safari", ["com.apple.Passwords"]), "ordinary apps")
     check(percent(nil) == "n/a" && size(nil) == "n/a", "unknown stays unknown")
     check(size(999) == "999 B" && size(2_400_000) == "2.4 MB" && size(994e9) == "994 GB", "sizes")
     check(duration(59) == "59s" && duration(3661) == "1h 1m" && duration(-5) == "0s", "durations")
