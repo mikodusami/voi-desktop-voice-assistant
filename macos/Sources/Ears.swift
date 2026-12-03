@@ -59,6 +59,8 @@ final class Ears: @unchecked Sendable {
     private let makeSource: (String) -> SoundSource
 
     private var device = "default"
+    /// For the wake phrase only. "Apply it" is always listened for in English.
+    private var language = "en_US"
     private var matcher: WakeMatcher?
     private var standby = false
     /// While the screen is locked, whoever is talking may not be the owner of this Mac.
@@ -94,8 +96,12 @@ final class Ears: @unchecked Sendable {
     }
 
     /// `words` nil means: stop waiting for the phrase.
-    func setStandby(words: [[String]]?, device: String) {
+    func setStandby(words: [[String]]?, device: String, language: String = "en_US") {
         queue.async { [self] in
+            if language != self.language {
+                self.language = language
+                stopRecognising()
+            }
             if device != self.device {
                 self.device = device
                 closeSource()
@@ -259,6 +265,7 @@ final class Ears: @unchecked Sendable {
     private func startRecognising() {
         recent.clear()
         recogniser = Recogniser(
+            language: language,
             heard: { [weak self] who, words, _ in self?.queue.async { self?.heard(words, from: who) } },
             failed: { [weak self] who, text in
                 self?.queue.async {
@@ -353,14 +360,15 @@ final class Recogniser: @unchecked Sendable {
     /// Replaced now and then, so that a whole day of standby does not pile up in memory.
     var isOld: Bool { started.duration(to: .now) > .seconds(600) }
 
-    init(heard: @escaping (Recogniser, [HeardWord], Bool) -> Void, failed: @escaping (Recogniser, String) -> Void) {
+    init(
+        language: String = "en_US", heard: @escaping (Recogniser, [HeardWord], Bool) -> Void, failed: @escaping (Recogniser, String) -> Void) {
         // If recognition falls behind, audio is lost, and then its clock is wrong. `feed`
         // notices, and the recogniser is replaced by a fresh one.
         let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(100))
         self.input = input
         work = Task { [self] in
             do {
-                try await run(stream) { heard(self, $0, $1) }
+                try await run(stream, language) { heard(self, $0, $1) }
             } catch is CancellationError {
             } catch {
                 failed(self, (error as? Problem)?.text ?? "Speech recognition stopped working.")
@@ -379,11 +387,11 @@ final class Recogniser: @unchecked Sendable {
         work?.cancel()
     }
 
-    private func run(_ stream: AsyncStream<AnalyzerInput>, heard: @escaping ([HeardWord], Bool) -> Void) async throws {
-        let locale = Locale(identifier: "en_US")
+    private func run(_ stream: AsyncStream<AnalyzerInput>, _ language: String, heard: @escaping ([HeardWord], Bool) -> Void) async throws {
+        let locale = Locale(identifier: language)
         guard SpeechTranscriber.isAvailable,
             await SpeechTranscriber.installedLocales.contains(where: { $0.identifier == locale.identifier })
-        else { throw Problem(text: "The on-device English (US) speech model is not installed.") }
+        else { throw Problem(text: "The on-device speech model for \(language) is not installed.") }
         let transcriber = SpeechTranscriber(
             locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
             attributeOptions: [.audioTimeRange])
