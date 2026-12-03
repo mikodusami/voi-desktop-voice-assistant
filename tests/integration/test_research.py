@@ -12,9 +12,10 @@ from google.genai import types
 from pydantic import SecretStr
 from store_builders import CORRELATION, make_attempt, make_task
 
+from voi import config
 from voi.core import models
 from voi.execution import research
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.orchestration import executor
 from voi.security import engine
 from voi.security import models as security_models
@@ -43,6 +44,8 @@ class Desk:
         self.reports = reports
         self.token = executor.CancellationToken()
         self.questions: list[str] = []
+        self.limit = 20.0
+        self.book = ledger.Ledger(store, lambda: self.limit)
         self.permissions = engine.PermissionEngine(
             store,
             security_models.GrantTemplate(
@@ -75,7 +78,11 @@ class Desk:
             return answer if isinstance(answer, research.Findings) else await answer()
 
         return await research.Researcher(
-            lambda: self.permissions, self.reports, search
+            lambda: self.permissions,
+            self.reports,
+            search,
+            self.book,
+            config.ModelSettings(),
         ).execute(task, attempt, self.token)
 
 
@@ -257,3 +264,30 @@ async def test_redirects_are_resolved_at_google_only(
     )
     assert found(b"HTTP/1.1 302 x\r\nLocation: http://127.0.0.1/\r\n\r\n") is None
     assert found(b"HTTP/1.1 200 x\r\n\r\n") is None
+
+
+@pytest.mark.asyncio
+async def test_costs_come_from_googles_numbers(desk: Desk) -> None:
+    """Counted if Google counted, held back if not, free if Google refused."""
+    sources = (research.Source("a", "https://a.example"),)
+    found = research.Findings(
+        "Yes.", sources, searches=("x",), read=100_000, written=10_000
+    )
+    await desk.run(found)
+    month = await desk.book.month()
+    assert month.known == pytest.approx(0.15 + 0.075 + 0.014)
+
+    await desk.run(research.Findings("Yes.", sources))
+    assert (await desk.book.month()).held == pytest.approx(0.25)
+
+    async def refuse() -> research.Findings:
+        """Be refused."""
+        raise research.ResearchError("no", free=True)
+
+    await desk.run(refuse)
+    assert (await desk.book.month()).held == pytest.approx(0.25)
+
+    desk.limit = 0.5
+    asked = len(desk.questions)
+    assert "monthly limit" in ((await desk.run(found)).error or "")
+    assert len(desk.questions) == asked
