@@ -85,6 +85,7 @@ _UNFINISHED: Final[frozenset[TaskStatus]] = frozenset(
 )
 
 _MAX_CONSTRAINTS: Final[int] = 50
+_MOST_UNREADABLE: Final[int] = 8
 
 
 class CommandResult(Record):
@@ -285,14 +286,25 @@ class Orchestrator:
         neither the voice connection nor a reply from this process. Run this
         until shutdown.
 
+        A latch that cannot be read is not a pressed button. New work is refused anyway
+        while it cannot be read. If that goes on for a while, running work is told to
+        stop too, but nothing is latched: when the database is back, Voi is back.
+
         :param interval_seconds: How often the latch is read.
         """
         handled = False
+        unreadable = 0
         while True:
-            engaged = await self._permissions.emergency_engaged()
+            engaged = await self._permissions.read_latch()
+            unreadable = unreadable + 1 if engaged is None else 0
+            if unreadable == _MOST_UNREADABLE:
+                _log.error("the emergency latch stays unreadable; stopping work")
+                for execution in self._executions.values():
+                    execution.token.cancel()
             if engaged and not handled:
                 await self.emergency_stop()
-            handled = engaged
+            if engaged is not None:
+                handled = engaged
             await asyncio.sleep(interval_seconds)
 
     async def shutdown(self) -> None:
@@ -429,7 +441,8 @@ class Orchestrator:
 
         The original objective is kept and the instruction is added to its
         constraints. A live task moves to ``CANCELLING`` with a pending
-        redirect; the new revision is queued once the stop is verified.
+        redirect; the new revision is queued once the stop is verified. A failed
+        task is queued again, under the same conditions as a retry.
 
         :param tx: The command's transaction.
         :param task: The stored task.
@@ -451,6 +464,10 @@ class Orchestrator:
             TaskStatus.BLOCKED,
         }:
             changes |= {"status": TaskStatus.CANCELLING, "redirect_pending": True}
+        elif task.status is TaskStatus.FAILED:
+            if (reason := await self._no_restart(tx, task)) is not None:
+                return _refuse(reason, task)
+            changes["status"] = TaskStatus.QUEUED
         return _accept(await tx.update_task(task, **changes))
 
     async def _cancel(self, tx: Transaction, task: Task) -> CommandResult:
@@ -508,13 +525,21 @@ class Orchestrator:
             return _refuse(f"a {task.status} task cannot be retried", task)
         if task.active_attempt_id is not None:
             return _refuse("its execution has not been verified as stopped", task)
-        if await self._permissions.grant_seconds_left(tx, task) <= 0:
-            return _refuse("its permission has expired or was revoked", task)
-        if _remaining_seconds(task, await tx.list_attempts(task.id)) <= 0:
-            return _refuse("the task's time budget is used up", task)
-        if not await self._has_room(tx):
-            return _refuse("the task queue is full", task)
+        if (reason := await self._no_restart(tx, task)) is not None:
+            return _refuse(reason, task)
         return _accept(await tx.update_task(task, status=TaskStatus.QUEUED))
+
+    async def _no_restart(self, tx: Transaction, task: Task) -> str | None:
+        """Return why a task that has ended cannot be queued again, or ``None``."""
+        if task.executor_id not in self._executors:
+            return "whoever did this kind of work is not available now"
+        if await self._permissions.grant_seconds_left(tx, task) <= 0:
+            return "its permission has expired or was revoked"
+        if _remaining_seconds(task, await tx.list_attempts(task.id)) <= 0:
+            return "the task's time budget is used up"
+        if not await self._has_room(tx):
+            return "the task queue is full"
+        return None
 
     async def _has_room(self, tx: Transaction) -> bool:
         """Return whether one more task can start now or wait in the queue.
@@ -569,14 +594,13 @@ class Orchestrator:
             )
             for task in queue:
                 policy = self._executors.get(task.executor_id or "")
-                if policy is None or (
-                    policy.max_concurrent is not None
+                if (
+                    policy is not None
+                    and policy.max_concurrent is not None
                     and in_use[self._group(task.executor_id)] >= policy.max_concurrent
                 ):
                     continue
                 authority = await self._permissions.grant_seconds_left(tx, task)
-                if authority <= 0:
-                    continue
                 previous = await tx.list_attempts(task.id)
                 attempt = ExecutionAttempt(
                     id=uuid4(),
@@ -587,11 +611,17 @@ class Orchestrator:
                     started_at=self._clock(),
                 )
                 running = await tx.start_attempt(task, attempt)
-                if _remaining_seconds(task, previous) > 0:
+                if (
+                    policy is not None
+                    and authority > 0
+                    and _remaining_seconds(task, previous) > 0
+                ):
                     break
-                # Out of time before it began, which a redirect can cause. Failing is
-                # legal only for a running task, so it "runs" for zero seconds on
-                # paper and no executor is ever called.
+                # It can never start: out of time, its permission is gone, or nobody
+                # does this kind of work now. Waiting would block a place in the queue
+                # for ever. Failing is legal only for a running task, so it "runs" for
+                # zero seconds on paper and no executor is ever called. The user can
+                # retry it.
                 await tx.finish_attempt(attempt.id, AttemptStatus.FAILED)
                 await tx.update_task(
                     running, status=TaskStatus.FAILED, active_attempt_id=None
@@ -811,7 +841,8 @@ def _remaining_seconds(task: Task, attempts: tuple[ExecutionAttempt, ...]) -> fl
     """
     used = sum(
         (
-            attempt.finished_at - attempt.started_at
+            # The clock can be set back meanwhile. That must not add time.
+            max(attempt.finished_at - attempt.started_at, timedelta())
             for attempt in attempts
             if attempt.finished_at is not None
         ),
