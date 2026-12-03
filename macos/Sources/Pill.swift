@@ -31,15 +31,17 @@ enum PillState: String, CaseIterable {
         }
     }
 
-    var color: Color {
+    func color(in ink: Ink) -> Color {
         switch self {
-        case .connecting, .thinking: .orange
-        case .listening: .green
-        case .speaking: Ink.hex(0x338CED)
-        case .muted: .gray
-        case .error: .red
+        case .connecting, .thinking: ink.amber
+        case .listening: ink.mint
+        case .speaking: ink.accent
+        case .muted: ink.secondary
+        case .error: ink.crimson
         }
     }
+
+    var color: Color { color(in: Ink.of(.dark)) }
 }
 
 @MainActor
@@ -54,27 +56,51 @@ struct PillView: View {
 
     var body: some View {
         let ink = Ink.of(scheme)
+        let color = model.state.color(in: ink)
         HStack(spacing: 10) {
-            Image(systemName: model.state.symbol)
-                .foregroundStyle(model.state.color)
-                .frame(width: 20)
-            Text(model.state.label).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
+            ZStack {
+                Circle().fill(color.opacity(0.18)).frame(width: 26, height: 26)
+                Circle().strokeBorder(color.opacity(0.45), lineWidth: 1).frame(width: 26, height: 26)
+                Image(systemName: model.state.symbol)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(color)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("VOI")
+                    .font(.system(size: 8.5, weight: .heavy, design: .monospaced))
+                    .tracking(1.4)
+                    .foregroundStyle(ink.secondary)
+                Text(model.state.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ink.primary)
+            }
             if model.state == .listening {
-                HStack(spacing: 3) {
-                    ForEach(0..<5, id: \.self) { bar in
-                        let shape: CGFloat = [0.5, 0.8, 1, 0.8, 0.5][bar]
-                        Capsule().fill(model.state.color)
-                            .frame(width: 3, height: 4 + 14 * min(model.level * 3, 1) * shape)
+                HStack(spacing: 2.5) {
+                    let shapes: [CGFloat] = [0.38, 0.68, 0.92, 1.0, 0.92, 0.68, 0.38]
+                    ForEach(0..<shapes.count, id: \.self) { bar in
+                        let height = 4 + 16 * min(model.level * 3, 1) * shapes[bar]
+                        Capsule()
+                            .fill(LinearGradient(colors: [Ink.hex(0x2EE59D), Ink.hex(0xFF6E3A)], startPoint: .bottom, endPoint: .top))
+                            .frame(width: 2.8, height: height)
                     }
                 }
-                .frame(height: 18)
+                .frame(height: 20)
+                .padding(.leading, 2)
                 .animation(.easeOut(duration: 0.1), value: model.level)
             }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 42)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ink.surface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ink.line))
+        .padding(.leading, 9).padding(.trailing, 16)
+        .frame(height: 44)
+        .background(
+            ZStack(alignment: .leading) {
+                Capsule().fill(ink.isDark ? Ink.hex(0x11141B) : Ink.hex(0xFFFFFF))
+                Capsule().fill(LinearGradient(colors: [color.opacity(ink.isDark ? 0.16 : 0.10), .clear], startPoint: .leading, endPoint: .trailing))
+            })
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(colors: [ink.rim, ink.line], startPoint: .top, endPoint: .bottom),
+                lineWidth: 1))
+        .clipShape(Capsule())
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Voi: \(model.state.label)")
