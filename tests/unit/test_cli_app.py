@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from store_builders import CORRELATION, make_task
 from typer.testing import CliRunner
 
 from voi import config
@@ -174,12 +175,50 @@ def _latch_is_engaged() -> bool:
     return asyncio.run(read())
 
 
+def _queue_one() -> None:
+    """Put one task in the queue, as an earlier Voi would have left it."""
+
+    async def run() -> None:
+        """Open the database and add it."""
+        store = await state_store.StateStore.open(
+            database.default_database_path(Path.home())
+        )
+        try:
+            async with store.transaction("test", CORRELATION) as tx:
+                await tx.add_task(make_task())
+        finally:
+            await store.close()
+
+    asyncio.run(run())
+
+
+def _waiting() -> int:
+    """Count the unfinished tasks."""
+
+    async def run() -> int:
+        """Open the database and look."""
+        store = await state_store.StateStore.open(
+            database.default_database_path(Path.home())
+        )
+        try:
+            return len(await store.list_unfinished())
+        finally:
+            await store.close()
+
+    return asyncio.run(run())
+
+
 def test_emergency_stop_and_reset() -> None:
-    """The latch works with no running Voi, and only a confirmed reset clears it."""
+    """The latch works with no running Voi, and only a confirmed reset clears it.
+
+    Work that waited in the queue is cancelled, so a reset does not start it.
+    """
     runner = CliRunner()
+    _queue_one()
 
     stopped = runner.invoke(app_module.app, ["emergency-stop"])
     assert (stopped.exit_code, _latch_is_engaged()) == (0, True)
+    assert _waiting() == 0
     declined = runner.invoke(app_module.app, ["emergency-reset"], input="n\n")
     assert (declined.exit_code, _latch_is_engaged()) == (1, True)
     accepted = runner.invoke(app_module.app, ["emergency-reset"], input="y\n")
