@@ -8,6 +8,7 @@
 //   Voi --menu-test                   clicks through the menu by program
 //   Voi --pictures FOLDER             draws every pill state into PNG files
 //   Voi --vitals                      prints one reading of the computer's vitals
+//   Voi --engage-stop DATABASE        writes the emergency stop and ends (see Stop.swift)
 //   Voi --focus-test                  shows the pill and checks that focus stays put
 
 import AVFoundation
@@ -23,6 +24,10 @@ func value(after option: String) -> String? {
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(1)
+}
+
+if let database = value(after: "--engage-stop") {
+    exit(engageLatch(at: database) ? 0 : 1)
 }
 
 MainActor.assumeIsolated {
@@ -60,10 +65,19 @@ func serve(_ path: String) {
     let menu = MenuIcon(dashboard: dashboard, pill: pill, window: window) { action, on in
         wire.send(["type": "menu", "action": action, "on": on])
     }
+    // The database lies next to the socket. Nobody sends its path over the line.
+    let database = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("voi.sqlite3").path
+    dashboard.press = { pressStop(database: database, done: $0) }
+    dashboard.onMute = { wire.send(["type": "menu", "action": "mute", "on": !dashboard.model.muted]) }
     let file = value(after: "--file")
     let ears = Ears(
         send: wire.send, sendAudio: wire.send(audio:),
-        onLevel: { level in DispatchQueue.main.async { pill.setLevel(CGFloat(level)) } },
+        onLevel: { level in
+            DispatchQueue.main.async {
+                pill.setLevel(CGFloat(level))
+                dashboard.setLevel(Double(level))
+            }
+        },
         onAnswer: { answer, began, ended in
             DispatchQueue.main.async { window.hear(answer, began: began, ended: ended) }
         },
@@ -135,15 +149,29 @@ func serve(_ path: String) {
                         since: Date(timeIntervalSince1970: $0["since"] as? Double ?? 0), cost: $0["cost"] as? String ?? "")
                 }
                 DispatchQueue.main.async { dashboard.model.jobs = jobs }
-            case "money":
-                let money = Money(
-                    known: message["known"] as? Double ?? 0, held: message["held"] as? Double ?? 0, limit: message["limit"] as? Double)
-                DispatchQueue.main.async { dashboard.model.money = money }
             case "status":
                 let talking = message["talking"] as? Bool ?? false
                 let muted = message["muted"] as? Bool ?? false
                 let wake = message["wake"] as? Bool ?? false
-                DispatchQueue.main.async { menu.status = (talking, muted, wake) }
+                DispatchQueue.main.async {
+                    menu.status = (talking, muted, wake)
+                    dashboard.model.muted = muted
+                    dashboard.model.microphone.talking = talking
+                    if !talking { dashboard.model.microphone.level = nil }
+                }
+            case "emergency":
+                let engaged = message["engaged"] as? Bool ?? false
+                let running = message["running"] as? Int ?? 0
+                DispatchQueue.main.async { dashboard.model.stopping.take(engaged: engaged, running: running) }
+            case "voice":
+                let delay = message["delay"] as? Double
+                let connected = message["connected"] as? Bool ?? false
+                let name = message["microphone"] as? String ?? "Unknown"
+                DispatchQueue.main.async {
+                    dashboard.model.microphone.delay = delay
+                    dashboard.model.microphone.connected = connected
+                    dashboard.model.microphone.name = name == "default" ? Microphone.usualName : name
+                }
             case "context":
                 let id = message["id"] as? Int ?? 0
                 let refused = message["refuse"] as? [String] ?? []
@@ -237,6 +265,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let mute = NSMenuItem(title: "", action: #selector(toggleMute), keyEquivalent: "")
     private let wake = NSMenuItem(title: "Listen for Wake Phrase", action: #selector(toggleWake), keyEquivalent: "")
     private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
+    private let stop = NSMenuItem(title: "STOP All Work", action: #selector(stopEverything), keyEquivalent: "")
     private let changes = NSMenuItem(title: "Review Changes", action: #selector(reviewChanges), keyEquivalent: "")
     private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
     private let windowTitles = NSMenuItem(title: "", action: #selector(allowTitles), keyEquivalent: "")
@@ -269,6 +298,8 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         menu.addItem(panel)
         menu.addItem(changes)
         menu.addItem(.separator())
+        menu.addItem(stop)
+        menu.addItem(.separator())
         lookItems = looks.enumerated().map { index, look in
             let entry = NSMenuItem(title: look.title, action: #selector(chooseLook), keyEquivalent: "")
             entry.tag = index
@@ -280,7 +311,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         appearance.submenu = submenu
         menu.addItem(appearance)
         for entry in [place, windowTitles, pictures] { menu.addItem(entry) }
-        for entry in [talk, mute, wake, panel, changes, place, windowTitles, pictures] + lookItems { entry.target = self }
+        for entry in [talk, mute, wake, panel, changes, stop, place, windowTitles, pictures] + lookItems { entry.target = self }
         item.menu = menu
         refresh()
     }
@@ -294,6 +325,8 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         mute.title = status.muted ? "Unmute" : "Mute"
         mute.isEnabled = status.talking || status.wake
         wake.state = status.wake ? .on : .off
+        stop.isEnabled = !dashboard.model.stopping.isOn
+        stop.title = dashboard.model.stopping.isOn ? "STOP Is Active" : "STOP All Work"
         panel.title = dashboard.isVisible ? "Hide Computer Panel" : "Show Computer Panel"
         place.title = location.label
         windowTitles.title = AXIsProcessTrusted() ? "Window Titles: Allowed" : "Allow Window Titles (Accessibility)..."
@@ -310,6 +343,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     @objc private func toggleMute() { wish("mute", !status.muted) }
     @objc private func toggleWake() { wish("wake", !status.wake) }
     @objc private func reviewChanges() { wish("review", true) }
+    @objc private func stopEverything() { dashboard.stop() }
     @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
     @objc private func chooseLocation() { location.choose() }
     @objc private func allowTitles() {
@@ -367,11 +401,18 @@ func menuTest() -> Never {
     check(
         wishes == ["talk true", "talk true", "talk false", "mute false", "wake false", "review true"],
         "wishes: \(wishes)")
+    var pressed = 0
+    menu.useStop { pressed += 1; $0(true) }
+    menu.click("STOP All Work")
+    check(pressed == 1 && menu.titles.contains("STOP All Work"), "one click on STOP")
+    menu.menuWillOpen(NSMenu())
+    check(menu.titles.contains("STOP Is Active") && pressed == 1, "STOP is shown as active")
     print("ok")
     exit(0)
 }
 
 extension MenuIcon {
+    func useStop(_ press: @escaping (@escaping @Sendable (Bool) -> Void) -> Void) { dashboard.press = press }
     var titles: [String] { entries.map(\.title) }
     func click(_ title: String) {
         guard let entry = entries.first(where: { $0.title == title }), entry.isEnabled, let action = entry.action
@@ -404,8 +445,6 @@ func selfTest() -> Never {
     check(percent(nil) == "n/a" && size(nil) == "n/a", "unknown stays unknown")
     check(size(999) == "999 B" && size(2_400_000) == "2.4 MB" && size(994e9) == "994 GB", "sizes")
     check(duration(59) == "59s" && duration(3661) == "1h 1m" && duration(-5) == "0s", "durations")
-    check(Money(known: 5, held: 5, limit: 20).share == 0.5 && Money(known: 1, held: 0, limit: nil).share == nil, "money")
-    check(Money(known: 0, held: 0, limit: 0).share == 1, "a limit of nothing")
     check(heat(.nominal).word == "Normal" && heat(.critical).alarm == .critical, "heat words")
     check(alarm(0.84) == .none && alarm(0.85) == .warning && alarm(0.95) == .critical && alarm(nil) == .none, "alarms")
     check(wifiQuality(nil).level == 0 && wifiQuality(-50).level == 4 && wifiQuality(-90).level == 1, "signal")
@@ -464,6 +503,27 @@ func selfTest() -> Never {
     check(rude.feed(Data([0xFF, 0, 0, 0, 0x4A])) == nil, "too long")
     var strange = Unpacker()
     check(strange.feed(Data([0, 0, 0, 1, 0x00])) == nil, "unknown kind")
+
+    let now = Date()
+    var stop = Stopping()
+    check(stop.words(at: now) == nil && !stop.isOn, "nothing pressed")
+    stop.pressed = now
+    check(stop.words(at: now) == "Stopping" && stop.isOn, "just pressed")
+    check(stop.words(at: now + 6) == "Still trying to save STOP", "nobody wrote it yet")
+    stop.take(engaged: false, running: 1)
+    check(stop.isOn, "an old report does not undo the click")
+    stop.written = true
+    check(stop.words(at: now + 6)!.contains("does not answer"), "written, but Voi is silent")
+    stop.take(engaged: true, running: 2)
+    check(stop.words(at: now)!.contains("2 not yet proved"), "still stopping")
+    stop.take(engaged: true, running: 0)
+    check(stop.words(at: now)!.hasPrefix("Stopped"), "proved")
+    stop.take(engaged: false, running: 0)
+    check(stop.words(at: now) == nil && !stop.isOn, "reset in the terminal")
+    stop.pressed = now
+    stop.written = false
+    check(stop.words(at: now)!.contains("could not be saved"), "an honest failure")
+    check(!engageLatch(at: "/nonexistent/voi.sqlite3", patience: 0), "no database, no success")
 
     let panel = DashboardModel()
     let minuteStart = Date(timeIntervalSince1970: 1_700_000_040)
@@ -587,8 +647,9 @@ func sampleDashboard(trouble: Bool = false) -> DashboardModel {
         Job(title: "Login bug after a password reset in the shop project", status: "running", since: Date() - 130, cost: "about $0.12"),
         Job(title: "Docs", status: "completed", since: Date() - 4000),
     ]
-    model.money = Money(known: trouble ? 18.4 : 3.27, held: trouble ? 1 : 0, limit: 20)
     model.voice = trouble ? nil : .listening
+    model.microphone = Hearing(name: "MacBook Pro Microphone", level: trouble ? nil : 0.2, delay: trouble ? nil : 1.2, connected: !trouble, talking: !trouble)
+    if trouble { model.stopping = Stopping(pressed: Date(), written: true, engaged: true, running: 1) }
     return model
 }
 
