@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import inspect
 import logging
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -37,6 +38,7 @@ from voi.memory.state_store import CommandConflictError, StateStore
 from voi.orchestration import orchestrator as orchestrator_module
 from voi.orchestration.executor import CancellationToken, ExecutorPolicy
 from voi.orchestration.orchestrator import CommandResult, Orchestrator
+from voi.runtime import supervisor
 from voi.security.engine import PermissionEngine
 from voi.security.models import GrantTemplate
 
@@ -1006,3 +1008,21 @@ async def _run_trace(steps: list[tuple[str, str, int]]) -> None:
 def test_random_commands_keep_invariants(steps: list[tuple[str, str, int]]) -> None:
     """Capacity holds throughout, and every task can always be wound down."""
     asyncio.run(_run_trace(steps))
+
+
+def test_forced_stops_get_time_to_happen() -> None:
+    """The orchestrator waits longer than the supervisor needs to force a stop.
+
+    Otherwise it would give up just before the supervisor's SIGKILL, and a program
+    that ignores SIGTERM would keep running and keep its place.
+    """
+
+    def default(function: Any, name: str) -> float:
+        """Return a parameter's default."""
+        value = inspect.signature(function).parameters[name].default
+        assert isinstance(value, float)
+        return value
+
+    stop = supervisor.ProcessSupervisor.__init__
+    needed = default(stop, "term_seconds") + default(stop, "kill_seconds")
+    assert default(Orchestrator.__init__, "force_seconds") > needed + 1
