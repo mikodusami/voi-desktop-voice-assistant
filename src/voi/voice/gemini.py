@@ -172,6 +172,16 @@ class GeminiConnection:
         except Exception as error:
             raise _safe_error(error) from None
 
+    async def send_note(self, text: str) -> None:
+        """Send a short text update from Voi during an active conversation."""
+        try:
+            await self._session.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(text=text)]),
+                turn_complete=True,
+            )
+        except Exception as error:
+            raise _safe_error(error) from None
+
     async def end_audio(self) -> None:
         """Say that the microphone has been closed for now."""
         try:
