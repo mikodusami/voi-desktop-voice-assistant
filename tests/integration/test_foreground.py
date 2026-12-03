@@ -321,6 +321,14 @@ class PillBoard:
         """Return the pretend measurements."""
         return self.vitals
 
+    def show_emergency(self, engaged: bool, running: int) -> None:
+        """Remember the red button."""
+        self.emergency = (engaged, running)
+
+    def show_voice(self, connected: bool, delay: float | None) -> None:
+        """Remember the line to Gemini."""
+        self.voice = (connected, delay)
+
     def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
         """Remember the newest job list."""
         self.jobs = jobs
@@ -704,6 +712,44 @@ async def test_menu_opens_the_review(
         d.app._desk = review.Reviewer(kept, lambda: d.permissions, ())
         d.app.menu("review", True)
         await d.saw("There are no changes yet.")
+
+
+async def test_red_button_is_reported_with_facts(
+    store: state_store.StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Engaged, and how many jobs are not proved to have stopped. Doubt counts."""
+    async with desk(store) as d:
+        told: list[tuple[bool, int]] = []
+
+        class Line:
+            """The line, on paper."""
+
+            def show_emergency(self, engaged: bool, running: int) -> None:
+                """Note it."""
+                told.append((engaged, running))
+
+        line: Any = Line()
+        d.app._blocked = False
+        await d.app._send_emergency(line)
+        await start(store)
+        d.app._blocked = True
+        await d.app._send_emergency(line)
+        monkeypatch.setattr(store, "list_live", None)
+        await d.app._send_emergency(line)
+        assert told == [(False, 0), (True, 1), (True, 1)]
+
+
+async def test_answer_delay_is_measured(store: state_store.StateStore) -> None:
+    """From your last understood words to the first sound."""
+    async with desk(store) as d:
+        assert d.app._delay is None
+        d.app._report(provider.InputText("hi"))
+        assert d.app._heard_at is not None
+        d.app._heard_at -= 1.2
+        d.app._report(provider.AudioOut(b"\0\0"))
+        assert d.app._delay == pytest.approx(1.2, abs=0.11)
+        d.app._report(provider.AudioOut(b"\0\0"))
+        assert d.app._delay == pytest.approx(1.2, abs=0.11)
 
 
 async def test_costs_on_the_panel() -> None:
