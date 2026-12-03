@@ -25,6 +25,7 @@ from importlib import resources
 from typing import Any, Final
 
 from voi.audio import backend, mic_check
+from voi.context import screen
 from voi.conversation import file_tools, tools
 from voi.ipc import companion
 from voi.memory import state_store
@@ -83,7 +84,12 @@ VITALS_TOOL: Final[Mapping[str, Any]] = {
 questions only (D-056)."""
 
 
-def load_instruction(*, workers: Collection[str] = (), can_look: bool = False) -> str:
+def load_instruction(
+    *,
+    workers: Collection[str] = (),
+    can_look: bool = False,
+    can_see: bool = False,
+) -> str:
     """Fetch the pep talk Gemini gets before every conversation.
 
     It is put together from what works today: one page per worker, whether files can be
@@ -96,6 +102,8 @@ def load_instruction(*, workers: Collection[str] = (), can_look: bool = False) -
     pages += [
         f"can_{name}" for name in ("claude", "tests", "research") if name in workers
     ]
+    if can_see:
+        pages.append("can_see")
     pages.append("jobs" if workers else "no_jobs")
     if "claude" not in workers:
         pages.append("no_claude")
@@ -125,6 +133,7 @@ class Foreground:
         wake_enabled: bool = True,
         looking: file_tools.FileTools | None = None,
         save_wake: Callable[[bool], None] = lambda _on: None,
+        seeing: screen.ScreenTools | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -146,6 +155,7 @@ class Foreground:
         - ``wake_enabled``: whether the app may listen for "Hey Voi" at all.
         - ``looking``: finds and reads files, if the user allowed any places.
         - ``save_wake``: remembers the wake listening switch for next time.
+        - ``seeing``: finds out what is in front of the user, through the Swift app.
         """
         self._store = store
         self._provider = provider
@@ -161,6 +171,9 @@ class Foreground:
         self._wake_enabled = wake_enabled
         self._looking = looking
         self._save_wake = save_wake
+        self._seeing = seeing
+        if tasks is not None and seeing is not None:
+            tasks.remember = seeing.remember
         self._menu_jobs: set[asyncio.Task[None]] = set()
         self._deaf = False
         self._heard_at: float | None = None
@@ -445,6 +458,12 @@ class Foreground:
             return await self._tasks.handle(call)
         if self._looking is not None and call.name in self._looking.names:
             return await self._looking.handle(call)
+        if (
+            self._seeing is not None
+            and self._session is not None
+            and call.name in self._seeing.names
+        ):
+            return await self._seeing.handle(call, self._session.send_picture)
         if self._line is not None and call.name == PANEL_TOOL["name"]:
             visible = call.arguments.get("visible")
             if not isinstance(visible, bool) or len(call.arguments) != 1:
