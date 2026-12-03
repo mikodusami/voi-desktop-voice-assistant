@@ -22,7 +22,7 @@ import secrets
 import stat
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -268,7 +268,9 @@ class FileMap:
         if place is None or place == path:
             return False
         parts = where.relative_to(place).parts
-        return not any(_is_left_out(part) or _is_bundle(part) for part in parts)
+        return not files.is_protected(path) and not any(
+            _is_left_out(part) or _is_bundle(part) for part in parts
+        )
 
     def project_of(self, path: str) -> Match | None:
         """Return the closest code project that a file belongs to, if it is allowed."""
@@ -291,9 +293,12 @@ class FileMap:
             made = self._walked.made
             if made is None or now - made >= _FRESH:
                 walk = _Walk(now + _SECONDS)
-                for place in self._places:
-                    if not files.is_protected(place):
-                        walk.enter(place, _words(Path(place).name), 0)
+                roots = [
+                    (place, _words(Path(place).name), 0)
+                    for place in self._places
+                    if not files.is_protected(place)
+                ]
+                walk.walk(roots)
                 self._walked = _Walked(
                     tuple(walk.found.values()), walk.complete, time.monotonic()
                 )
@@ -332,13 +337,18 @@ class _Walk:
         self.found: dict[str, _Row] = {}
         self.complete = True
 
-    def enter(self, folder: str, above: list[str], depth: int) -> None:
-        """Add one folder's contents, then go deeper. Too much to see is admitted.
+    def walk(self, roots: Sequence[tuple[str, list[str], int]]) -> None:
+        """Walk level by level so one huge folder cannot starve its neighbours."""
+        self._waiting: deque[tuple[str, list[str], int]] = deque(roots)
+        while self._waiting:
+            if len(self.found) >= _MAX_ENTRIES or time.monotonic() > self._deadline:
+                self.complete = False
+                return
+            folder, above, depth = self._waiting.popleft()
+            self.enter(folder, above, depth)
 
-        ``above`` are the words of this folder and the ones above it. Everything in here
-        shares them, so they are worked out once. The folder's own path has been
-        checked, so each thing in it only needs a look at its own name.
-        """
+    def enter(self, folder: str, above: list[str], depth: int) -> None:
+        """Add one folder's contents and queue its subfolders."""
         try:
             with os.scandir(folder) as listing:
                 items = list(listing)
@@ -355,7 +365,7 @@ class _Walk:
     def _add(self, item: os.DirEntry[str], above: list[str], depth: int) -> None:
         """Add one thing, unless it is left out or already there."""
         name, path = item.name, item.path
-        if _is_left_out(name) or path in self.found:
+        if _is_left_out(name) or path in self.found or files.is_protected(path):
             return
         try:
             is_folder = item.is_dir(follow_symlinks=False)
@@ -373,7 +383,7 @@ class _Walk:
         if _is_bundle(name):
             return
         if depth < _MAX_DEPTH:
-            self.enter(path, [*above, *words], depth + 1)
+            self._waiting.append((path, [*above, *words], depth + 1))
         else:
             self.complete = False
 
