@@ -2157,6 +2157,33 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-071: Keep it general; T18 approved in general form; T19 added
+
+- **Timestamp (UTC):** recorded 2026-12-03T02:55:26Z (`date -u`)
+- **Task/step:** Planning and T18, branch `feat/t18-models`
+- **Status:** Approved (developer: "approve all three", and "it should be able to do anything
+  given a request or most things").
+- **Decision:**
+  1. `AGENTS.md` gets "Keep It General": examples never become the design, and permissions
+     stay narrow.
+  2. T18 chooses a model by three questions about any job (how hard, how long, how easy to
+     spot a mistake), not by kind of work. Voi maps the answers to a ladder in the settings.
+     One step up after a failure, within the job's cost limit. Costs come from the
+     provider's token counts. A monthly limit of 20 dollars blocks new background jobs, not
+     conversations. The developer asked why a limit matters: it protects the API keys that
+     Voi spends from, has nothing to do with the developer's own tools, and can be changed
+     or switched off locally.
+  3. New R20 and task T19: one general worker instead of a fixed menu of jobs.
+- **Finding:** conversation examples appear only in comments, tests and two hints to the
+  voice model. The real limit is the menu: read code, edit code, two test recipes, search.
+- **Note on D-070:** it says that the repository was found private. That check had in fact
+  returned nothing, because `gh` is not installed, and the push stopped itself. Privacy was
+  then confirmed with the public page (404, while a known public one gave 200) before the
+  push.
+- **Affected files:** `AGENTS.md`, requirements, tasks; T18 files are listed when built
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; code search.
+
 ---
 
 ## Open items
