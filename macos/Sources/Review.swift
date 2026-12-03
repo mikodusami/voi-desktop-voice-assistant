@@ -119,9 +119,7 @@ struct ReviewView: View {
         WindowShell(width: 800, ink: ink, glow: stateColor) {
             VStack(alignment: .leading, spacing: 0) {
                 header(ink, stateColor: stateColor)
-                Rectangle().fill(ink.line).frame(height: 1)
-                summary(ink).padding(18)
-                Rectangle().fill(ink.line).frame(height: 1)
+                summary(ink).padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 16)
                 Group {
                     if forPicture {
                         diff(Array(model.lines.prefix(16)), ink)
@@ -129,9 +127,10 @@ struct ReviewView: View {
                         ScrollView([.vertical]) { diff(model.lines, ink) }.frame(height: 340)
                     }
                 }
-                .background(ink.well)
-                Rectangle().fill(ink.line).frame(height: 1)
-                footer(ink).padding(.horizontal, 18).padding(.vertical, 14)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ink.well))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 22)
+                footer(ink).padding(.horizontal, 22).padding(.vertical, 18)
             }
         }
     }
@@ -152,22 +151,20 @@ struct ReviewView: View {
                     Text(model.review.folder).font(.system(size: 11, design: .monospaced)).foregroundStyle(ink.secondary)
                         .lineLimit(1).truncationMode(.head)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 4)
+                .padding(.horizontal, 11).padding(.vertical, 5)
                 .background(Capsule().fill(ink.card))
-                .overlay(Capsule().strokeBorder(ink.line, lineWidth: 0.75))
             }
             Button { answer("close") } label: {
                 Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(ink.secondary)
                     .frame(width: 28, height: 28)
                     .background(Circle().fill(ink.card))
-                    .overlay(Circle().strokeBorder(ink.line, lineWidth: 1))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 18)
-        .frame(height: 58)
+        .padding(.horizontal, 22)
+        .frame(height: 60)
     }
 
     private func summary(_ ink: Ink) -> some View {
@@ -181,20 +178,18 @@ struct ReviewView: View {
                         .foregroundStyle(verdictColor)
                     Text(review.verdict).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(ink.primary)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(verdictColor.opacity(ink.isDark ? 0.14 : 0.10)))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(verdictColor.opacity(0.32), lineWidth: 0.75))
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .background(Capsule().fill(verdictColor.opacity(ink.isDark ? 0.14 : 0.10)))
                 ForEach(review.warnings, id: \.self) { warning in
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ink.amber)
                         Text(warning).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.primary).lineLimit(1)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ink.amber.opacity(ink.isDark ? 0.14 : 0.11)))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ink.amber.opacity(0.35), lineWidth: 0.75))
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(Capsule().fill(ink.amber.opacity(ink.isDark ? 0.14 : 0.10)))
                 }
             }
-            VStack(spacing: 5) {
+            VStack(spacing: 6) {
                 ForEach(Array(review.files.prefix(6).enumerated()), id: \.offset) { _, file in
                     let tag = file.kind == "added" ? "ADD" : file.kind == "deleted" ? "DEL" : "MOD"
                     let tagColor = file.kind == "added" ? ink.mint : file.kind == "deleted" ? ink.crimson : ink.steel
@@ -202,8 +197,8 @@ struct ReviewView: View {
                         Text(tag)
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                             .foregroundStyle(tagColor)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tagColor.opacity(0.15)))
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background(Capsule().fill(tagColor.opacity(0.13)))
                         Text(file.path)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .lineLimit(1).truncationMode(.middle).foregroundStyle(ink.primary)
@@ -218,9 +213,8 @@ struct ReviewView: View {
                         }
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced)).monospacedDigit()
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ink.card))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ink.line, lineWidth: 0.75))
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.card))
                 }
                 if review.total > 6 {
                     Text("+\(review.total - 6) MORE FILES IN DIFF BELOW")
@@ -281,9 +275,8 @@ struct ReviewView: View {
                         Image(systemName: "waveform").font(.system(size: 10)).foregroundStyle(ink.mint)
                         Text(spokenHint).font(.system(size: 11.5)).foregroundStyle(ink.secondary)
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
                     .background(Capsule().fill(ink.card))
-                    .overlay(Capsule().strokeBorder(ink.line, lineWidth: 0.75))
                 }
                 Spacer()
                 Button { answer(review.always ? "ask" : "always") } label: {
@@ -312,17 +305,15 @@ struct ReviewView: View {
         Button(action: action) {
             Text(title).font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(strong ? Color.white : ink.primary)
-                .padding(.horizontal, 16).frame(height: 34)
+                .padding(.horizontal, 18).frame(height: 36)
                 .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    Capsule()
                         .fill(
                             strong
-                                ? AnyShapeStyle(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xD93B14)], startPoint: .top, endPoint: .bottom))
+                                ? AnyShapeStyle(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xE04118)], startPoint: .top, endPoint: .bottom))
                                 : AnyShapeStyle(ink.card)))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(strong ? Color.white.opacity(0.24) : ink.line, lineWidth: 1))
-                .contentShape(Rectangle())
+                .shadow(color: strong ? ink.accent.opacity(0.28) : .clear, radius: 10, y: 3)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
