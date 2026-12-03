@@ -11,9 +11,9 @@ Requirements: R12.2, R13.1, R18.5; property P05.
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Final, Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from voi.security import engine
 from voi.security import models as security_models
@@ -84,6 +84,16 @@ class ApprovalDesk:
                 return False
             second = await self._permissions().authorize(context, operation)
             return second.decision is security_models.Decision.ALLOW
+
+    async def ask_arrangement(
+        self, title: str, detail: str, allowed: Callable[[], Awaitable[bool]]
+    ) -> bool:
+        """Ask about something that stays, such as a test command. Not part of a job.
+
+        ``allowed`` asks the permission engine after the click, and has the last word.
+        """
+        async with self._turn:
+            return await self._wait(uuid4(), title, detail) and await allowed()
 
     async def _wait(self, number: UUID, title: str, detail: str) -> bool:
         """Show the question and wait for your click."""
