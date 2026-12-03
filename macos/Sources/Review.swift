@@ -276,6 +276,8 @@ final class ReviewWindow {
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// The real window, for photographs.
+    var shown: NSWindow { panel }
     var hasKeyboard: Bool { panel.isKeyWindow }
 
     /// Nil follows the Mac.
