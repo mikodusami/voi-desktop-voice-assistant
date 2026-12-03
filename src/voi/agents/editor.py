@@ -190,6 +190,7 @@ class ClaudeEditor(claude.ClaudeExecutor):
         purse: purses.Purse,
     ) -> _Draft:
         """Let Claude edit a fresh copy once, compare, and run the tests."""
+        self._board.note(task.id, "copy")
         # The real path: macOS keeps its temp folder behind a link.
         untouched = Path(await asyncio.to_thread(_new_base))
         try:
@@ -214,11 +215,13 @@ class ClaudeEditor(claude.ClaudeExecutor):
                 said = claude.judge(outcome)
                 if said.text is None:
                     return _Draft(None, said.problem, said.again)
+                self._board.note(task.id, "compare")
                 found, refused, contents = await asyncio.to_thread(
                     changes.compare, untouched, work
                 )
                 verdict, passed, again = "The tests were not run.", False, None
                 if found and not cancellation.is_cancelled:
+                    self._board.note(task.id, "run", "the project's tests")
                     verdict, passed, failed = await self._test(
                         folder, str(work), context, cancellation
                     )
