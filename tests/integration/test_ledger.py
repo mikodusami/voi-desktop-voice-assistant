@@ -125,11 +125,12 @@ async def test_purse_is_settled_however_the_job_ends(
     assert (month.known, month.held, month.unknown) == (0.2, 0.0, 0)
 
 
+@pytest.mark.parametrize("times", [1, 3])
 @pytest.mark.parametrize("step", ["reserve", "settle"])
 async def test_cancelling_never_leaves_money_locked(
-    store: state_store.StateStore, step: str
+    store: state_store.StateStore, step: str, times: int
 ) -> None:
-    """Somebody presses stop exactly while the book is being written."""
+    """Somebody presses stop exactly while the book is being written, maybe often."""
     book = Book(store)
     writing: asyncio.Future[object]
     if step == "reserve":
@@ -139,7 +140,9 @@ async def test_cancelling_never_leaves_money_locked(
         writing = asyncio.ensure_future(book.ledger.settle(entry, ("m",), 5, 0.25))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
-    writing.cancel()
+    for _ in range(times):
+        writing.cancel()
+        await asyncio.sleep(0)
     with pytest.raises(asyncio.CancelledError):
         await writing
     month = await book.ledger.month()
