@@ -144,7 +144,7 @@ def load_instruction(
     personality on a Friday night.
     """
     pages = ["instruction", "can_look" if can_look else "cannot_look"]
-    order = ("claude", "claude_edit", "tests", "research", "browser")
+    order = ("claude", "claude_edit", "tests", "research", "browser", "worker")
     pages += [f"can_{name}" for name in order if name in workers]
     if can_see:
         pages.append("can_see")
@@ -172,6 +172,7 @@ _WORKERS: Final[Mapping[str, str]] = {
     "tests": "Tests",
     "research": "Web research",
     "browser": "Browser",
+    "worker": "Workbench",
 }
 """What the map calls the workers. Others are simply called "Worker"."""
 
