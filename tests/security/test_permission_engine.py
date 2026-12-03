@@ -17,9 +17,11 @@ from pydantic import ValidationError
 from store_builders import CORRELATION, NOW, make_attempt, make_task
 
 from voi.core.models import ExecutionBudget, Task, TaskStatus
-from voi.memory.state_store import StateStore
+from voi.core.transitions import IllegalTransitionError
+from voi.memory.state_store import StateStore, Transaction
 from voi.security.engine import PermissionDeniedError, PermissionEngine
 from voi.security.models import (
+    Approval,
     Channel,
     Decision,
     ExecutionContext,
@@ -257,12 +259,23 @@ async def test_revoked_grant_and_its_approvals_are_useless(world: World) -> None
     assert await world.engine.pending_confirmations() == ()
 
 
+async def _point_at(tx: Transaction, task: Task, grant_id: UUID | None) -> None:
+    """Change a task's grant behind the store's back. The front door refuses that."""
+    with pytest.raises(IllegalTransitionError):
+        await tx.update_task(task, permission_grant_id=grant_id)
+    changed = task.evolve(permission_grant_id=grant_id)
+    await tx.connection.execute(
+        "UPDATE tasks SET record_json = ? WHERE id = ?",
+        (changed.model_dump_json(), str(task.id)),
+    )
+
+
 @pytest.mark.asyncio
 async def test_task_cannot_use_another_tasks_grant(world: World) -> None:
     """Pointing a task at a foreign grant gives it nothing."""
     other, _ = await world.begin()
     async with world.store.transaction("test", CORRELATION) as tx:
-        await tx.update_task(world.task, permission_grant_id=other.permission_grant_id)
+        await _point_at(tx, world.task, other.permission_grant_id)
 
     assert await world.ask() is Decision.DENY
 
@@ -272,7 +285,7 @@ async def test_task_cannot_use_another_tasks_grant(world: World) -> None:
 async def test_missing_grant_is_denied(world: World, grant_id: UUID | None) -> None:
     """No grant, or one that does not exist, means no authority."""
     async with world.store.transaction("test", CORRELATION) as tx:
-        await tx.update_task(world.task, permission_grant_id=grant_id)
+        await _point_at(tx, world.task, grant_id)
 
     assert await world.ask() is Decision.DENY
 
@@ -512,3 +525,25 @@ async def test_audit_records_decisions_without_content(world: World) -> None:
 
     assert [row[3] for row in rows] == ["allow", "allow", "deny", "confirm", "allow"]
     assert secret not in repr(rows)
+
+
+@pytest.mark.asyncio
+async def test_paths_that_go_up_are_never_inside(world: World) -> None:
+    """``/ok/../secret`` starts with ``/ok`` and leads elsewhere."""
+    may = world.engine.may_look
+    assert await may("files.read", ("/ok/a",), ("/ok",))
+    for paths in (("/ok/../secret",), ("ok/a",), ("",), (), ("/ok/a", "/ok/..")):
+        assert not await may("files.read", paths, ("/ok",))
+    assert not await may("files.read", ("/ok/a",), ())
+    assert not await may("files.read", ("/ok/../secret",), ("/ok/..",))
+    assert not await world.engine.may_change("/ok/..", ("/ok",), Approval.BUTTON)
+    with pytest.raises(ValidationError):
+        await world.ask(reads=("/project/../etc/passwd",))
+
+
+@pytest.mark.asyncio
+async def test_glancing_needs_no_path_but_respects_the_button(world: World) -> None:
+    """The screen has no path. The emergency stop covers it all the same."""
+    assert await world.engine.may_glance("screen.context")
+    await world.engine.engage_emergency()
+    assert not await world.engine.may_glance("screen.context")
