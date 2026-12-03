@@ -115,6 +115,47 @@ class Findings:
     """Tokens that Gemini wrote, its thinking included."""
 
 
+async def search_and_settle(
+    search: Callable[[str], Awaitable[Findings]],
+    question: str,
+    book: ledger.Ledger,
+    task_id: UUID,
+    prices: config.ModelSettings,
+    model: str,
+) -> Findings:
+    """Search once inside another job, with the money set aside and written down.
+
+    Raises ``LimitReachedError`` before, and ``ResearchError`` after, asking Google.
+    """
+    entry = await book.reserve("research", task_id, prices.research_budget_usd)
+    found: Findings | None = None
+    free = False
+    try:
+        async with asyncio.timeout(_SECONDS):
+            found = await search(f"{_BRIEF}\nThe question: {question}")
+        return found
+    except TimeoutError:
+        raise ResearchError("it took too long") from None
+    except ResearchError as error:
+        free = error.free
+        raise
+    finally:
+        tokens, cost = cost_of(found, prices, free=free)
+        await book.settle(entry, (model,), tokens, cost)
+
+
+def cost_of(
+    found: Findings | None, prices: config.ModelSettings, *, free: bool
+) -> tuple[int, float | None]:
+    """Return tokens and dollars of one search. Without numbers, the cost is unknown."""
+    if found is None or found.read is None:
+        return 0, 0.0 if free else None
+    cost = (
+        found.read * prices.research_input + found.written * prices.research_output
+    ) / 1_000_000 + len(found.searches) * prices.search
+    return found.read + found.written, cost
+
+
 class Researcher:
     """Does research jobs. Follows the ``TaskExecutor`` contract."""
 
@@ -222,14 +263,7 @@ class Researcher:
 
     async def _settle(self, entry: UUID, found: Findings | None, *, free: bool) -> None:
         """Write down the cost. If Google gave no numbers, the budget stays counted."""
-        cost: float | None = 0.0 if free else None
-        tokens = 0
-        if found is not None and found.read is not None:
-            tokens = found.read + found.written
-            cost = (
-                found.read * self._prices.research_input
-                + found.written * self._prices.research_output
-            ) / 1_000_000 + len(found.searches) * self._prices.search
+        tokens, cost = cost_of(found, self._prices, free=free)
         await self._book.settle(entry, (self._model,), tokens, cost)
 
     async def interrupt(self, _attempt_id: UUID) -> bool:
