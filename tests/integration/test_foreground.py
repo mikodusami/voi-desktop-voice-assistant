@@ -590,3 +590,30 @@ async def test_menu_respects_the_emergency_stop(store: state_store.StateStore) -
         d.app.menu("wake", True)
         await eventually(lambda: board.standby is False)
         assert d.provider.connections == []
+
+
+async def test_glancing_needs_a_conversation(store: state_store.StateStore) -> None:
+    """The picture goes to the open conversation, and nowhere without one."""
+
+    class Eyes:
+        """Pretends to look."""
+
+        names = frozenset({"look_at_window"})
+
+        async def handle(self, _call: Any, send: Any) -> dict[str, Any]:
+            """Send a pretend picture."""
+            await send(b"jpeg")
+            return {"ok": True}
+
+    async with desk(store) as d:
+        d.app._seeing = Eyes()  # type: ignore[assignment]
+        call = provider.ToolCall("1", "look_at_window")
+        assert "no such function" in (await d.app._handle_tool(call))["error"]
+        d.type("")
+        await d.saw("[connected]")
+        line = d.provider.connections[-1]
+        line.emit(call)
+        await eventually(lambda: line.responses == [("1", {"ok": True})])
+        assert line.pictures == [b"jpeg"]
+    assert "look_at_window" in foreground.load_instruction(can_see=True)
+    assert "look_at_window" not in foreground.load_instruction()
