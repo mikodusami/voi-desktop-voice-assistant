@@ -77,6 +77,9 @@ def check_update(old: Task, new: Task) -> None:
         old.context,
         old.continues,
         old.needs,
+        old.permission_grant_id,
+        old.executor_id,
+        old.budget,
     ) != (
         new.id,
         new.created_at,
@@ -84,6 +87,9 @@ def check_update(old: Task, new: Task) -> None:
         new.context,
         new.continues,
         new.needs,
+        new.permission_grant_id,
+        new.executor_id,
+        new.budget,
     ):
         raise IllegalTransitionError("a task's identity cannot change")
     allowed = ALLOWED_TRANSITIONS[old.status]
