@@ -19,6 +19,8 @@ from typing import Final
 __all__ = ["SocketError", "is_same_user", "open_private"]
 
 _LOCAL_PEERCRED: Final[int] = 1
+_XUCRED_VERSION: Final[int] = 0
+"""The only layout of macOS's answer that Voi knows how to read."""
 _MAX_PATH: Final[int] = 103
 
 
@@ -33,10 +35,10 @@ def is_same_user(writer: asyncio.StreamWriter) -> bool:
         return False
     try:
         raw = sock.getsockopt(0, _LOCAL_PEERCRED, 76)
-        _version, user = struct.unpack_from("=II", raw)
+        version, user = struct.unpack_from("=II", raw)
     except (OSError, struct.error):
         return False
-    return bool(user == os.getuid())
+    return bool(version == _XUCRED_VERSION and user == os.getuid())
 
 
 async def open_private(
@@ -53,11 +55,26 @@ async def open_private(
         await _clear_old(path)
     try:
         os.makedirs(path.parent, mode=0o700, exist_ok=True)
+        _make_private(path.parent)
         server = await asyncio.start_unix_server(answer, path)
+        # Others cannot reach it anyway: its folder is closed to them.
         os.chmod(path, 0o600)
     except OSError:
         raise SocketError("the private socket cannot be opened") from None
     return server
+
+
+def _make_private(folder: Path) -> None:
+    """Make sure the socket's folder is a real folder of this user, for them alone.
+
+    The socket file is open to others for a moment after it is made, until its own
+    permissions are set. A closed folder means nobody else can get to it meanwhile.
+    """
+    status = os.lstat(folder)
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+        raise SocketError("the socket's folder is not a private folder")
+    if stat.S_IMODE(status.st_mode) & 0o077:
+        os.chmod(folder, 0o700)
 
 
 def _is_socket(path: Path) -> bool:
