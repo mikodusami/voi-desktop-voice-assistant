@@ -31,7 +31,7 @@ from pydantic import SecretStr
 
 from voi import config
 from voi.core import models
-from voi.execution import reports
+from voi.execution import reports, steps
 from voi.memory import ledger
 from voi.orchestration import executor
 from voi.security import engine
@@ -126,8 +126,10 @@ class Researcher:
         book: ledger.Ledger,
         prices: config.ModelSettings,
         model: str = "gemini",
+        board: steps.StepBoard | None = None,
     ) -> None:
         """Remember who decides, where reports go, how to search and what it costs."""
+        self._board = board or steps.StepBoard()
         self._permissions = permissions
         self._reports = report_folder
         self._search = search
@@ -172,6 +174,7 @@ class Researcher:
         if free:
             await self._book.settle(entry, (), 0, 0.0)
             return reports.failed(task, attempt, "the research was stopped")
+        self._board.note(task.id, "web", "Google Search")
         searching = asyncio.ensure_future(self._search(question))
         stopping = asyncio.ensure_future(cancellation.wait())
         try:
@@ -197,6 +200,9 @@ class Researcher:
                 job.cancel()
             await asyncio.gather(searching, stopping, return_exceptions=True)
         sources = [s for s in found.sources if urlsplit(s.url).scheme == "https"]
+        for source in sources[:10]:
+            host = urlsplit(source.url).hostname or ""
+            self._board.note(task.id, "web", steps.safe_place(host), reported=True)
         if not found.text.strip() or not sources:
             return reports.failed(
                 task, attempt, "no real sources were found, so there is no report"
