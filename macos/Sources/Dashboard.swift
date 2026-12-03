@@ -11,13 +11,26 @@ import AppKit
 import SwiftUI
 
 struct Ink {
-    let surface, primary, secondary, accent, track, line: Color
+    let isDark: Bool
+    let surface, card, well, primary, secondary, accent, accentSoft, mint, amber, crimson, steel, track, line, rim: Color
 
-    // Both blues passed a contrast check against their own surface.
+    // High-contrast "Obsidian Studio" (dark) and "Warm Atelier" (light) palettes.
     static func of(_ scheme: ColorScheme) -> Ink {
         scheme == .dark
-            ? Ink(surface: hex(0x141519), primary: hex(0xF5F6F8), secondary: hex(0x9AA1AD), accent: hex(0x578BFA), track: hex(0x26304A), line: hex(0x26282F))
-            : Ink(surface: hex(0xFFFFFF), primary: hex(0x0A0B0D), secondary: hex(0x5B616E), accent: hex(0x0052FF), track: hex(0xDCE6FF), line: hex(0xE8EAEE))
+            ? Ink(
+                isDark: true,
+                surface: hex(0x0C0E12), card: hex(0x13161E), well: hex(0x090B0F),
+                primary: hex(0xF4F5F7), secondary: hex(0x8D95A5),
+                accent: hex(0xFF6E3A), accentSoft: hex(0xFF6E3A).opacity(0.16),
+                mint: hex(0x2EE59D), amber: hex(0xF7B955), crimson: hex(0xFF4557), steel: hex(0x6EA4FF),
+                track: hex(0x1E2330), line: Color.white.opacity(0.085), rim: Color.white.opacity(0.15))
+            : Ink(
+                isDark: false,
+                surface: hex(0xF4F1EA), card: hex(0xFFFFFF), well: hex(0xEAE5DA),
+                primary: hex(0x14161B), secondary: hex(0x5B606B),
+                accent: hex(0xDF4B1A), accentSoft: hex(0xDF4B1A).opacity(0.11),
+                mint: hex(0x0B8A5C), amber: hex(0xB96D00), crimson: hex(0xD42A3B), steel: hex(0x295BE0),
+                track: hex(0xE2DDD2), line: Color.black.opacity(0.09), rim: Color.white.opacity(0.95))
     }
 
     static func hex(_ value: Int) -> Color {
@@ -27,9 +40,96 @@ struct Ink {
     static func color(of alarm: Alarm, or calm: Color) -> Color {
         switch alarm {
         case .none: calm
-        case .warning: hex(0xFBB315)
-        case .critical: hex(0xDC3C3D)
+        case .warning: hex(0xF7B955)
+        case .critical: hex(0xFF4557)
         }
+    }
+}
+
+/// Voi's signature acoustic aperture emblem: three resonant bars inside a machined squircle.
+struct VoiMark: View {
+    var size: CGFloat = 26
+    var tint: Color? = nil
+
+    var body: some View {
+        let top = tint ?? Ink.hex(0xFF7D45)
+        let bottom = tint?.opacity(0.75) ?? Ink.hex(0xD93B14)
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                .fill(LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
+            HStack(spacing: size * 0.09) {
+                Capsule().fill(.white.opacity(0.92)).frame(width: size * 0.11, height: size * 0.28)
+                Capsule().fill(.white).frame(width: size * 0.12, height: size * 0.54)
+                Capsule().fill(.white.opacity(0.92)).frame(width: size * 0.11, height: size * 0.28)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// Crisp monospaced section eyebrow for instrument panels.
+struct Eyebrow: View {
+    let text: String
+    let ink: Ink
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .tracking(1.1)
+            .foregroundStyle(ink.secondary)
+    }
+}
+
+/// Semantic status capsule with a subtle luminous dot. Words stay primary for colour-blind clarity.
+struct StatusPill: View {
+    let label: String
+    let color: Color
+    var dot = true
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if dot {
+                Circle().fill(color).frame(width: 6, height: 6)
+                    .shadow(color: color.opacity(0.65), radius: 3)
+            }
+            Text(label).font(.system(size: 11.5, weight: .semibold))
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(Capsule().fill(color.opacity(0.14)))
+        .overlay(Capsule().strokeBorder(color.opacity(0.28), lineWidth: 0.75))
+    }
+}
+
+/// Shared precision-instrument shell for Voi's floating windows.
+struct WindowShell<Content: View>: View {
+    let width: CGFloat
+    let ink: Ink
+    var glow: Color? = nil
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let highlight = glow ?? ink.accent
+        content
+            .frame(width: width)
+            .background(
+                ZStack(alignment: .topLeading) {
+                    LinearGradient(
+                        colors: ink.isDark ? [Ink.hex(0x11141B), ink.surface] : [Ink.hex(0xFAF8F3), ink.surface],
+                        startPoint: .top, endPoint: .bottom)
+                    RadialGradient(
+                        colors: [highlight.opacity(ink.isDark ? 0.12 : 0.08), .clear],
+                        center: .topLeading, startRadius: 0, endRadius: 340)
+                })
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(colors: [ink.rim, ink.line], startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1))
+            .clipShape(shape)
     }
 }
 
@@ -177,26 +277,38 @@ func heat(_ state: ProcessInfo.ThermalState) -> (word: String, alarm: Alarm) {
     }
 }
 
-/// A smooth line of the last 60 readings, newest at the right edge.
+/// An oscilloscope line of the last 60 readings, newest at the right edge.
 struct Trend: View {
     let values: [Double]
     let color: Color
     /// Nil scales to the largest value.
     var ceiling: Double?
     var filled = false
+    var grid = false
 
     var body: some View {
         Canvas { context, area in
+            if grid {
+                for fraction in [0.25, 0.5, 0.75] {
+                    let y = area.height * fraction
+                    var rule = Path()
+                    rule.move(to: CGPoint(x: 0, y: y))
+                    rule.addLine(to: CGPoint(x: area.width, y: y))
+                    context.stroke(rule, with: .color(.secondary.opacity(0.14)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 4]))
+                }
+            }
             guard values.count > 1 else { return }
             let top = max(ceiling ?? values.max() ?? 1, 0.000_001)
-            let step = (area.width - 4) / 59
-            let start = area.width - 2 - step * CGFloat(values.count - 1)
+            let pad: CGFloat = filled ? 6 : 3
+            let step = (area.width - pad * 2) / 59
+            let start = area.width - pad - step * CGFloat(values.count - 1)
             let points = values.enumerated().map { index, value in
-                CGPoint(x: start + step * CGFloat(index), y: area.height - 2 - (area.height - 4) * CGFloat(min(max(value, 0) / top, 1)))
+                CGPoint(
+                    x: start + step * CGFloat(index),
+                    y: area.height - pad - (area.height - pad * 2) * CGFloat(min(max(value, 0) / top, 1)))
             }
             var line = Path()
             line.move(to: points[0])
-            // Curves from middle to middle: smooth, and never above or below the readings.
             for (a, b) in zip(points, points.dropFirst()) {
                 line.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
             }
@@ -205,9 +317,20 @@ struct Trend: View {
                 var shape = line
                 shape.addLine(to: CGPoint(x: points.last!.x, y: area.height))
                 shape.addLine(to: CGPoint(x: points[0].x, y: area.height))
-                context.fill(shape, with: .color(color.opacity(0.1)))
+                shape.closeSubpath()
+                context.fill(
+                    shape,
+                    with: .linearGradient(
+                        Gradient(colors: [color.opacity(0.28), color.opacity(0.02)]),
+                        startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: area.height)))
+                context.stroke(line, with: .color(color.opacity(0.22)), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
             }
-            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: filled ? 2.2 : 1.8, lineCap: .round, lineJoin: .round))
+            if filled, let tip = points.last {
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 5.5, y: tip.y - 5.5, width: 11, height: 11)), with: .color(color.opacity(0.26)))
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 3, y: tip.y - 3, width: 6, height: 6)), with: .color(color))
+                context.fill(Path(ellipseIn: CGRect(x: tip.x - 1.3, y: tip.y - 1.3, width: 2.6, height: 2.6)), with: .color(.white))
+            }
         }
         .accessibilityHidden(true)
     }
@@ -217,18 +340,22 @@ struct Meter: View {
     let value: Double?
     let alarm: Alarm
     let ink: Ink
+    var tint: Color? = nil
 
     private static let width: CGFloat = 76
 
     var body: some View {
+        let color = Ink.color(of: alarm, or: tint ?? ink.accent)
         ZStack(alignment: .leading) {
             Capsule().fill(ink.track)
             if let value, value.isFinite {
-                Capsule().fill(Ink.color(of: alarm, or: ink.accent))
-                    .frame(width: max(6, Self.width * min(max(value, 0), 1)))
+                let fillWidth = max(6, Self.width * min(max(value, 0), 1))
+                Capsule()
+                    .fill(LinearGradient(colors: [color.opacity(0.75), color], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: fillWidth)
             }
         }
-        .frame(width: Self.width, height: 6)
+        .frame(width: Self.width, height: 6.5)
         .accessibilityHidden(true)
     }
 }
@@ -243,37 +370,58 @@ struct MicRow: View {
 
     var body: some View {
         let level = muted ? nil : (meter.level ?? fallbackLevel)
+        let active = min((level ?? 0) * 3, 1)
         Row(
-            symbol: "mic", name: "Microphone", note: name.replacingOccurrences(of: " Microphone", with: ""),
-            value: muted ? "Muted" : level == nil ? "" : "On", ink: ink
-        ) { Meter(value: level.map { min($0 * 3, 1) }, alarm: .none, ink: ink) }
+            symbol: muted ? "mic.slash.fill" : "mic.fill",
+            name: "Microphone",
+            note: name.replacingOccurrences(of: " Microphone", with: ""),
+            value: muted ? "Muted" : level == nil ? "Idle" : "Live",
+            ink: ink,
+            tint: muted ? ink.crimson : (level == nil ? ink.secondary : ink.mint)
+        ) {
+            // 10-segment studio LED level strip.
+            HStack(spacing: 2.5) {
+                ForEach(0..<10, id: \.self) { index in
+                    let lit = !muted && level != nil && Double(index) / 10.0 < active
+                    let barColor: Color = index >= 8 ? ink.crimson : index >= 6 ? ink.amber : ink.mint
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(lit ? barColor : ink.track)
+                        .frame(width: 5, height: 10)
+                }
+            }
+            .accessibilityHidden(true)
+        }
     }
 }
 
-/// Icon, name, something small to look at, and the value. Like a list of holdings.
+/// Icon, name, something small to look at, and the value.
 struct Row<Middle: View>: View {
     let symbol: String
     let name: String
     let note: String
     let value: String
     let ink: Ink
+    var tint: Color? = nil
     @ViewBuilder let middle: Middle
 
     var body: some View {
+        let color = tint ?? ink.accent
         HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.accent)
-                .frame(width: 30, height: 30).background(Circle().fill(ink.track))
+            Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(color)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.opacity(ink.isDark ? 0.14 : 0.11)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color.opacity(0.22), lineWidth: 0.75))
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
-                Text(note).font(.system(size: 11)).foregroundStyle(ink.secondary)
+                Text(name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(ink.primary)
+                Text(note).font(.system(size: 10.5)).foregroundStyle(ink.secondary)
             }
             .lineLimit(1)
             Spacer(minLength: 6)
             middle
-            Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(ink.primary)
+            Text(value).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).monospacedDigit().foregroundStyle(ink.primary)
                 .lineLimit(1).frame(width: 78, alignment: .trailing)
         }
-        .frame(height: 41)
+        .frame(height: 39)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name): \(value), \(note)")
     }
@@ -288,102 +436,196 @@ struct DashboardView: View {
 
     var body: some View {
         let ink = Ink.of(scheme)
-        VStack(spacing: 0) {
-            header(ink)
-            Rectangle().fill(ink.line).frame(height: 1)
-            HStack(alignment: .top, spacing: 0) {
-                left(ink).padding(20).frame(width: 400)
-                Rectangle().fill(ink.line).frame(width: 1)
-                right(ink).padding(.horizontal, 20).padding(.vertical, 12).frame(width: 379)
+        WindowShell(width: 820, ink: ink, glow: model.stopping.isOn ? ink.crimson : ink.accent) {
+            VStack(spacing: 0) {
+                header(ink)
+                Rectangle().fill(ink.line).frame(height: 1)
+                HStack(alignment: .top, spacing: 14) {
+                    left(ink).frame(width: 382)
+                    right(ink).frame(width: 392)
+                }
+                .padding(16)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 780)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ink.surface))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.line))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func card<Content: View>(_ ink: Ink, tint: Color? = nil, @ViewBuilder _ content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return content()
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                ZStack {
+                    shape.fill(ink.card)
+                    if let tint {
+                        shape.fill(LinearGradient(colors: [tint.opacity(ink.isDark ? 0.10 : 0.06), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                })
+            .overlay(shape.strokeBorder(ink.line, lineWidth: 1))
     }
 
     private func header(_ ink: Ink) -> some View {
-        HStack(spacing: 8) {
-            Text("Voi").font(.system(size: 16, weight: .bold)).foregroundStyle(ink.primary)
-            Text(model.voice?.label ?? "Standing by").font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink.accent).padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Capsule().fill(ink.track))
+        let voiceColor = model.voice?.color(in: ink) ?? ink.secondary
+        return HStack(spacing: 10) {
+            VoiMark(size: 26, tint: model.stopping.isOn ? ink.crimson : nil)
+            Text("VOI")
+                .font(.system(size: 14, weight: .heavy, design: .monospaced))
+                .tracking(2.0)
+                .foregroundStyle(ink.primary)
+            StatusPill(label: model.voice?.label ?? "Standing by", color: voiceColor, dot: model.voice != nil)
             Spacer()
             if let words = model.stopping.words(at: Date()) {
-                Text(words).font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.hex(0xDC3C3D)).lineLimit(1)
+                Text(words).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ink.crimson).lineLimit(1)
             }
-            Text(model.now, style: .time).font(.system(size: 13)).foregroundStyle(ink.secondary)
+            Text(model.now, style: .time)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(ink.secondary)
             Button { mute() } label: {
-                Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(model.muted ? Ink.hex(0xDC3C3D) : ink.primary)
-                    .frame(width: 34, height: 28).background(RoundedRectangle(cornerRadius: 8).fill(ink.line)).contentShape(Rectangle())
+                Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(model.muted ? ink.crimson : ink.primary)
+                    .frame(width: 34, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(model.muted ? ink.crimson.opacity(0.16) : ink.card))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(model.muted ? ink.crimson.opacity(0.4) : ink.line, lineWidth: 1))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(model.muted ? "Unmute" : "Mute")
             Button { stop() } label: {
-                Text("STOP").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                    .frame(width: 64, height: 28).background(RoundedRectangle(cornerRadius: 8).fill(Ink.hex(0xDC3C3D)))
-                    .opacity(model.stopping.isOn ? 0.4 : 1).contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    Image(systemName: "octagon.fill").font(.system(size: 9))
+                    Text("STOP").font(.system(size: 11.5, weight: .heavy, design: .monospaced)).tracking(0.8)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LinearGradient(colors: [Ink.hex(0xFF4F5E), Ink.hex(0xC92334)], startPoint: .top, endPoint: .bottom)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
+                .opacity(model.stopping.isOn ? 0.42 : 1)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop all of Voi's work")
             Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(ink.secondary)
-                    .frame(width: 26, height: 26).background(Circle().fill(ink.line)).contentShape(Circle())
+                Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(ink.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(ink.card))
+                    .overlay(Circle().strokeBorder(ink.line, lineWidth: 1))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
+        .padding(.horizontal, 18)
+        .frame(height: 54)
     }
 
     private func left(_ ink: Ink) -> some View {
         let vitals = model.vitals
         let state = alarm(vitals.cpu)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("Processor").font(.system(size: 13)).foregroundStyle(ink.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(percent(vitals.cpu)).font(.system(size: 44, weight: .semibold)).monospacedDigit().foregroundStyle(ink.primary)
-                Text(vitals.cpu == nil ? "" : word(for: state)).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.secondary)
-            }
-            Trend(values: model.cpuHistory, color: Ink.color(of: state, or: ink.accent), ceiling: 1, filled: true).frame(height: 92)
-            HStack {
-                Text("Last 2 minutes, 0 to 100%")
-                Spacer()
-                Text("Now")
-            }
-            .font(.system(size: 11)).foregroundStyle(ink.secondary)
-
-            Text("Each core").font(.system(size: 11)).foregroundStyle(ink.secondary).padding(.top, 8)
-            HStack(spacing: 4) {
-                ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
-                    ZStack(alignment: .bottom) {
-                        Rectangle().fill(ink.track)
-                        Rectangle().fill(ink.accent).frame(height: 24 * load)
+        let cpuColor = Ink.color(of: state, or: ink.accent)
+        let cpuNumber = vitals.cpu.flatMap { $0.isFinite ? "\(whole(($0 * 100).rounded()))" : nil }
+        return VStack(alignment: .leading, spacing: 12) {
+            card(ink, tint: cpuColor) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Eyebrow(text: "Processor Telemetry", ink: ink)
+                        Spacer()
+                        if vitals.cpu != nil {
+                            StatusPill(label: word(for: state), color: state == .none ? ink.mint : cpuColor)
+                        }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text(cpuNumber ?? "n/a")
+                            .font(.system(size: 50, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(ink.primary)
+                        if cpuNumber != nil {
+                            Text("%")
+                                .font(.system(size: 22, weight: .medium, design: .rounded))
+                                .foregroundStyle(ink.secondary)
+                        }
+                    }
+                    Trend(values: model.cpuHistory, color: cpuColor, ceiling: 1, filled: true, grid: true)
+                        .frame(height: 128)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.well))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ink.line, lineWidth: 0.75))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    HStack {
+                        Text("2 MIN WINDOW · 0–100%")
+                        Spacer()
+                        Text("LIVE")
+                    }
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(ink.secondary)
                 }
             }
-            .frame(height: 24)
 
-            Text("Busiest of your apps").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary).padding(.top, 12)
-            if vitals.busiest.isEmpty {
-                Text("Nothing much").font(.system(size: 12)).foregroundStyle(ink.secondary)
-            }
-            ForEach(vitals.busiest, id: \.name) { app in
-                HStack {
-                    Text(app.name).lineLimit(1).foregroundStyle(ink.primary)
-                    Spacer()
-                    Text("\(percent(app.share)) of a core").monospacedDigit().foregroundStyle(ink.secondary)
+            card(ink) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Eyebrow(text: "Core Matrix", ink: ink)
+                        Spacer()
+                        if !vitals.cores.isEmpty {
+                            Text("\(vitals.cores.count) CORES")
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(ink.secondary)
+                        }
+                    }
+                    if vitals.cores.isEmpty {
+                        Text("Waiting for processor telemetry")
+                            .font(.system(size: 11.5)).foregroundStyle(ink.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    } else {
+                        HStack(spacing: 4) {
+                            ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
+                                let clamped = load.isFinite ? min(max(load, 0), 1) : 0
+                                let barColor = clamped >= 0.92 ? ink.crimson : clamped >= 0.75 ? ink.amber : ink.accent
+                                ZStack(alignment: .bottom) {
+                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(ink.well)
+                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                        .fill(LinearGradient(colors: [barColor, barColor.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+                                        .frame(height: max(2, 40 * clamped))
+                                }
+                                .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(ink.line, lineWidth: 0.5))
+                            }
+                        }
+                        .frame(height: 40)
+                    }
                 }
-                .font(.system(size: 12))
+            }
+
+            card(ink) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Eyebrow(text: "Busiest Apps", ink: ink)
+                    if vitals.busiest.isEmpty {
+                        Text("Nothing much running").font(.system(size: 12)).foregroundStyle(ink.secondary)
+                    }
+                    ForEach(vitals.busiest, id: \.name) { app in
+                        let share = app.share.isFinite ? min(max(app.share, 0), 1) : 0
+                        HStack(spacing: 8) {
+                            Text(app.name).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
+                            Spacer(minLength: 8)
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(ink.track)
+                                Capsule().fill(ink.accent.opacity(0.85)).frame(width: max(4, 44 * share))
+                            }
+                            .frame(width: 44, height: 4)
+                            Text(percent(app.share))
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(ink.secondary)
+                                .frame(width: 42, alignment: .trailing)
+                        }
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func right(_ ink: Ink) -> some View {
@@ -391,67 +633,92 @@ struct DashboardView: View {
         let wifi = wifiQuality(vitals.wifiSignal)
         let hot = heat(vitals.heat)
         let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
-        let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s link" } ?? ""
+        let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s" } ?? ""
         let hearing = model.microphone
-        return VStack(alignment: .leading, spacing: 0) {
-            MicRow(name: hearing.name, fallbackLevel: hearing.level, muted: model.muted, ink: ink, meter: model.meter)
-            Row(
-                symbol: "bubble.left.and.bubble.right", name: "Conversation",
-                note: hearing.note + (hearing.delay == nil ? "" : ", time to answer"),
-                value: hearing.delay.map { String(format: "%.1f s", $0) } ?? "", ink: ink
-            ) { EmptyView() }
-            Row(
-                symbol: "memorychip", name: "Memory",
-                note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
-                value: percent(vitals.memory), ink: ink
-            ) { Meter(value: vitals.memory, alarm: alarm(vitals.memory), ink: ink) }
-            Row(
-                symbol: "cube", name: "Graphics", note: vitals.gpu == nil ? "Not reported" : word(for: alarm(vitals.gpu)),
-                value: percent(vitals.gpu), ink: ink
-            ) { Meter(value: vitals.gpu, alarm: alarm(vitals.gpu), ink: ink) }
-            Row(
-                symbol: "wifi", name: vitals.wifiName ?? "Wi-Fi", note: wifi.word + speed,
-                value: vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a", ink: ink
-            ) { SignalBars(level: wifi.level, ink: ink) }
-            Row(
-                symbol: "arrow.down", name: "Download", note: "Last 2 minutes",
-                value: vitals.download == nil ? "n/a" : size(vitals.download) + "/s", ink: ink
-            ) { Trend(values: model.downHistory, color: ink.accent).frame(width: 76, height: 24) }
-            Row(
-                symbol: "arrow.up", name: "Upload", note: "Last 2 minutes",
-                value: vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s", ink: ink
-            ) { Trend(values: model.upHistory, color: ink.accent).frame(width: 76, height: 24) }
-            Row(
-                symbol: "internaldrive", name: "Disk", note: "Used, \(size(vitals.diskFree)) free",
-                value: percent(diskUsed), ink: ink
-            ) { Meter(value: diskUsed, alarm: alarm(diskUsed), ink: ink) }
-            Row(
-                symbol: "thermometer.medium", name: "Heat level", note: "As reported by macOS, not degrees",
-                value: hot.word, ink: ink
-            ) { EmptyView() }
-            if let battery = vitals.battery {
-                Row(
-                    symbol: "battery.75percent", name: "Battery",
-                    note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "Not charging",
-                    value: percent(battery), ink: ink
-                ) { Meter(value: battery, alarm: battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none, ink: ink) }
-            }
-            Text("Voi's jobs").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
-                .padding(.top, 10).padding(.bottom, 4)
-            if model.jobs.isEmpty {
-                Text("No jobs").font(.system(size: 12)).foregroundStyle(ink.secondary)
-            }
-            ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
-                HStack {
-                    Text(job.title).lineLimit(1).foregroundStyle(ink.primary)
-                    Spacer()
-                    Text("\(job.cost.isEmpty ? "" : job.cost + ", ")\(job.status), \(duration(model.now.timeIntervalSince(job.since)))")
-                        .lineLimit(1).layoutPriority(1).foregroundStyle(ink.secondary)
+        return VStack(alignment: .leading, spacing: 12) {
+            card(ink, tint: hearing.talking ? ink.mint : nil) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Eyebrow(text: "Voice Console", ink: ink).padding(.bottom, 4)
+                    MicRow(name: hearing.name, fallbackLevel: hearing.level, muted: model.muted, ink: ink, meter: model.meter)
+                    Rectangle().fill(ink.line).frame(height: 1)
+                    Row(
+                        symbol: "waveform.and.mic", name: "Conversation",
+                        note: hearing.note + (hearing.delay == nil ? "" : " · latency"),
+                        value: hearing.delay.map { String(format: "%.1f s", $0) } ?? "—",
+                        ink: ink, tint: hearing.connected ? ink.mint : ink.secondary
+                    ) { EmptyView() }
                 }
-                .font(.system(size: 12)).padding(.vertical, 2)
+            }
+
+            card(ink) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Eyebrow(text: "System Vitals", ink: ink).padding(.bottom, 4)
+                    Row(
+                        symbol: "memorychip", name: "Memory",
+                        note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
+                        value: percent(vitals.memory), ink: ink, tint: ink.accent
+                    ) { Meter(value: vitals.memory, alarm: alarm(vitals.memory), ink: ink, tint: ink.accent) }
+                    Row(
+                        symbol: "cube", name: "Graphics", note: vitals.gpu == nil ? "Not reported" : word(for: alarm(vitals.gpu)),
+                        value: percent(vitals.gpu), ink: ink, tint: ink.steel
+                    ) { Meter(value: vitals.gpu, alarm: alarm(vitals.gpu), ink: ink, tint: ink.steel) }
+                    Row(
+                        symbol: "wifi", name: vitals.wifiName ?? "Wi-Fi", note: wifi.word + speed,
+                        value: vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a", ink: ink, tint: ink.mint
+                    ) { SignalBars(level: wifi.level, ink: ink) }
+                    Row(
+                        symbol: "arrow.down", name: "Download", note: "Last 2 minutes",
+                        value: vitals.download == nil ? "n/a" : size(vitals.download) + "/s", ink: ink, tint: ink.mint
+                    ) { Trend(values: model.downHistory, color: ink.mint).frame(width: 76, height: 22) }
+                    Row(
+                        symbol: "arrow.up", name: "Upload", note: "Last 2 minutes",
+                        value: vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s", ink: ink, tint: ink.accent
+                    ) { Trend(values: model.upHistory, color: ink.accent).frame(width: 76, height: 22) }
+                    Row(
+                        symbol: "internaldrive", name: "Disk", note: "\(size(vitals.diskFree)) free",
+                        value: percent(diskUsed), ink: ink, tint: ink.steel
+                    ) { Meter(value: diskUsed, alarm: alarm(diskUsed), ink: ink, tint: ink.steel) }
+                    Row(
+                        symbol: "thermometer.medium", name: "Thermal", note: "macOS thermal state",
+                        value: hot.word, ink: ink, tint: Ink.color(of: hot.alarm, or: ink.secondary)
+                    ) { EmptyView() }
+                    if let battery = vitals.battery {
+                        let bAlarm: Alarm = battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none
+                        Row(
+                            symbol: vitals.charging ? "battery.100percent.bolt" : "battery.75percent", name: "Battery",
+                            note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "On battery",
+                            value: percent(battery), ink: ink, tint: Ink.color(of: bAlarm, or: ink.mint)
+                        ) { Meter(value: battery, alarm: bAlarm, ink: ink, tint: ink.mint) }
+                    }
+                }
+            }
+
+            card(ink) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Eyebrow(text: "Voi's Jobs", ink: ink)
+                        Spacer()
+                        Text("UP \(duration(vitals.uptime))")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(ink.secondary)
+                    }
+                    if model.jobs.isEmpty {
+                        Text("Idle — ask Voi to start something").font(.system(size: 11.5)).foregroundStyle(ink.secondary)
+                    }
+                    ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
+                        let dotColor = job.status == "running" ? ink.accent : job.status == "completed" ? ink.mint : ink.secondary
+                        HStack(spacing: 7) {
+                            Circle().fill(dotColor).frame(width: 6, height: 6)
+                            Text(job.title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
+                            Spacer(minLength: 6)
+                            Text("\(job.cost.isEmpty ? "" : job.cost + " · ")\(duration(model.now.timeIntervalSince(job.since)))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .lineLimit(1).layoutPriority(1).foregroundStyle(ink.secondary)
+                        }
+                    }
+                }
             }
             Spacer(minLength: 0)
-            Text("Mac on for \(duration(vitals.uptime))").font(.system(size: 11)).foregroundStyle(ink.secondary).padding(.top, 8)
         }
     }
 }
@@ -463,8 +730,8 @@ struct SignalBars: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 3) {
             ForEach(1...4, id: \.self) { bar in
-                RoundedRectangle(cornerRadius: 1.5).fill(bar <= level ? ink.accent : ink.track)
-                    .frame(width: 5, height: CGFloat(4 + bar * 4))
+                RoundedRectangle(cornerRadius: 1.5).fill(bar <= level ? ink.mint : ink.track)
+                    .frame(width: 4.5, height: 5 + CGFloat(bar) * 3.5)
             }
         }
         .accessibilityHidden(true)
