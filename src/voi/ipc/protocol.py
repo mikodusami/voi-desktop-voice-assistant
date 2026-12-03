@@ -37,8 +37,13 @@ class ProtocolError(Exception):
 
 
 def pack(message: dict[str, Any]) -> bytes:
-    """Package a JSON message."""
-    content = json.dumps(message).encode()
+    """Package a JSON message, refusing non-standard numbers and oversized frames."""
+    try:
+        content = json.dumps(message, allow_nan=False, ensure_ascii=False).encode()
+    except (TypeError, ValueError):
+        raise ProtocolError("unusable message") from None
+    if len(content) > MAX_MESSAGE:
+        raise ProtocolError("message too large")
     return len(content).to_bytes(4, "big") + bytes([JSON]) + content
 
 
