@@ -39,8 +39,8 @@ def arranged_folders() -> frozenset[str]:
 
 
 def _real(folder: str) -> str:
-    """Return a folder's real path, even if it has vanished."""
-    return os.path.realpath(os.path.expanduser(folder))
+    """Return a folder's real path, spelled as on disk, even if it has vanished."""
+    return files.true_path(os.path.expanduser(folder))
 
 
 def save_arrangement(folder: str, on: bool) -> None:
