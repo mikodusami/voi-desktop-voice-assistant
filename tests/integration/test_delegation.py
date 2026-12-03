@@ -15,8 +15,9 @@ from voi import config
 from voi.agents import claude
 from voi.conversation import tools
 from voi.core import models
-from voi.execution import file_map
+from voi.execution import file_map, research, suite
 from voi.memory import state_store
+from voi.orchestration import executor
 from voi.runtime import delegation
 from voi.security import credentials, engine
 from voi.voice import provider
@@ -51,12 +52,15 @@ async def window(
     usual: str | None = "/project",
 ) -> AsyncIterator[Window]:
     """Open the window, and close it properly afterwards."""
-    permissions = engine.PermissionEngine(store, claude.grant_template("/project"))
+    policies = _policies(worker)
+    permissions = engine.PermissionEngine(
+        store, delegation.grant_template(["/project"], policies)
+    )
     async with delegation.delegation(
         store,
         permissions,
         config.VoiSettings(),
-        worker,
+        policies,
         places or file_map.FileMap(["/project"]),
         usual,
     ) as made:
@@ -126,9 +130,12 @@ async def test_each_job_gets_only_its_own_folder(
     places = file_map.FileMap([base])
     (shop,) = places.find("shop", "folder").matches
     (code,) = places.find("app py", "file").matches
-    permissions = engine.PermissionEngine(store, claude.grant_template(base))
+    policies = _policies(FakeExecutor())
+    permissions = engine.PermissionEngine(
+        store, delegation.grant_template([base], policies)
+    )
     async with delegation.delegation(
-        store, permissions, config.VoiSettings(), FakeExecutor(), places
+        store, permissions, config.VoiSettings(), policies, places
     ) as made:
         w = Window(store, made)
         job = {"title": "work", "objective": "x"}
@@ -140,11 +147,40 @@ async def test_each_job_gets_only_its_own_folder(
             grant = await permissions._grant_of(tx, task)
         assert grant is not None
         assert grant.readable_paths == (f"{base}/shop",)
+        assert grant.allowed_tools == claude.ALLOWANCE.tools
+
+        tested = await w.ask("run_tests", folder_ticket=shop.ticket)
+        assert (tested["accepted"], tested["folder"]) == (True, "shop")
+        asked = await w.ask("research_web", title="work", question="Why?")
+        assert asked["accepted"]
+        tasks = {task.executor_id: task for task in await store.list_tasks()}
+        async with store.transaction("test", uuid4()) as tx:
+            run = await permissions._grant_of(tx, tasks["tests"])
+            web = await permissions._grant_of(tx, tasks["research"])
+        assert run is not None
+        assert web is not None
+        assert (run.allowed_tools, run.allowed_domains) == (("tests.run",), ())
+        assert run.readable_paths == (f"{base}/shop",)
+        assert (web.allowed_tools, web.readable_paths) == (("research.web",), ())
 
         for ticket in (code.ticket, "t-00000000", "/diary", None):
             no = await w.ask("delegate_to_claude", folder_ticket=ticket, **job)
             assert "Nothing was started" in no["error"]
-        assert len(await store.list_tasks()) == 1
+        no = await w.ask("run_tests", folder_ticket=code.ticket)
+        assert "Nothing was started" in no["error"]
+        assert len(await store.list_tasks()) == 3
+
+
+def _policies(worker: FakeExecutor) -> dict[str, executor.ExecutorPolicy]:
+    """Let one fake worker do every kind of job, with the real allowances."""
+    return {
+        name: executor.ExecutorPolicy(worker, allowance=allowance)
+        for name, allowance in (
+            (claude.EXECUTOR_ID, claude.ALLOWANCE),
+            (suite.EXECUTOR_ID, suite.ALLOWANCE),
+            (research.EXECUTOR_ID, research.ALLOWANCE),
+        )
+    }
 
 
 def _project_tree(base: Path) -> str:
@@ -283,3 +319,62 @@ def test_finding_claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     monkeypatch.setattr("voi.agents.sandbox.SANDBOX_EXEC", str(tmp_path / "gone"))
     with pytest.raises(delegation.DelegationError, match="sandbox"):
         delegation.find_claude(lambda _n: str(real))
+
+
+def test_who_is_hired(store: state_store.StateStore, tmp_path: Path) -> None:
+    """No places: research only. No Claude: no Claude form. Nobody is promised."""
+    permissions = engine.PermissionEngine(store)
+    key = SecretStr("k")
+
+    def hire(*, places: bool, helper: delegation.Setup | None) -> set[str]:
+        """Return the names of the workers."""
+        return set(
+            delegation.make_policies(
+                store,
+                lambda: permissions,
+                config.VoiSettings(),
+                helper,
+                key,
+                places,
+                tmp_path,
+            )
+        )
+
+    ready = delegation.Setup("/claude", key)
+    assert hire(places=False, helper=ready) == {"research"}
+    assert hire(places=True, helper=None) == {"research", "tests"}
+    assert hire(places=True, helper=ready) == {"research", "tests", "claude"}
+    some = tools.TaskTools(
+        store,
+        None,  # type: ignore[arg-type]
+        file_map.FileMap([]),
+        None,
+        frozenset({"research"}),
+    )
+    offered = {tool["name"] for tool in some.declarations}
+    assert offered == {"research_web", "check_task", "cancel_task", "change_task"}
+
+
+@pytest.mark.asyncio
+async def test_forms_for_missing_workers_do_not_exist(
+    store: state_store.StateStore,
+) -> None:
+    """Calling one anyway is an unknown function, not a queued job nobody takes."""
+    some = tools.TaskTools(
+        store,
+        None,  # type: ignore[arg-type]
+        file_map.FileMap([]),
+        "/project",
+        frozenset({"research"}),
+    )
+    call = provider.ToolCall(
+        "1", "delegate_to_claude", {"title": "x", "objective": "x"}
+    )
+    assert "no such function" in (await some.handle(call))["error"]
+
+
+def test_allowances_only_shrink(store: state_store.StateStore) -> None:
+    """An allowance that asks for more than the template has is refused."""
+    small = engine.PermissionEngine(store)
+    with pytest.raises(ValueError, match="not allowed"):
+        small.new_grant(uuid4(), None, research.ALLOWANCE)
