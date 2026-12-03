@@ -2583,6 +2583,22 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message (D-075); test output; a summary of the rules.
 
+### D-085: T12 to T19 merged into main and pushed
+
+- **Timestamp (UTC):** recorded 2026-12-03T18:36:17Z (`date -u`)
+- **Task/step:** Repository, branches `feat/t19-anything` and `main`
+- **Status:** Approved (developer: "mereg and push to main").
+- **Decision:**
+  1. `main` is fast-forwarded to `feat/t19-anything`, which holds T15, T16, T17, T19 and the
+     T13/T14 work, and pushed without force. This is permission for this push only.
+  2. The repository stays private, without a license, until the developer decides.
+- **Checks before pushing:** private (404 next to a public 200); no key patterns and no email
+  address of the developer in 9,849 changed lines; 1,545 tests pass, and 1,593 with the Mac
+  tests earlier the same day.
+- **Affected files:** this log
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
