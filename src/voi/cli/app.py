@@ -565,6 +565,9 @@ def start(
                                 settings.audio.input_device,
                                 lambda: stage.wake() if stage else None,
                                 typer.echo,
+                                lambda action, on: (
+                                    stage.menu(action, on) if stage else None
+                                ),
                             )
                         )
                         await runtime_wake.start_app(bundle, socket)
@@ -572,10 +575,12 @@ def start(
                             runtime_foreground.PANEL_TOOL,
                             runtime_foreground.VITALS_TOOL,
                         )
+                        microphone = audio_companion.CompanionAudio(
+                            line,
+                            microphone,
+                            lambda: stage.wake_enabled if stage else waking,
+                        )
                         if waking:
-                            microphone = audio_companion.CompanionAudio(
-                                line, microphone
-                            )
                             typer.echo(
                                 f'Say "{settings.audio.wake_word}" or press Enter.'
                             )
@@ -606,6 +611,12 @@ def start(
                     line=line,
                     wake_enabled=waking,
                     looking=looking,
+                    save_wake=lambda on: settings_file.save_setting(
+                        config.default_config_path(Path.home()),
+                        "audio",
+                        "wake_enabled",
+                        on,
+                    ),
                 )
                 await stage.run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
