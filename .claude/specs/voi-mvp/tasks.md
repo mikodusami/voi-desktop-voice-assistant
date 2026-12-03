@@ -68,6 +68,7 @@ Strict mode, when the developer requests it, additionally requires:
   - Voi in the middle, one branch per current task, and under each task the steps that its worker reported: for Claude, the files read and searches made. All tasks visible at once; one task can be opened for detail. Finished and failed work looks different, with words as well as colour. Needs progress events from the workers, for example Claude Code's streamed output. Show the design of that stream before coding it, because it comes from the sandboxed agent and is untrusted text. Only reported facts, no invented steps or percentages. Little processor use, and none while hidden. Test P15.
   - _Requirements: R05, R09, R13, R17_
 - [ ] 10. T10 — macOS context and immutable anchors.
+  - Built (D-062): the front app, window title and document, one picture on request, and an unchangeable anchor with drift detection. Still open: F5 with the real permissions.
   - App/window metadata, authorised on-demand screenshot, explicit workspace; verify focus unchanged and drift. F5 evidence, P10.
   - _Requirements: R10, R12–R13_
 - [ ] 11. T11 — Isolated Claude writes, reviewable diffs, controlled redirection.
