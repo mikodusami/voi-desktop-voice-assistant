@@ -20,10 +20,20 @@ _log = logging.getLogger(__name__)
 class CompanionAudio:
     """An ``AudioBackend`` with two microphones and one speaker."""
 
-    def __init__(self, line: companion.Companion, usual: backend.AudioBackend) -> None:
-        """Remember the line to the app, and the usual hardware."""
+    def __init__(
+        self,
+        line: companion.Companion,
+        usual: backend.AudioBackend,
+        wanted: Callable[[], bool] = lambda: True,
+    ) -> None:
+        """Remember the line to the app, the usual hardware, and when to use the app.
+
+        ``wanted`` says whether wake listening is on now. Without it, the app's
+        microphone is left alone, so macOS never has to ask about it.
+        """
         self._line = line
         self._usual = usual
+        self._wanted = wanted
 
     def start_capture(self, push: Callable[[bytes], None]) -> None:
         """Listen through the app, or through the usual microphone without it."""
@@ -36,7 +46,7 @@ class CompanionAudio:
             except backend.AudioUnavailableError:
                 _log.error("no microphone is left")
 
-        if not self._line.start_capture(push, lost):
+        if not (self._wanted() and self._line.start_capture(push, lost)):
             self._usual.start_capture(push)
 
     def stop_capture(self) -> None:
