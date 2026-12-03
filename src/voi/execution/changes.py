@@ -517,9 +517,13 @@ class ChangeStore:
                     done.append(change)
                     self._put(found, change, change.old, change.new)
             except (files.FileAccessError, ChangeError, OSError) as error:
-                self._put_back(found, done)
+                if self._put_back(found, done):
+                    raise ChangeError(
+                        f"nothing was applied, because {change.path} failed: {error}"
+                    ) from None
                 raise ChangeError(
-                    f"nothing was applied, because {change.path} failed: {error}"
+                    f"{change.path} failed: {error}. Some files were changed and could"
+                    " not be put back. voi undo can finish putting them back."
                 ) from None
             self._set_state(change_id, ChangeState.APPLIED)
             return found
@@ -558,18 +562,26 @@ class ChangeStore:
                 raise ChangeError(f"these changes are already {state}")
             self._set_state(change_id, ChangeState.DISCARDED)
 
-    def overlay(self, change_id: UUID, work: Path) -> tuple[str, ...]:
+    def overlay(
+        self, change_id: UUID, work: Path, *, partial: bool = False
+    ) -> tuple[str, ...]:
         """Put earlier proposed changes into a fresh copy, for a job that continues.
 
         Files that differ from what those changes were based on are left as they are,
         and their names are returned. The rules for paths are the same as in the real
         folder: nothing outside the copy, no links and no protected names.
+
+        In a ``partial`` copy, a missing file may simply not have been copied. So a
+        deletion there cannot count as done, and is returned as left out too.
         """
         found, _ = self.get(change_id)
         copy = found.evolve(folder=str(work))
         skipped = []
         for change in found.files:
             now = self._hash_now(copy, change)
+            if partial and now is None and change.old is not None:
+                skipped.append(change.path)
+                continue
             if now == change.new:
                 continue  # Already applied.
             if now != change.old:
@@ -625,15 +637,20 @@ class ChangeStore:
         _make_folders(found.folder, change.path)
         files.write_file(path, data, expected=old)
 
-    def _put_back(self, found: ChangeSet, done: Sequence[FileChange]) -> None:
-        """Undo a half-finished apply. If that fails too, it stays ``applying``."""
+    def _put_back(self, found: ChangeSet, done: Sequence[FileChange]) -> bool:
+        """Undo a half-finished apply, and return whether every file is as before.
+
+        If not, the set stays ``applying``, so that ``undo`` can finish the job.
+        """
         for change in reversed(done):
             with contextlib.suppress(files.FileAccessError, ChangeError, OSError):
                 if self._hash_now(found, change) == change.new != change.old:
                     self._put(found, change, change.new, change.old)
-        with contextlib.suppress(ChangeError):
+        with contextlib.suppress(ChangeError, OSError):
             if all(self._hash_now(found, c) == c.old for c in found.files):
                 self._set_state(found.id, ChangeState.WAITING)
+                return True
+        return False
 
     def _set_state(self, change_id: UUID, state: ChangeState) -> None:
         """Store the state in one step, so that it is never half written."""
