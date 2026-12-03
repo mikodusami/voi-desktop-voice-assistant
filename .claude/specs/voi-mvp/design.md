@@ -29,7 +29,7 @@ AudioBackend -> RealtimeVoiceProvider -> ConversationController -> TaskOrchestra
 A native Swift app: a floating non-activating indicator, then an on-demand panel and a menu bar icon. It is a view, not a second owner of state. Voi publishes state over the private Unix IPC; the companion sends back only the same commands as the CLI. It holds no tasks, grants, provider keys or business rules. Any input to Voi stays voice or a button; there is no chat field or transcript history. The IPC and STOP design needs developer approval before coding.
 
 ## Background browser and model choice (R18, R19, ADR-40, ADR-41)
-Planned, not designed in detail. The browser is another supervised worker with its own profile and allowance; it reuses the task engine, approvals and emergency stop. Model choice is a local table in the orchestration settings, applied when a job starts.
+The browser is another supervised worker with its own profile and allowance; it reuses the task engine, approvals and emergency stop (ADR-48). Model choice is a local table in the orchestration settings, applied when a job starts.
 
 ## Error handling
 Fail closed on unavailable state/security; isolate individual worker failures; bounded provider reconnect; degrade missing OS permission; record unresolved execution and retain capacity until reconciled; never replay uncertain effects. External content untrusted. See security release gates.
