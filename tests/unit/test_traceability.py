@@ -8,8 +8,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
-PLANNED = {"R20"}
-"""Not built yet: any kind of work (T19)."""
+PLANNED: set[str] = set()
+"""Requirements that are not built yet."""
 
 
 def _numbers(letter: str, text: str) -> set[str]:
