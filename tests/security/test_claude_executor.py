@@ -283,6 +283,11 @@ async def test_no_step_up_without_money_or_after_a_stop(job: Job) -> None:
     job.token.cancel()
     await made._climb(job.task, purse.Purse(1.0, {}), job.token, work)
     assert len(tried) == 4
+    job.token = executor.CancellationToken()
+    unknown = purse.Purse(1.0, {})
+    unknown.is_complete = False
+    await made._climb(job.task, unknown, job.token, work)
+    assert len(tried) == 5
 
 
 @pytest.mark.asyncio
@@ -301,6 +306,16 @@ async def test_a_fixed_model_is_respected(job: Job) -> None:
     job.processes.script = [HARD, HARD]
     await job.run()
     assert job.processes.tries == [("opus", "medium")]
+
+
+def test_a_fixed_model_is_a_ceiling() -> None:
+    """A job fixed to Haiku may not ask the door for Opus. Cheaper helpers are fine."""
+    ladder = config.ModelSettings().ladder
+    assert claude._allowed("claude-haiku-5-5", ladder) == {"claude-haiku-5-5"}
+    sonnet = claude._allowed("sonnet", ladder)
+    assert sonnet == {"sonnet", "claude-sonnet-5-5", "claude-haiku-5-5"}
+    assert "claude-opus-5-5" in claude._allowed("Opus", ladder)
+    assert claude._allowed("my-model", ladder) == {"my-model"}
 
 
 @pytest.mark.asyncio
