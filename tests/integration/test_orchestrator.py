@@ -618,7 +618,9 @@ async def test_retry_refused_when_budget_or_queue_is_used_up(
 async def test_storage_failure_does_not_kill_the_engine(
     store: StateStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """If an end cannot be recorded, the task stays live until reconciled."""
+    """If an end cannot be recorded, even after trying again, the task stays live
+    until reconciled."""
+    monkeypatch.setattr(orchestrator_module, "_RETRY_SECONDS", (0.01, 0.01))
     async with _harness(store) as h:
         task_id = await h.create("work")
         await h.running("work")
