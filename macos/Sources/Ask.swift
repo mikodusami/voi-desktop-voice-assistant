@@ -27,10 +27,14 @@ struct AskView: View {
             }
             Text(verbatim: model.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(ink.primary).lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: model.detail).font(.system(size: 13)).foregroundStyle(ink.primary)
-                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(ink.track.opacity(0.5)))
-                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(verbatim: model.detail).font(.system(size: 13)).foregroundStyle(ink.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxHeight: 280)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10).fill(ink.track.opacity(0.5)))
             HStack(spacing: 10) {
                 button("Allow once", strong: true, ink) { answer(true) }
                 button("Don't allow", strong: false, ink) { answer(false) }
@@ -61,7 +65,7 @@ final class AskWindow {
     private var panel: FloatingPanel!
     private var host: ClickableHost<AskView>!
     private var number = ""
-    private var since = Date()
+    private var since = ContinuousClock.now
 
     /// A click this soon was meant for whatever was there before the window popped up.
     static let tooSoon = 0.7
@@ -85,12 +89,13 @@ final class AskWindow {
     }
 
     func ask(_ number: String, title: String, detail: String) {
+        guard !number.isEmpty else { return }
         self.number = number
         model.title = title
         model.detail = detail
-        since = Date()
+        since = .now
         let size = host.fittingSize
-        if let screen = NSScreen.main?.visibleFrame {
+        if let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             let place = NSPoint(x: screen.midX - size.width / 2, y: max(screen.minY, screen.maxY - size.height - 70))
             panel.setFrame(NSRect(origin: place, size: size), display: true)
         }
@@ -104,7 +109,7 @@ final class AskWindow {
     }
 
     func click(_ yes: Bool) {
-        guard !number.isEmpty, !yes || Date().timeIntervalSince(since) >= Self.tooSoon else { return }
+        guard !number.isEmpty, !yes || since.duration(to: .now) >= .seconds(Self.tooSoon) else { return }
         send(["type": "asked", "id": number, "yes": yes])
         end(number)
     }
