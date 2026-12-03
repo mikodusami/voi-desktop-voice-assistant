@@ -181,7 +181,10 @@ func serve(_ path: String) {
                     menu.status = (talking, muted, wake)
                     dashboard.model.muted = muted
                     dashboard.model.microphone.talking = talking
-                    if !talking { dashboard.model.microphone.level = nil }
+                    if !talking || muted {
+                        dashboard.setLevel(nil)
+                        dashboard.model.microphone.level = nil
+                    }
                 }
             case "emergency":
                 let engaged = message["engaged"] as? Bool ?? false
@@ -833,14 +836,13 @@ func focusTest() {
     check(!window.isVisible && sent.isEmpty, "no review before it is complete")
     window.finish(review.id)
     window.hear(.undo, began: 1, ended: 0.5)  // Nothing has been applied, so nothing to undo.
-    window.click("apply")
-    window.click("apply")  // A double click is one answer.
+    window.click("apply")  // Too soon: ignore an accidental click right after pop-up.
+    window.click("always")
+    check(sent.isEmpty, "a hasty apply does not count")
     window.hear(.discard, began: 1, ended: 0.5)
-    check(sent == ["apply button"], "answers: \(sent)")
+    check(sent == ["discard voice"], "spoken answers: \(sent)")
     window.begin(review)
     window.finish(review.id)
-    window.hear(.discard, began: 1, ended: 0.5)
-    check(sent == ["apply button", "discard voice"], "spoken answers: \(sent)")
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
         pill.show(.speaking)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
@@ -849,6 +851,10 @@ func focusTest() {
             check(!pill.hasKeyboard, "the pill has no keyboard focus")
             check(dashboard.isVisible && !dashboard.hasKeyboard, "the panel is visible without focus")
             check(window.isVisible && !window.hasKeyboard, "the review is visible without focus")
+            window.click("apply")
+            window.click("apply")  // A double click is one answer.
+            window.hear(.discard, began: 1, ended: 0.5)
+            check(sent == ["discard voice", "apply button"], "considered apply counts once: \(sent)")
             check(question.isVisible && !question.hasKeyboard, "the question is visible without focus")
             question.click(true)
             check(clicks == [false, true] && !question.isVisible, "a considered yes counts")
