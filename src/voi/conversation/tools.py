@@ -171,6 +171,61 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
         },
     },
     {
+        "name": "do_work",
+        "description": (
+            "Start one background job of any kind that no other function fits: make or"
+            " convert files, work through data, write and run programs, build things,"
+            " study documents. Claude does it in a locked room, with a copy of one"
+            " folder"
+            " or none, the programs on this Mac, and no internet except questions to"
+            " Google."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "A few words."},
+                "objective": {
+                    "type": "string",
+                    "description": (
+                        "The whole job in the user's own terms, and what they want"
+                        " to get."
+                    ),
+                },
+                "folder_ticket": {
+                    "type": "string",
+                    "description": (
+                        "The ticket of the one folder it is about, from find_files."
+                        " Leave"
+                        " it out if none is needed."
+                    ),
+                },
+                "difficulty": _DIFFICULTY,
+                "is_long": _IS_LONG,
+                "hidden_mistakes": _HIDDEN,
+                "wish": _WISH,
+            },
+            "required": ["title", "objective"],
+        },
+    },
+    {
+        "name": "propose_test_command",
+        "description": (
+            "Propose how one project is tested, such as 'make test', if run_tests"
+            " does not"
+            " know. The user sees it on the screen and decides. It is remembered and"
+            " only"
+            " ever runs in the locked room."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "folder_ticket": {"type": "string"},
+                "command": {"type": "string"},
+            },
+            "required": ["folder_ticket", "command"],
+        },
+    },
+    {
         "name": "browse_sites",
         "description": (
             "Start one background job in Voi's own separate browser, on websites"
@@ -256,8 +311,10 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
 _NEEDS: Final[Mapping[str, str]] = {
     "delegate_to_claude": "claude",
     "edit_files": "claude_edit",
-    "show_changes": "claude_edit",
     "run_tests": "tests",
+    "show_changes": "claude_edit",
+    "propose_test_command": "tests",
+    "do_work": "worker",
     "research_web": "research",
     "browse_sites": "browser",
     "open_browser_window": "browser",
@@ -265,12 +322,16 @@ _NEEDS: Final[Mapping[str, str]] = {
 """Which worker a form needs. The others need none."""
 
 
+_EDITS: Final[frozenset[str]] = frozenset({"claude_edit", "worker"})
+"""Workers whose results can be changes that wait for the user."""
+
 _RESULT: Final[Mapping[str, str]] = {
     "claude": "report_from_claude_unverified",
     "claude_edit": "facts_from_voi_then_claudes_own_words",
     "tests": "verdict_from_the_exit_code_then_output",
     "research": "answer_from_the_web_unverified",
     "browser": "report_from_the_browser_unverified",
+    "worker": "facts_from_voi_then_claudes_own_words",
 }
 """What a result is called, so that nobody mistakes an opinion for a fact."""
 
@@ -336,6 +397,13 @@ class _Question(_Form):
     question: models.Text
 
 
+class _Propose(_Form):
+    """Which project, and how it is tested."""
+
+    folder_ticket: str = Field(max_length=50)
+    command: str = Field(min_length=1, max_length=500)
+
+
 class _Browse(_Work):
     """The details of a browser job."""
 
@@ -380,6 +448,7 @@ class TaskTools:
         desk: review.Reviewer | None = None,
         book: ledger.Ledger | None = None,
         hands: by_hand.BrowserDesk | None = None,
+        propose: Callable[[str, str], None] | None = None,
     ) -> None:
         """Remember the database, for facts, the orchestrator, for decisions, the map,
         the desk where changes wait for the user, and the household book.
@@ -387,6 +456,7 @@ class TaskTools:
         self._desk = desk
         self._book = book
         self._hands = hands
+        self._propose = propose
         self._store = store
         self._engine = engine
         self._places = places
@@ -418,6 +488,24 @@ class TaskTools:
                             preferred_executor="research",
                         ),
                     )
+                case "do_work":
+                    return await self._work(
+                        call, _Delegate.model_validate(call.arguments)
+                    )
+                case "propose_test_command" if self._propose is not None:
+                    proposal = _Propose.model_validate(call.arguments)
+                    entry = self._places.redeem(proposal.folder_ticket)
+                    if entry is None or not entry.is_folder:
+                        return {"error": "Find the project with find_files first."}
+                    if not proposal.command.isprintable():
+                        # What the user sees must be exactly what would be remembered.
+                        return {"error": "The command has invisible characters in it."}
+                    self._propose(entry.path, proposal.command.strip())
+                    return {
+                        "ok": "The proposal is on the user's screen. Once they allow"
+                        " it,"
+                        " call run_tests."
+                    }
                 case "browse_sites":
                     return await self._browse(
                         call, _Browse.model_validate(call.arguments)
@@ -545,6 +633,32 @@ class TaskTools:
         )
         return {**answer, "folder": PurePosixPath(entry.path).name}
 
+    async def _work(self, call: provider.ToolCall, job: _Delegate) -> Mapping[str, Any]:
+        """Ask for a job of any kind, with the folder behind the ticket or with none."""
+        folder = None
+        if job.folder_ticket is not None:
+            entry = self._places.redeem(job.folder_ticket)
+            if entry is None or not entry.is_folder:
+                return {
+                    "error": "Nothing was started. Find the folder with find_files"
+                    " first."
+                }
+            folder = entry.path
+        answer = await self._send(
+            call,
+            models.CreateTask(
+                title=job.title,
+                objective=job.objective,
+                folder=folder,
+                context=await self.remember(),
+                needs=job.needs,
+                preferred_executor="worker",
+            ),
+        )
+        if folder is None:
+            return answer
+        return {**answer, "folder": PurePosixPath(folder).name}
+
     async def _browse(self, call: provider.ToolCall, job: _Browse) -> Mapping[str, Any]:
         """Check the sites' names and ask for a browser job on exactly those."""
         sites = tuple(dict.fromkeys(gate.clean_site(site) for site in job.sites))
@@ -651,7 +765,7 @@ class TaskTools:
         if result.success and task.status is models.TaskStatus.COMPLETED:
             answer[_RESULT.get(task.executor_id or "", "result")] = result.summary
             answer["report_is_saved"] = bool(result.artifacts)
-            if self._desk is not None and task.executor_id == "claude_edit":
+            if self._desk is not None and task.executor_id in _EDITS:
                 state = await self._desk.state_of(attempts[-1].id)
                 answer["the_changes_are"] = state or "none"
         elif not result.success:
