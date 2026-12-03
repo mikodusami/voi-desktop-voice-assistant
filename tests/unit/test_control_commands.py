@@ -84,10 +84,14 @@ def test_looking_without_a_running_voi() -> None:
     assert "No job has" in _run("permissions").output
     waiting = _job("Wait\x1b[31m here")
     done = _job("Done", ended=True)
+    assert "queued: 1" in _run("status").output
+    allowed = _run("permissions").output
+    assert str(waiting.id)[:8] in allowed
+    assert "claude.read" in allowed
     _run("emergency-stop")
     shown = _run("status").output
     assert "EMERGENCY STOP is active" in shown
-    assert "queued: 1" in shown
+    assert "queued" not in shown  # STOP cancelled it, so a reset cannot start it.
     assert "may not have heard: 1" in shown
     listed = _run("tasks", "--all").output
     assert "Wait<U+001B>[31m here" in listed
@@ -95,9 +99,6 @@ def test_looking_without_a_running_voi() -> None:
     whole = _run("task", str(done.id)[:10].upper()).output
     assert "All good<U+001B>" in whole
     assert "Attempt 1: succeeded" in whole
-    allowed = _run("permissions").output
-    assert str(waiting.id)[:8] in allowed
-    assert "claude.read" in allowed
     for vague in ("", "zzz"):
         assert _run("task", vague).exit_code == 1
 
@@ -237,6 +238,29 @@ def test_nobody_to_talk_to() -> None:
     assert "microphone is closed" in _run("mute").output
 
 
+def test_a_running_voi_without_its_side_door() -> None:
+    """No side door, but the lock is held: Voi runs, and that is not hidden."""
+    with instance.only_one(Path.home()):
+        for words in (("status",), ("stop",), ("mute",)):
+            result = _run(*words)
+            assert result.exit_code == 1
+            assert "cannot be asked" in result.output
+            assert "not running" not in result.output
+
+
+def test_starting_tolerates_a_door_that_is_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While Voi starts, a door that does not answer yet is no reason to give up."""
+
+    async def not_yet(*_parts: Any, **_details: Any) -> None:
+        """Be a door that is still being built."""
+        raise control.ControlError("Voi is running but did not answer")
+
+    monkeypatch.setattr(control, "ask", not_yet)
+    assert control_commands._ask("status", starting=True) is None
+
+
 class Child:
     """Pretends to be the Voi that moves out."""
 
@@ -264,7 +288,9 @@ def test_moving_to_the_background(monkeypatch: pytest.MonkeyPatch) -> None:
     answers: list[dict[str, Any] | None] = [None, {"ok": True}]
     monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(
-        control_commands, "_ask", lambda _q: answers.pop(0) if answers else None
+        control_commands,
+        "_ask",
+        lambda _q, **_k: answers.pop(0) if answers else None,
     )
     monkeypatch.setattr(runtime_wake, "is_built", lambda: False)
     result = testing.CliRunner().invoke(_background())
