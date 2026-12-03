@@ -28,6 +28,14 @@ _MAX_HEAD: Final[int] = 32 * 1024
 _MAX_BODY: Final[int] = 1024 * 1024
 _MAX_ANSWER: Final[int] = 200_000
 _MOST_VISITORS: Final[int] = 16
+_STRANGER_SECONDS: Final[float] = 10.0
+"""How long a connection may take to show its pass."""
+_IDLE_SECONDS: Final[float] = 300.0
+"""How long a known customer's connection may wait between requests."""
+_ONCE: Final[frozenset[str]] = frozenset(
+    {"authorization", "content-length", "transfer-encoding"}
+)
+"""Headers that must not appear twice: two readers could pick different ones."""
 
 _log = logging.getLogger(__name__)
 
@@ -57,6 +65,8 @@ class ToolServer:
         self._tools = {tool.name: tool for tool in tools}
         self._server: asyncio.Server | None = None
         self._visitors: set[asyncio.Task[Any]] = set()
+        self._strangers: list[asyncio.Task[Any]] = []
+        """Connections that have not shown the pass yet, oldest first."""
         self._turn = asyncio.Lock()
         self.token = secrets.token_urlsafe(32)
         self.port = 0
@@ -101,58 +111,92 @@ class ToolServer:
     async def _serve(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        """Answer requests on one connection until it ends or gets rude."""
+        """Answer requests on one connection until it ends or gets rude.
+
+        Other programs on this Mac can connect too. They cannot show the pass, so they
+        get a few seconds, and when the counter is full the oldest of them makes room.
+        Claude, once known, may keep its connection open between requests.
+        """
         if len(self._visitors) >= _MOST_VISITORS:
-            writer.close()
-            return
-        if (visitor := asyncio.current_task()) is not None:
+            if not self._strangers:
+                writer.close()
+                return
+            # It leaves a moment later; until then, one more is fine.
+            self._strangers.pop(0).cancel()
+        visitor = asyncio.current_task()
+        if visitor is not None:
             self._visitors.add(visitor)
             visitor.add_done_callback(self._visitors.discard)
+            self._strangers.append(visitor)
+        known = False
         try:
             while True:
-                status, body = await self._answer_one(reader)
+                waiting = _IDLE_SECONDS if known else _STRANGER_SECONDS
+                async with asyncio.timeout(waiting):
+                    status, body, more = await self._answer_one(reader)
+                if not known and status != b"401 no" and visitor in self._strangers:
+                    known = True
+                    self._strangers.remove(visitor)
                 writer.write(
                     b"HTTP/1.1 %b\r\ncontent-type: application/json\r\n"
                     b"content-length: %d\r\n\r\n%b" % (status, len(body), body)
                 )
                 await writer.drain()
-                if status.startswith(b"4") and status != b"405 no":
+                if not more:
                     return
-        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
-            pass  # Gone, or never going to make sense.
+        except (
+            OSError,
+            TimeoutError,
+            asyncio.IncompleteReadError,
+            asyncio.LimitOverrunError,
+        ):
+            pass  # Gone, slow, or never going to make sense.
         except asyncio.CancelledError:
-            pass  # The job is over.
+            pass  # The job is over, or a stranger made room.
         finally:
+            if visitor in self._strangers:
+                self._strangers.remove(visitor)
             writer.close()
 
-    async def _answer_one(self, reader: asyncio.StreamReader) -> tuple[bytes, bytes]:
-        """Read one request and return a status and a body."""
+    async def _answer_one(
+        self, reader: asyncio.StreamReader
+    ) -> tuple[bytes, bytes, bool]:
+        """Read one request. Return a status, a body and whether to read another.
+
+        Only a request whose end is certain lets the connection go on. Otherwise the
+        rest of it would be read as the next request.
+        """
         head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
         first, *lines = head.split("\r\n")
-        headers = {
-            name.strip().lower(): value.strip()
+        pairs = [
+            (name.strip().lower(), value.strip())
             for name, _, value in (line.partition(":") for line in lines if line)
-        }
+        ]
+        headers = dict(pairs)
+        named = [name for name, _ in pairs if name in _ONCE]
         offered = headers.get("authorization", "").encode("latin-1")
         if not hmac.compare_digest(offered, f"Bearer {self.token}".encode()):
-            return b"401 no", b""
-        if not first.startswith("POST / "):
-            return b"405 no", b""
-        length = headers.get("content-length", "")
+            return b"401 no", b"", False
+        if len(named) != len(set(named)) or "transfer-encoding" in headers:
+            return b"400 no", b"", False
+        length = headers.get("content-length", "0" if first.startswith("GET ") else "")
         if not (length.isascii() and length.isdigit()) or int(length) > _MAX_BODY:
-            return b"413 no", b""
+            return b"413 no", b"", False
+        if not first.startswith("POST / "):
+            # Claude Code asks for a stream of news this way. There is none. With no
+            # body, the next request starts right after this one.
+            return b"405 no", b"", int(length) == 0
         try:
             question: Any = json.loads(await reader.readexactly(int(length)))
         except (ValueError, RecursionError):
-            return b"400 no", b""
+            return b"400 no", b"", False
         if not isinstance(question, dict):
-            return b"400 no", b""
+            return b"400 no", b"", False
         if "id" not in question:
-            return b"202 Accepted", b""  # A remark, not a question.
+            return b"202 Accepted", b"", True  # A remark, not a question.
         answer = await self._reply(question)
-        return b"200 OK", json.dumps(
-            {"jsonrpc": "2.0", "id": question["id"], **answer}
-        ).encode()
+        body = json.dumps({"jsonrpc": "2.0", "id": question["id"], **answer})
+        return b"200 OK", body.encode(), True
 
     async def _reply(self, question: dict[str, Any]) -> dict[str, Any]:
         """Answer one question of the protocol."""
