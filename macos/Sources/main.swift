@@ -68,7 +68,8 @@ func serve(_ path: String) {
     let window = ReviewWindow(send: wire.send) { visible in listeners.forEach { $0(visible) } }
     let map = WorkMap()
     map.onVisible = { wire.send(["type": "menu", "action": "map", "on": $0]) }
-    let menu = MenuIcon(dashboard: dashboard, pill: pill, window: window, map: map) { action, on in
+    let question = AskWindow(send: wire.send)
+    let menu = MenuIcon(dashboard: dashboard, pill: pill, window: window, map: map, question: question) { action, on in
         wire.send(["type": "menu", "action": action, "on": on])
     }
     // The database lies next to the socket. Nobody sends its path over the line.
@@ -142,6 +143,12 @@ func serve(_ path: String) {
             case "map":
                 let jobs = (message["jobs"] as? [[String: Any]] ?? []).map(MapJob.init)
                 DispatchQueue.main.async { map.take(jobs) }
+            case "ask":
+                let words = ["id", "title", "detail"].map { message[$0] as? String ?? "" }
+                DispatchQueue.main.async { question.ask(words[0], title: words[1], detail: words[2]) }
+            case "ask_end":
+                let id = message["id"] as? String ?? ""
+                DispatchQueue.main.async { question.end(id) }
             case "map_panel":
                 let visible = message["visible"] as? Bool ?? false
                 DispatchQueue.main.async { map.show(visible) }
@@ -278,6 +285,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let wake = NSMenuItem(title: "Listen for Wake Phrase", action: #selector(toggleWake), keyEquivalent: "")
     private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
     private let work = NSMenuItem(title: "", action: #selector(toggleMap), keyEquivalent: "")
+    private let browser = NSMenuItem(title: "Open Voi's Browser", action: #selector(openBrowser), keyEquivalent: "")
     private let stop = NSMenuItem(title: "STOP All Work", action: #selector(stopEverything), keyEquivalent: "")
     private let changes = NSMenuItem(title: "Review Changes", action: #selector(reviewChanges), keyEquivalent: "")
     private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
@@ -291,11 +299,13 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let pill: Pill
     private let window: ReviewWindow
     private let map: WorkMap
+    private let question: AskWindow
     private var location: LocationPermission!
     private let wish: (String, Bool) -> Void
     var status = (talking: false, muted: false, wake: false) { didSet { refresh() } }
 
-    init(dashboard: Dashboard, pill: Pill, window: ReviewWindow, map: WorkMap, wish: @escaping (String, Bool) -> Void) {
+    init(dashboard: Dashboard, pill: Pill, window: ReviewWindow, map: WorkMap, question: AskWindow, wish: @escaping (String, Bool) -> Void) {
+        self.question = question
         self.wish = wish
         self.map = map
         self.dashboard = dashboard
@@ -313,6 +323,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         menu.addItem(panel)
         menu.addItem(work)
         menu.addItem(changes)
+        menu.addItem(browser)
         menu.addItem(.separator())
         menu.addItem(stop)
         menu.addItem(.separator())
@@ -327,7 +338,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         appearance.submenu = submenu
         menu.addItem(appearance)
         for entry in [place, windowTitles, pictures] { menu.addItem(entry) }
-        for entry in [talk, mute, wake, panel, work, changes, stop, place, windowTitles, pictures] + lookItems { entry.target = self }
+        for entry in [talk, mute, wake, panel, work, changes, browser, stop, place, windowTitles, pictures] + lookItems { entry.target = self }
         item.menu = menu
         refresh()
     }
@@ -355,12 +366,14 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         pill.setAppearance(looks[look].name)
         window.setAppearance(looks[look].name)
         map.setAppearance(looks[look].name)
+        question.setAppearance(looks[look].name)
     }
 
     @objc private func toggleTalk() { wish("talk", !status.talking) }
     @objc private func toggleMute() { wish("mute", !status.muted) }
     @objc private func toggleWake() { wish("wake", !status.wake) }
     @objc private func reviewChanges() { wish("review", true) }
+    @objc private func openBrowser() { wish("browser", true) }
     @objc private func toggleMap() { map.show(!map.isVisible) }
     @objc private func stopEverything() { dashboard.stop() }
     @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
@@ -409,7 +422,7 @@ func printVitals() -> Never {
 @MainActor
 func menuTest() -> Never {
     var wishes: [String] = []
-    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill(), window: ReviewWindow(send: { _ in }), map: WorkMap()) { wishes.append("\($0) \($1)") }
+    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill(), window: ReviewWindow(send: { _ in }), map: WorkMap(), question: AskWindow(send: { _ in })) { wishes.append("\($0) \($1)") }
     let start = menu.titles
     check(start.contains("Start Talking") && start.contains("Mute"), "titles at rest")
     menu.click("Start Talking")
@@ -706,6 +719,12 @@ func photographWindows(into folder: String) {
             try? await Task.sleep(for: .seconds(0.5))
             take("real-map-detail-\(look)", map.shown)
             map.show(false)
+            let question = AskWindow(send: { _ in })
+            question.setAppearance(name)
+            question.ask("1", title: "Answer the club: a step on club.example", detail: "Type into 'Message': I am coming on Friday and bring a cake.\nClaude says it will: fill in the answer.")
+            try? await Task.sleep(for: .seconds(0.5))
+            take("real-ask-\(look)", question.shown)
+            question.end("1")
             let sample = sampleReview()
             window.begin(sample.review)
             window.add(sample.lines.joined(separator: "\n"))
@@ -786,6 +805,17 @@ func focusTest() {
     map.onVisible = { looking.append($0) }
     map.show(true)
     map.show(true)
+    var clicks: [Bool] = []
+    let question = AskWindow(send: { clicks.append($0["yes"] as! Bool) })
+    question.ask("1", title: "A step", detail: "Press 'Send'")
+    question.click(true)  // Too soon: this click was meant for something else.
+    check(question.isVisible && clicks.isEmpty, "a hasty yes does not count")
+    question.end("2")
+    check(question.isVisible, "the end of another question changes nothing")
+    question.click(false)
+    question.click(false)
+    check(!question.isVisible && clicks == [false], "a no counts at once, and once")
+    question.ask("2", title: "A step", detail: "Press 'Send'")
     let window = ReviewWindow(send: { sent.append("\($0["action"]!) \($0["by"]!)") })
     let review = sampleReview().review
     window.begin(review)
@@ -811,6 +841,9 @@ func focusTest() {
             check(!pill.hasKeyboard, "the pill has no keyboard focus")
             check(dashboard.isVisible && !dashboard.hasKeyboard, "the panel is visible without focus")
             check(window.isVisible && !window.hasKeyboard, "the review is visible without focus")
+            check(question.isVisible && !question.hasKeyboard, "the question is visible without focus")
+            question.click(true)
+            check(clicks == [false, true] && !question.isVisible, "a considered yes counts")
             check(map.isVisible && !map.hasKeyboard, "the map is visible without focus")
             map.show(false)
             check(!map.isVisible && looking == [true, false], "the map says once whether it is seen")
