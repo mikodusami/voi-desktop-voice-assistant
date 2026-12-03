@@ -92,6 +92,7 @@ from voi.config import (
     NotificationSettings,
     OrchestrationSettings,
     ResearchSettings,
+    TestingSettings,
     VoiceSettings,
     VoiSettings,
     _parse_toml,
@@ -132,12 +133,14 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "wake_word": "Hey Voi",
         "wake_word_sensitivity": 0.5,
         "wake_enabled": False,
+        "wake_language": "en_US",
         "input_device": "default",
         "output_device": "default",
     },
     "files": {"places": None},
     "research": {"model": "gemini-3.8-flash"},
     "browser": BrowserSettings().model_dump(),
+    "testing": {"commands": ()},
     "models": ModelSettings().model_dump(),
     "notifications": {
         "mode": "normal",
@@ -158,6 +161,7 @@ _SECTION_MODELS: dict[str, type[BaseModel]] = {
     "files": FilesSettings,
     "research": ResearchSettings,
     "browser": BrowserSettings,
+    "testing": TestingSettings,
     "models": ModelSettings,
     "notifications": NotificationSettings,
     "logging": LoggingSettings,
@@ -955,6 +959,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         "audio": {
             "wake_word": draw(_NON_BLANK_TEXT),
             "wake_enabled": draw(st.booleans()),
+            "wake_language": "en_US",
             "wake_word_sensitivity": draw(
                 st.floats(
                     min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False
@@ -966,6 +971,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         "files": {"places": None},
         "research": {"model": draw(_NON_BLANK_TEXT)},
         "browser": BrowserSettings().model_dump(),
+        "testing": {"commands": ()},
         "models": draw(_models_data()),
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
@@ -2957,12 +2963,14 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
             "wake_word": " Hey Computer ",
             "wake_word_sensitivity": 0.75,
             "wake_enabled": True,
+            "wake_language": "en_US",
             "input_device": "MacBook Pro Microphone",
             "output_device": "External Headphones",
         },
         "files": {"places": ("~/Projects", "/Volumes/Work")},
         "research": {"model": "gemini-x"},
         "browser": BrowserSettings().model_dump(),
+        "testing": {"commands": ()},
         "models": ModelSettings(
             ladder=ModelSettings().ladder[:1], limit_enabled=False
         ).model_dump(),
