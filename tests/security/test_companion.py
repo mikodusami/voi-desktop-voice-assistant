@@ -786,3 +786,32 @@ async def test_real_stop_never_invents_a_database(tmp_path: Path) -> None:
         helper.kill()
         await helper.wait()
     assert not (tmp_path / "none.sqlite3").exists()
+
+
+async def test_the_map_fits_into_one_message() -> None:
+    """Too many steps are cut, newest kept. Only changes are sent."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+
+        def jobs() -> list[dict[str, Any]]:
+            """Return twelve very busy jobs."""
+            return [
+                {
+                    "id": str(number),
+                    "steps": [
+                        {"place": f"{step}" + "\u754c" * 150} for step in range(20)
+                    ],
+                }
+                for number in range(12)
+            ]
+
+        a.end.show_map(jobs())
+        await eventually(lambda: app.last("map") != {})
+        sent = app.last("map")["jobs"]
+        assert len(sent) == 12
+        assert all(job["steps"][-1]["place"].startswith("19") for job in sent)
+        a.end.show_map(jobs())
+        assert a.end.open_map(True)
+        await eventually(lambda: app.last("map_panel") != {})
+        assert [m["type"] for m in app.told].count("map") == 1
