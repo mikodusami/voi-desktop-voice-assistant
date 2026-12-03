@@ -76,6 +76,7 @@ Strict mode, when the developer requests it, additionally requires:
   - Confirm containment; preserve uncommitted context explicitly; no auto merge; stop/reconcile old attempt before replacement; test real cancellation and stale callbacks.
   - _Requirements: R06, R09–R10, R12–R13_
 - [ ] 18. T18 — Model choice and cost control. (Do it right after T11 and before T17, because browser jobs use many model calls.)
+  - Built (D-071, D-072): ladder, one step up, cost record, monthly limit, terminal, panel and voice. Still open: comparing the rungs on sample jobs, which is billed and needs approval, and checking the estimates against a real bill.
   - The voice model fills in how hard a job is (simple, normal, hard); Voi maps that to models from a local list, so the choice costs no extra call. One step up after a failure, within the cost limit. Per-job cost record, monthly limit, and both on the computer panel. Compare models on a small set of sample jobs before choosing defaults, with the developer's approval for the cost (D-050).
   - _Requirements: R19_
 - [ ] 19. T19 — Any project, any work (D-071). (Do it after T18 and before T17, which becomes one more ability of the same worker.)
