@@ -2338,6 +2338,24 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message (D-075); LLD sections 11 and 12; test output.
 
+### D-077: Reduce Dashboard CPU from 32-64% to ~0% steady state
+
+- **Timestamp (UTC):** 2026-12-03T05:02:19Z (`date -u`)
+- **Task/step:** Companion app performance fix, branch `feat/t12-control`
+- **Status:** Approved by developer. Built and measured.
+- **Decision:**
+  1. Remove `.contentTransition(.numericText()).animation(.smooth(duration: 0.5), value: vitals.cpu)` from the Dashboard CPU readout and use `.monospacedDigit()` instead.
+  2. Skip `host.fittingSize` in `Dashboard.fit()` unless the panel has not yet been placed or its layout shape (`busiest` row count, `jobs` row count, battery row presence, money row presence) changed.
+  3. Update `DashboardModel.now` only when the displayed minute changes or when active jobs are listed (and refresh on `show(true)`), avoiding re-formatting `Text(model.now, style: .time)` every 2 seconds.
+  4. In `VitalsReader`, read `rssiValue()` and `transmitRate()` once per Wi-Fi check instead of twice, and throttle CoreWiFi XPC queries to every 10 seconds.
+  5. Cache `UInt16` interface index -> `en*` status in `VitalsReader` via a once-per-minute `getifaddrs()` pass instead of calling `if_indextoname()` (which invokes `getifaddrs()`) for every interface on every 2-second tick.
+- **Rationale:** Live stack sampling of the running `Voi.app` showed >80% of Main Thread CPU spent in SwiftUI `RBInterpolatedDisplayListContents` + `CGDrawingLayer` + `vImageSepConvolve_ARGB8888` software glyph blur animations every 2 seconds (both from the old binary's root animation and from `.contentTransition(.numericText())` animating on raw `Double` CPU changes), and 74% of `voi.vitals` time blocked in 6 synchronous CoreWiFi XPC calls every 2 seconds.
+- **Alternatives considered:** Gating `.contentTransition(.numericText())` on the formatted percentage string (still triggers software blur rasterization whenever the percentage changes); keeping 2-second CoreWiFi polling.
+- **Evidence:** Rebuilt `macos/build/Voi.app` (`./scripts/build_companion.sh`, `--self-test` ok); free macOS checks `test_real_app_passes_its_own_checks` and `test_real_vitals_are_plausible` passed; live 10-second run with Dashboard open used 0.18s total CPU including cold startup and 0.0% steady-state CPU (70 MB RSS, down from 32-64% CPU and 202 MB RSS).
+- **Affected files:** `macos/Sources/Dashboard.swift`, `macos/Sources/Vitals.swift`, `macos/Sources/main.swift`, `docs/DECISIONS-LOG.md`
+- **Supersedes / Superseded by:** None / None
+- **Source:** Live `sample` profile of `Voi.app`; developer batch approval.
+
 ---
 
 ## Open items
