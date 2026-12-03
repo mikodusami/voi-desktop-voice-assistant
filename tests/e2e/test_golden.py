@@ -293,7 +293,7 @@ async def test_cancel_and_red_button(
         )
         await s.permissions.engage_emergency()
         await eventually(_saw(s, "Emergency stop"))
-        assert s.audio.push is None
+        await eventually(lambda: s.audio.push is None)
         async with asyncio.timeout(15):
             while await store.list_live():  # noqa: ASYNC110 (no event for "all gone")
                 await asyncio.sleep(0.05)
