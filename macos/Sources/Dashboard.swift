@@ -14,23 +14,23 @@ struct Ink {
     let isDark: Bool
     let surface, card, well, primary, secondary, accent, accentSoft, mint, amber, crimson, steel, track, line, rim: Color
 
-    // High-contrast "Obsidian Studio" (dark) and "Warm Atelier" (light) palettes.
+    // Seamless pure-white-with-accent (light) and borderless obsidian (dark) palettes.
     static func of(_ scheme: ColorScheme) -> Ink {
         scheme == .dark
             ? Ink(
                 isDark: true,
-                surface: hex(0x0C0E12), card: hex(0x13161E), well: hex(0x090B0F),
-                primary: hex(0xF4F5F7), secondary: hex(0x8D95A5),
-                accent: hex(0xFF6E3A), accentSoft: hex(0xFF6E3A).opacity(0.16),
+                surface: hex(0x0D0F14), card: hex(0x151822), well: hex(0x12151D),
+                primary: hex(0xF5F6F8), secondary: hex(0x8B93A3),
+                accent: hex(0xFF6E3A), accentSoft: hex(0xFF6E3A).opacity(0.14),
                 mint: hex(0x2EE59D), amber: hex(0xF7B955), crimson: hex(0xFF4557), steel: hex(0x6EA4FF),
-                track: hex(0x1E2330), line: Color.white.opacity(0.085), rim: Color.white.opacity(0.15))
+                track: hex(0x1F2432), line: Color.white.opacity(0.06), rim: Color.white.opacity(0.06))
             : Ink(
                 isDark: false,
-                surface: hex(0xF4F1EA), card: hex(0xFFFFFF), well: hex(0xEAE5DA),
-                primary: hex(0x14161B), secondary: hex(0x5B606B),
-                accent: hex(0xDF4B1A), accentSoft: hex(0xDF4B1A).opacity(0.11),
-                mint: hex(0x0B8A5C), amber: hex(0xB96D00), crimson: hex(0xD42A3B), steel: hex(0x295BE0),
-                track: hex(0xE2DDD2), line: Color.black.opacity(0.09), rim: Color.white.opacity(0.95))
+                surface: hex(0xFFFFFF), card: hex(0xF5F6F8), well: hex(0xF6F7F9),
+                primary: hex(0x111318), secondary: hex(0x6C7380),
+                accent: hex(0xEA4E20), accentSoft: hex(0xEA4E20).opacity(0.10),
+                mint: hex(0x0A8F5E), amber: hex(0xC27200), crimson: hex(0xDC2A3C), steel: hex(0x2B5FE3),
+                track: hex(0xECEEF2), line: Color.black.opacity(0.05), rim: Color.black.opacity(0.04))
     }
 
     static func hex(_ value: Int) -> Color {
@@ -55,11 +55,9 @@ struct VoiMark: View {
         let top = tint ?? Ink.hex(0xFF7D45)
         let bottom = tint?.opacity(0.75) ?? Ink.hex(0xD93B14)
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
+            RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
                 .fill(LinearGradient(colors: [top, bottom], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.30, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
+                .shadow(color: top.opacity(0.28), radius: 6, y: 2)
             HStack(spacing: size * 0.09) {
                 Capsule().fill(.white.opacity(0.92)).frame(width: size * 0.11, height: size * 0.28)
                 Capsule().fill(.white).frame(width: size * 0.12, height: size * 0.54)
@@ -99,12 +97,11 @@ struct StatusPill: View {
         }
         .foregroundStyle(color)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(Capsule().fill(color.opacity(0.14)))
-        .overlay(Capsule().strokeBorder(color.opacity(0.28), lineWidth: 0.75))
+        .background(Capsule().fill(color.opacity(0.11)))
     }
 }
 
-/// Shared precision-instrument shell for Voi's floating windows.
+/// Shared seamless, borderless canvas shell for Voi's floating windows.
 struct WindowShell<Content: View>: View {
     let width: CGFloat
     let ink: Ink
@@ -112,23 +109,17 @@ struct WindowShell<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         let highlight = glow ?? ink.accent
         content
             .frame(width: width)
             .background(
                 ZStack(alignment: .topLeading) {
-                    LinearGradient(
-                        colors: ink.isDark ? [Ink.hex(0x11141B), ink.surface] : [Ink.hex(0xFAF8F3), ink.surface],
-                        startPoint: .top, endPoint: .bottom)
+                    ink.surface
                     RadialGradient(
-                        colors: [highlight.opacity(ink.isDark ? 0.12 : 0.08), .clear],
-                        center: .topLeading, startRadius: 0, endRadius: 340)
+                        colors: [highlight.opacity(ink.isDark ? 0.10 : 0.065), .clear],
+                        center: .topLeading, startRadius: 0, endRadius: 380)
                 })
-            .overlay(
-                shape.strokeBorder(
-                    LinearGradient(colors: [ink.rim, ink.line], startPoint: .top, endPoint: .bottom),
-                    lineWidth: 1))
             .clipShape(shape)
     }
 }
@@ -409,8 +400,7 @@ struct Row<Middle: View>: View {
         HStack(spacing: 10) {
             Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(color)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.opacity(ink.isDark ? 0.14 : 0.11)))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color.opacity(0.22), lineWidth: 0.75))
+                .background(Circle().fill(color.opacity(ink.isDark ? 0.13 : 0.09)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(ink.primary)
                 Text(note).font(.system(size: 10.5)).foregroundStyle(ink.secondary)
@@ -439,19 +429,18 @@ struct DashboardView: View {
         WindowShell(width: 820, ink: ink, glow: model.stopping.isOn ? ink.crimson : ink.accent) {
             VStack(spacing: 0) {
                 header(ink)
-                Rectangle().fill(ink.line).frame(height: 1)
-                HStack(alignment: .top, spacing: 14) {
-                    left(ink).frame(width: 382)
-                    right(ink).frame(width: 392)
+                HStack(alignment: .top, spacing: 34) {
+                    left(ink).frame(width: 368)
+                    right(ink).frame(width: 374)
                 }
-                .padding(16)
+                .padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 22)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private func card<Content: View>(_ ink: Ink, tint: Color? = nil, @ViewBuilder _ content: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    private func wash<Content: View>(_ ink: Ink, tint: Color? = nil, @ViewBuilder _ content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return content()
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -459,10 +448,9 @@ struct DashboardView: View {
                 ZStack {
                     shape.fill(ink.card)
                     if let tint {
-                        shape.fill(LinearGradient(colors: [tint.opacity(ink.isDark ? 0.10 : 0.06), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        shape.fill(LinearGradient(colors: [tint.opacity(ink.isDark ? 0.11 : 0.065), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
                 })
-            .overlay(shape.strokeBorder(ink.line, lineWidth: 1))
     }
 
     private func header(_ ink: Ink) -> some View {
@@ -487,25 +475,24 @@ struct DashboardView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(model.muted ? ink.crimson : ink.primary)
                     .frame(width: 34, height: 28)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(model.muted ? ink.crimson.opacity(0.16) : ink.card))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(model.muted ? ink.crimson.opacity(0.4) : ink.line, lineWidth: 1))
-                    .contentShape(Rectangle())
+                    .background(Capsule().fill(model.muted ? ink.crimson.opacity(0.14) : ink.card))
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(model.muted ? "Unmute" : "Mute")
             Button { stop() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "octagon.fill").font(.system(size: 9))
-                    Text("STOP").font(.system(size: 11.5, weight: .heavy, design: .monospaced)).tracking(0.8)
+                    Text("STOP").font(.system(size: 11, weight: .heavy, design: .monospaced)).tracking(0.8)
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 12).frame(height: 28)
+                .padding(.horizontal, 13).frame(height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(LinearGradient(colors: [Ink.hex(0xFF4F5E), Ink.hex(0xC92334)], startPoint: .top, endPoint: .bottom)))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
+                    Capsule()
+                        .fill(LinearGradient(colors: [Ink.hex(0xFF4F5E), Ink.hex(0xD42334)], startPoint: .top, endPoint: .bottom)))
+                .shadow(color: Ink.hex(0xFF4557).opacity(model.stopping.isOn ? 0 : 0.25), radius: 8, y: 3)
                 .opacity(model.stopping.isOn ? 0.42 : 1)
-                .contentShape(Rectangle())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop all of Voi's work")
@@ -513,14 +500,13 @@ struct DashboardView: View {
                 Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(ink.secondary)
                     .frame(width: 28, height: 28)
                     .background(Circle().fill(ink.card))
-                    .overlay(Circle().strokeBorder(ink.line, lineWidth: 1))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 18)
-        .frame(height: 54)
+        .padding(.horizontal, 22)
+        .frame(height: 60)
     }
 
     private func left(_ ink: Ink) -> some View {
@@ -528,99 +514,89 @@ struct DashboardView: View {
         let state = alarm(vitals.cpu)
         let cpuColor = Ink.color(of: state, or: ink.accent)
         let cpuNumber = vitals.cpu.flatMap { $0.isFinite ? "\(whole(($0 * 100).rounded()))" : nil }
-        return VStack(alignment: .leading, spacing: 12) {
-            card(ink, tint: cpuColor) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Eyebrow(text: "Processor Telemetry", ink: ink)
-                        Spacer()
-                        if vitals.cpu != nil {
-                            StatusPill(label: word(for: state), color: state == .none ? ink.mint : cpuColor)
+        return VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Eyebrow(text: "Processor Telemetry", ink: ink)
+                    Spacer()
+                    if vitals.cpu != nil {
+                        StatusPill(label: word(for: state), color: state == .none ? ink.mint : cpuColor)
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(cpuNumber ?? "n/a")
+                        .font(.system(size: 56, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(ink.primary)
+                    if cpuNumber != nil {
+                        Text("%")
+                            .font(.system(size: 24, weight: .medium, design: .rounded))
+                            .foregroundStyle(ink.secondary)
+                    }
+                }
+                Trend(values: model.cpuHistory, color: cpuColor, ceiling: 1, filled: true, grid: true)
+                    .frame(height: 146)
+                HStack {
+                    Text("2 MIN WINDOW · 0–100%")
+                    Spacer()
+                    Text("LIVE")
+                }
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(ink.secondary.opacity(0.8))
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Eyebrow(text: "Core Matrix", ink: ink)
+                    Spacer()
+                    if !vitals.cores.isEmpty {
+                        Text("\(vitals.cores.count) CORES")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(ink.secondary)
+                    }
+                }
+                if vitals.cores.isEmpty {
+                    Text("Waiting for processor telemetry")
+                        .font(.system(size: 11.5)).foregroundStyle(ink.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                } else {
+                    HStack(spacing: 5) {
+                        ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
+                            let clamped = load.isFinite ? min(max(load, 0), 1) : 0
+                            let barColor = clamped >= 0.92 ? ink.crimson : clamped >= 0.75 ? ink.amber : ink.accent
+                            ZStack(alignment: .bottom) {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ink.track)
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(LinearGradient(colors: [barColor, barColor.opacity(0.55)], startPoint: .top, endPoint: .bottom))
+                                    .frame(height: max(3, 42 * clamped))
+                            }
                         }
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(cpuNumber ?? "n/a")
-                            .font(.system(size: 50, weight: .semibold, design: .rounded))
+                    .frame(height: 42)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Eyebrow(text: "Busiest Apps", ink: ink)
+                if vitals.busiest.isEmpty {
+                    Text("Nothing much running").font(.system(size: 12)).foregroundStyle(ink.secondary)
+                }
+                ForEach(vitals.busiest, id: \.name) { app in
+                    let share = app.share.isFinite ? min(max(app.share, 0), 1) : 0
+                    HStack(spacing: 8) {
+                        Text(app.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
+                        Spacer(minLength: 8)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(ink.track)
+                            Capsule().fill(ink.accent.opacity(0.9)).frame(width: max(4, 48 * share))
+                        }
+                        .frame(width: 48, height: 4.5)
+                        Text(percent(app.share))
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                             .monospacedDigit()
-                            .foregroundStyle(ink.primary)
-                        if cpuNumber != nil {
-                            Text("%")
-                                .font(.system(size: 22, weight: .medium, design: .rounded))
-                                .foregroundStyle(ink.secondary)
-                        }
-                    }
-                    Trend(values: model.cpuHistory, color: cpuColor, ceiling: 1, filled: true, grid: true)
-                        .frame(height: 128)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.well))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ink.line, lineWidth: 0.75))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    HStack {
-                        Text("2 MIN WINDOW · 0–100%")
-                        Spacer()
-                        Text("LIVE")
-                    }
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundStyle(ink.secondary)
-                }
-            }
-
-            card(ink) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Eyebrow(text: "Core Matrix", ink: ink)
-                        Spacer()
-                        if !vitals.cores.isEmpty {
-                            Text("\(vitals.cores.count) CORES")
-                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(ink.secondary)
-                        }
-                    }
-                    if vitals.cores.isEmpty {
-                        Text("Waiting for processor telemetry")
-                            .font(.system(size: 11.5)).foregroundStyle(ink.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                    } else {
-                        HStack(spacing: 4) {
-                            ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
-                                let clamped = load.isFinite ? min(max(load, 0), 1) : 0
-                                let barColor = clamped >= 0.92 ? ink.crimson : clamped >= 0.75 ? ink.amber : ink.accent
-                                ZStack(alignment: .bottom) {
-                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(ink.well)
-                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                        .fill(LinearGradient(colors: [barColor, barColor.opacity(0.6)], startPoint: .top, endPoint: .bottom))
-                                        .frame(height: max(2, 40 * clamped))
-                                }
-                                .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).strokeBorder(ink.line, lineWidth: 0.5))
-                            }
-                        }
-                        .frame(height: 40)
-                    }
-                }
-            }
-
-            card(ink) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Eyebrow(text: "Busiest Apps", ink: ink)
-                    if vitals.busiest.isEmpty {
-                        Text("Nothing much running").font(.system(size: 12)).foregroundStyle(ink.secondary)
-                    }
-                    ForEach(vitals.busiest, id: \.name) { app in
-                        let share = app.share.isFinite ? min(max(app.share, 0), 1) : 0
-                        HStack(spacing: 8) {
-                            Text(app.name).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
-                            Spacer(minLength: 8)
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(ink.track)
-                                Capsule().fill(ink.accent.opacity(0.85)).frame(width: max(4, 44 * share))
-                            }
-                            .frame(width: 44, height: 4)
-                            Text(percent(app.share))
-                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(ink.secondary)
-                                .frame(width: 42, alignment: .trailing)
-                        }
+                            .foregroundStyle(ink.secondary)
+                            .frame(width: 42, alignment: .trailing)
                     }
                 }
             }
@@ -635,12 +611,11 @@ struct DashboardView: View {
         let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
         let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s" } ?? ""
         let hearing = model.microphone
-        return VStack(alignment: .leading, spacing: 12) {
-            card(ink, tint: hearing.talking ? ink.mint : nil) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Eyebrow(text: "Voice Console", ink: ink).padding(.bottom, 4)
+        return VStack(alignment: .leading, spacing: 22) {
+            wash(ink, tint: hearing.talking ? ink.mint : nil) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Eyebrow(text: "Voice Console", ink: ink).padding(.bottom, 2)
                     MicRow(name: hearing.name, fallbackLevel: hearing.level, muted: model.muted, ink: ink, meter: model.meter)
-                    Rectangle().fill(ink.line).frame(height: 1)
                     Row(
                         symbol: "waveform.and.mic", name: "Conversation",
                         note: hearing.note + (hearing.delay == nil ? "" : " · latency"),
@@ -650,71 +625,67 @@ struct DashboardView: View {
                 }
             }
 
-            card(ink) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Eyebrow(text: "System Vitals", ink: ink).padding(.bottom, 4)
+            VStack(alignment: .leading, spacing: 0) {
+                Eyebrow(text: "System Vitals", ink: ink).padding(.bottom, 6)
+                Row(
+                    symbol: "memorychip", name: "Memory",
+                    note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
+                    value: percent(vitals.memory), ink: ink, tint: ink.accent
+                ) { Meter(value: vitals.memory, alarm: alarm(vitals.memory), ink: ink, tint: ink.accent) }
+                Row(
+                    symbol: "cube", name: "Graphics", note: vitals.gpu == nil ? "Not reported" : word(for: alarm(vitals.gpu)),
+                    value: percent(vitals.gpu), ink: ink, tint: ink.steel
+                ) { Meter(value: vitals.gpu, alarm: alarm(vitals.gpu), ink: ink, tint: ink.steel) }
+                Row(
+                    symbol: "wifi", name: vitals.wifiName ?? "Wi-Fi", note: wifi.word + speed,
+                    value: vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a", ink: ink, tint: ink.mint
+                ) { SignalBars(level: wifi.level, ink: ink) }
+                Row(
+                    symbol: "arrow.down", name: "Download", note: "Last 2 minutes",
+                    value: vitals.download == nil ? "n/a" : size(vitals.download) + "/s", ink: ink, tint: ink.mint
+                ) { Trend(values: model.downHistory, color: ink.mint).frame(width: 76, height: 22) }
+                Row(
+                    symbol: "arrow.up", name: "Upload", note: "Last 2 minutes",
+                    value: vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s", ink: ink, tint: ink.accent
+                ) { Trend(values: model.upHistory, color: ink.accent).frame(width: 76, height: 22) }
+                Row(
+                    symbol: "internaldrive", name: "Disk", note: "\(size(vitals.diskFree)) free",
+                    value: percent(diskUsed), ink: ink, tint: ink.steel
+                ) { Meter(value: diskUsed, alarm: alarm(diskUsed), ink: ink, tint: ink.steel) }
+                Row(
+                    symbol: "thermometer.medium", name: "Thermal", note: "macOS thermal state",
+                    value: hot.word, ink: ink, tint: Ink.color(of: hot.alarm, or: ink.secondary)
+                ) { EmptyView() }
+                if let battery = vitals.battery {
+                    let bAlarm: Alarm = battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none
                     Row(
-                        symbol: "memorychip", name: "Memory",
-                        note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
-                        value: percent(vitals.memory), ink: ink, tint: ink.accent
-                    ) { Meter(value: vitals.memory, alarm: alarm(vitals.memory), ink: ink, tint: ink.accent) }
-                    Row(
-                        symbol: "cube", name: "Graphics", note: vitals.gpu == nil ? "Not reported" : word(for: alarm(vitals.gpu)),
-                        value: percent(vitals.gpu), ink: ink, tint: ink.steel
-                    ) { Meter(value: vitals.gpu, alarm: alarm(vitals.gpu), ink: ink, tint: ink.steel) }
-                    Row(
-                        symbol: "wifi", name: vitals.wifiName ?? "Wi-Fi", note: wifi.word + speed,
-                        value: vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a", ink: ink, tint: ink.mint
-                    ) { SignalBars(level: wifi.level, ink: ink) }
-                    Row(
-                        symbol: "arrow.down", name: "Download", note: "Last 2 minutes",
-                        value: vitals.download == nil ? "n/a" : size(vitals.download) + "/s", ink: ink, tint: ink.mint
-                    ) { Trend(values: model.downHistory, color: ink.mint).frame(width: 76, height: 22) }
-                    Row(
-                        symbol: "arrow.up", name: "Upload", note: "Last 2 minutes",
-                        value: vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s", ink: ink, tint: ink.accent
-                    ) { Trend(values: model.upHistory, color: ink.accent).frame(width: 76, height: 22) }
-                    Row(
-                        symbol: "internaldrive", name: "Disk", note: "\(size(vitals.diskFree)) free",
-                        value: percent(diskUsed), ink: ink, tint: ink.steel
-                    ) { Meter(value: diskUsed, alarm: alarm(diskUsed), ink: ink, tint: ink.steel) }
-                    Row(
-                        symbol: "thermometer.medium", name: "Thermal", note: "macOS thermal state",
-                        value: hot.word, ink: ink, tint: Ink.color(of: hot.alarm, or: ink.secondary)
-                    ) { EmptyView() }
-                    if let battery = vitals.battery {
-                        let bAlarm: Alarm = battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none
-                        Row(
-                            symbol: vitals.charging ? "battery.100percent.bolt" : "battery.75percent", name: "Battery",
-                            note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "On battery",
-                            value: percent(battery), ink: ink, tint: Ink.color(of: bAlarm, or: ink.mint)
-                        ) { Meter(value: battery, alarm: bAlarm, ink: ink, tint: ink.mint) }
-                    }
+                        symbol: vitals.charging ? "battery.100percent.bolt" : "battery.75percent", name: "Battery",
+                        note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "On battery",
+                        value: percent(battery), ink: ink, tint: Ink.color(of: bAlarm, or: ink.mint)
+                    ) { Meter(value: battery, alarm: bAlarm, ink: ink, tint: ink.mint) }
                 }
             }
 
-            card(ink) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Eyebrow(text: "Voi's Jobs", ink: ink)
-                        Spacer()
-                        Text("UP \(duration(vitals.uptime))")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(ink.secondary)
-                    }
-                    if model.jobs.isEmpty {
-                        Text("Idle — ask Voi to start something").font(.system(size: 11.5)).foregroundStyle(ink.secondary)
-                    }
-                    ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
-                        let dotColor = job.status == "running" ? ink.accent : job.status == "completed" ? ink.mint : ink.secondary
-                        HStack(spacing: 7) {
-                            Circle().fill(dotColor).frame(width: 6, height: 6)
-                            Text(job.title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
-                            Spacer(minLength: 6)
-                            Text("\(job.cost.isEmpty ? "" : job.cost + " · ")\(duration(model.now.timeIntervalSince(job.since)))")
-                                .font(.system(size: 11, design: .monospaced))
-                                .lineLimit(1).layoutPriority(1).foregroundStyle(ink.secondary)
-                        }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Eyebrow(text: "Voi's Jobs", ink: ink)
+                    Spacer()
+                    Text("UP \(duration(vitals.uptime))")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ink.secondary)
+                }
+                if model.jobs.isEmpty {
+                    Text("Idle — ask Voi to start something").font(.system(size: 11.5)).foregroundStyle(ink.secondary)
+                }
+                ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
+                    let dotColor = job.status == "running" ? ink.accent : job.status == "completed" ? ink.mint : ink.secondary
+                    HStack(spacing: 7) {
+                        Circle().fill(dotColor).frame(width: 6, height: 6)
+                        Text(job.title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
+                        Spacer(minLength: 6)
+                        Text("\(job.cost.isEmpty ? "" : job.cost + " · ")\(duration(model.now.timeIntervalSince(job.since)))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .lineLimit(1).layoutPriority(1).foregroundStyle(ink.secondary)
                     }
                 }
             }
