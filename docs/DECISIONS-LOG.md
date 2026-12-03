@@ -2220,6 +2220,53 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; provider price pages; test output.
 
+### D-073: External review of 2026-12-03 worked through
+
+- **Timestamp (UTC):** recorded 2026-12-03T04:41:19Z (`date -u`)
+- **Task/step:** Review findings, branch `feat/t18-models`
+- **Status:** Approved by the developer ("fix exactly:", with the review's list). Built.
+  Waiting for the developer's own test and a second review.
+- **Context:** The list covers security, reliability and speed, and names the fix for each
+  point. That is the approved design, also for permissions, process supervision, emergency
+  stop and containment. When the work began, the folder held uncommitted changes to 13 files
+  for a few of the points, probably by the reviewing agent. They were read line by line,
+  kept where right and changed where not.
+- **Decisions made while building:**
+  1. Gatekeeper: one paid request at a time, three bodies in memory, a limit for token
+     counting, a list of experimental features (from watching Claude Code 2.1.335 against a
+     fake server), JSON written out again, and closed as soon as a cost is unknown. A model
+     without a price is refused before it is asked.
+  2. Comparing copies never trusts dates, because an agent could turn them back. All files
+     are still read, two at a time, and only differences are kept in memory.
+  3. New tests wait for a person even with a standing approval. This makes standing
+     approvals rarer: a fix that adds a test now waits.
+  4. An unreadable latch presses no button. After two seconds, running work is told to stop.
+  5. Locking the screen ends any conversation. This settles the open question from D-063.
+  6. A language may be installed in known places only. Others are refused with a reason, and
+     the list is data in `suite.py`.
+  7. `~/Library` and system folders cannot be places, except iCloud Drive's folder.
+  8. The panel is refreshed after something was saved, and every half minute. The red button
+     is read four times a second by the task engine and once a second for the pill.
+  9. The terminal commands find change sets older than the last 20, half-applied ones, and
+     other spellings of the same folder.
+  10. No Rust. Measured on this Mac, old against new: map of `~/Projects` with 8,562 entries
+      0.85 s and 0.07 s; comparing two 90 MB copies 242 MB and 44 MB of memory.
+- **Found differently from the review:** the process start time cannot be protected
+  completely, because Python's own thread may clear away a very short command first. It is now
+  read at the first possible moment, and a missing one still never leads to a signal to a
+  stranger. Copies are cloned file by file through checked descriptors, not as a whole tree
+  with `cp -c`, so that links and protected names are still refused.
+- **Evidence:** 1,408 tests, 97% coverage, ruff and mypy clean. All 20 free Mac tests pass:
+  the real Claude Code with a fake Anthropic server, and the real Swift app with generated
+  speech. Nothing billed ran.
+- **Not tested:** changing headphones or waking from sleep during a conversation, locking the
+  screen by hand, the first microphone question on a fresh Mac, and real Anthropic answers
+  through the stricter door.
+- **Affected files:** most of `src/voi/`, `macos/Sources/`, migration
+  `004_indexes.sql`, their tests, and `docs/` (SECURITY, DECISIONS, LLD, TESTING)
+- **Supersedes / Superseded by:** Changes D-068 (new tests), D-063 (locked screen) / None
+- **Source:** Developer's message with the review; test output and measurements.
+
 ---
 
 ## Open items
