@@ -1,8 +1,9 @@
 """One job's wallet. Filled before the job starts, emptied request by request.
 
 The gatekeeper pays from it after each answer and refuses the next request when it is
-empty. A request that is already on its way can still go a little over, because nobody
-knows the length of an answer before it has been written.
+empty, or when an answer's price is unknown. A request that is already on its
+way can still go a little over, because nobody knows the length of an answer before it
+has been written.
 
 Requirements: R19.2, R19.3; property P17.
 """
@@ -46,6 +47,10 @@ class Purse:
     def cost(self) -> float | None:
         """The total, or ``None`` if a part of it is unknown."""
         return self.spent if self.is_complete else None
+
+    def knows(self, model: object) -> bool:
+        """Whether a model has a known price. Anything else could not be counted."""
+        return isinstance(model, str) and self._price(model) is not None
 
     def pay(self, model: str | None, usage: ladder.Usage, *, whole: bool) -> None:
         """Note one answer. ``whole`` says that its numbers are final."""
