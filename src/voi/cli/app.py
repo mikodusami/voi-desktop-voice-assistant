@@ -630,6 +630,7 @@ def start(
         keeper.append(permissions)
         try:
             async with contextlib.AsyncExitStack() as running:
+                news = notices.Notices(store)
                 tasks = await running.enter_async_context(
                     delegation.delegation(
                         store,
@@ -644,11 +645,11 @@ def start(
                         project_commands.proposer(
                             asks, lambda: keeper[0], allowed.places, typer.echo
                         ),
+                        news,
                     )
                 )
                 bus = event_bus.EventBus(store.events_after)
                 store.set_commit_listener(bus.notify)
-                news = notices.Notices(store)
                 herald = announcer.Announcer(
                     store,
                     bus,
