@@ -453,10 +453,9 @@ def start(
 
     # Gemini's library takes ages to get out of bed, so we only wake it when we
     # need it. ``voi version`` should not have to wait for Google.
-    from voi.agents import claude
     from voi.audio import companion as audio_companion
     from voi.audio import wake as audio_wake
-    from voi.conversation import file_tools, tools
+    from voi.conversation import file_tools
     from voi.events import bus as event_bus
     from voi.execution import file_map
     from voi.ipc import companion
@@ -493,7 +492,7 @@ def start(
             helper = delegation.prepare()
             typer.echo("Claude is on. Each job gets a copy of one folder only.")
         except (delegation.DelegationError, credentials.CredentialError) as error:
-            typer.echo(f"Claude is unavailable, so this is chat only: {error}")
+            typer.echo(f"Claude is unavailable: {error}")
 
     async def run() -> None:
         """Plug all the parts together, then do what you type until you quit.
@@ -503,30 +502,32 @@ def start(
         """
         location = database.default_database_path(Path.home())
         store = await state_store.StateStore.open(location)
-        permissions = engine.PermissionEngine(
-            store, claude.grant_template(*allowed.places) if helper else None
+        keeper: list[engine.PermissionEngine] = []
+        policies = delegation.make_policies(
+            store,
+            lambda: keeper[0],
+            settings,
+            helper,
+            key,
+            bool(allowed.places),
+            location.parent / "reports",
         )
-        tasks: tools.TaskTools | None = None
+        permissions = engine.PermissionEngine(
+            store, delegation.grant_template(allowed.places, policies)
+        )
+        keeper.append(permissions)
         try:
             async with contextlib.AsyncExitStack() as running:
-                if helper:
-                    worker = delegation.make_worker(
+                tasks = await running.enter_async_context(
+                    delegation.delegation(
                         store,
                         permissions,
-                        limits,
-                        helper,
-                        location.parent / "reports",
+                        settings,
+                        policies,
+                        allowed,
+                        usual[0] if usual else None,
                     )
-                    tasks = await running.enter_async_context(
-                        delegation.delegation(
-                            store,
-                            permissions,
-                            settings,
-                            worker,
-                            allowed,
-                            usual[0] if usual else None,
-                        )
-                    )
+                )
                 bus = event_bus.EventBus(store.events_after)
                 store.set_commit_listener(bus.notify)
                 herald = announcer.Announcer(
@@ -541,9 +542,7 @@ def start(
                 )
                 calling = asyncio.create_task(herald.run())
                 running.push_async_callback(_cancelled, calling)
-                offered = runtime_foreground.TOOLS
-                if tasks:
-                    offered += tools.DECLARATIONS
+                offered = runtime_foreground.TOOLS + tasks.declarations
                 looking: file_tools.FileTools | None = None
                 if allowed.places:
                     looking = file_tools.FileTools(allowed, permissions)
@@ -595,7 +594,7 @@ def start(
                         key,
                         model,
                         runtime_foreground.load_instruction(
-                            can_delegate=tasks is not None,
+                            workers=tasks.workers,
                             can_look=looking is not None,
                         ),
                         offered,
