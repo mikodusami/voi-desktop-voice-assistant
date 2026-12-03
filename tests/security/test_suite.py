@@ -293,7 +293,7 @@ def test_links_in_the_project_are_not_followed(
     node = root / "node"
     node.mkdir()
     (node / "package.json").symlink_to(other / "package.json")
-    with pytest.raises(suite.PlanError, match="no Python or Node"):
+    with pytest.raises(suite.PlanError, match="not known how"):
         suite.plan_for(str(node), lambda _name: "/usr/local/bin/node")
     (node / "package.json").unlink()
     (node / "package.json").write_text('{"scripts": {"test": "x"}}')
@@ -309,7 +309,7 @@ def test_links_in_the_project_are_not_followed(
         ("[]", "no test script"),
         ('{"scripts": {"test": 5}}', "no test script"),
         ('{"scripts": {"test": "jest"}}', "Node is not installed"),
-        (None, "no Python or Node"),
+        (None, "not known how"),
     ],
 )
 def test_no_recipe(tmp_path: Path, package: str | None, words: str) -> None:
