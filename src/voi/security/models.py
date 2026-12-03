@@ -84,6 +84,11 @@ class GrantTemplate(Record):
     writable_paths: Paths = ()
     allowed_domains: Names = ()
     maximum_risk: RiskLevel = RiskLevel.READ_ONLY
+    any_site: bool = False
+    """Whether a browser job may name its own public sites.
+
+    The grant then lists them.
+    """
     lifetime_seconds: int = Field(default=86_400, ge=1, le=604_800)
 
     @model_validator(mode="after")
@@ -107,6 +112,7 @@ class Allowance(Record):
     tools: Names
     domains: Names = ()
     risk: RiskLevel = RiskLevel.READ_ONLY
+    any_site: bool = False
 
 
 class Grant(GrantTemplate):
