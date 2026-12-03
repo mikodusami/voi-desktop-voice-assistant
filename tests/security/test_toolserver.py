@@ -86,6 +86,8 @@ async def test_failures_say_only_what_is_safe(caplog: pytest.LogCaptureFixture) 
             assert words in answer["result"]["content"][0]["text"]
         wrong = _call() | {"params": {"name": "rm", "arguments": 5}}
         assert "no such tool" in str((await _ask(counter, wrong))[1])
+        nameless = _call() | {"params": {"name": None, "arguments": {}}}
+        assert "no such tool" in str((await _ask(counter, nameless))[1])
     assert "SECRET" not in caplog.text
 
 
