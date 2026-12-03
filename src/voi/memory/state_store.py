@@ -680,6 +680,20 @@ class StateStore(_Reader):
         """
         self._on_commit = listener
 
+    async def overwrite_deleted(self) -> None:
+        """From now on, overwrite deleted content with zeros instead of leaving it."""
+        async with self._write_lock:
+            await self._writer.execute("PRAGMA secure_delete = ON")
+
+    async def shrink_log(self) -> None:
+        """Empty SQLite's side file, which can still hold deleted content.
+
+        Another program that is reading can prevent that for now. Then SQLite does it
+        later by itself.
+        """
+        async with self._write_lock:
+            await self._writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     @asynccontextmanager
     async def transaction(
         self, source: str, correlation_id: UUID
