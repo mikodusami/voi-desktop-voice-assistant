@@ -8,7 +8,8 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from google.genai import types
+from google import genai
+from google.genai import errors, types
 from pydantic import SecretStr
 from store_builders import CORRELATION, make_attempt, make_task
 
@@ -240,6 +241,35 @@ async def test_bare_answers_and_errors(caplog: pytest.LogCaptureFixture) -> None
     with pytest.raises(research.ResearchError) as raised:
         await _ask(RuntimeError(f"bad {KEY}"))
     assert KEY not in str(raised.value) + caplog.text
+
+
+async def test_only_refusals_are_free(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Error 400 means "no". Error 503 may come after the work has been done.
+
+    A client that Voi opened for one search is closed again.
+    """
+    details = {"error": {"message": "x", "status": "y"}}
+    for error, free in (
+        (errors.ClientError(429, details), True),
+        (errors.ServerError(503, details), False),
+        (OSError("x"), False),
+    ):
+        with pytest.raises(research.ResearchError) as raised:
+            await _ask(error)
+        assert raised.value.free is free
+
+    closed: list[str] = []
+    client, _ = _client(_answer())
+
+    async def aclose() -> None:
+        """Note that the connections were closed."""
+        closed.append("async")
+
+    client.aio.aclose = aclose
+    client.close = lambda: closed.append("sync")
+    monkeypatch.setattr(genai, "Client", lambda **_options: client)
+    await research.GoogleSearch(SecretStr(KEY), "m", locate=_located)("Q?")
+    assert closed == ["async", "sync"]
 
 
 async def test_redirects_are_resolved_at_google_only(
