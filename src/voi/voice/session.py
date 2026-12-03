@@ -364,10 +364,14 @@ class VoiceSession:
                 voice_provider.InputText()
                 | voice_provider.OutputText()
                 | voice_provider.GoingAway()
+                | voice_provider.TokensUsed()
             ):
                 pass
         if not isinstance(
-            event, voice_provider.ResumptionHandle | voice_provider.GoingAway
+            event,
+            voice_provider.ResumptionHandle
+            | voice_provider.GoingAway
+            | voice_provider.TokensUsed,
         ):
             self._touch()
         self._on_event(event)
