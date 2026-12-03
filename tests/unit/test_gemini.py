@@ -115,6 +115,7 @@ class _Session:
 
     send_realtime_input = _record
     send_tool_response = _record
+    send_client_content = _record
 
 
 class _Client:
@@ -270,6 +271,21 @@ async def test_sending_a_picture() -> None:
     session.error = RuntimeError(KEY)
     with pytest.raises(ProviderError) as raised:
         await connection.send_picture(b"jpeg")
+    assert KEY not in str(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_sending_a_note() -> None:
+    """A live update goes out via send_client_content, and errors stay safe."""
+    session = _Session([])
+    connection = await _provider(_Client(session, None)).connect(None)
+    await connection.send_note("Job finished.")
+    sent = session.sent[-1]
+    assert sent["turn_complete"] is True
+    assert sent["turns"].parts[0].text == "Job finished."
+    session.error = RuntimeError(KEY)
+    with pytest.raises(ProviderError) as raised:
+        await connection.send_note("Job finished.")
     assert KEY not in str(raised.value)
 
 
