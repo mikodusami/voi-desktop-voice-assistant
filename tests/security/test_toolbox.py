@@ -234,6 +234,36 @@ def test_huge_parts_are_refused(
         list(office.sheets(archive))
 
 
+def test_office_blocks_utf16_dtd_deduplicates_and_caps_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UTF-16 DTDs fail, duplicate ZIP names run once, and total size is capped."""
+    utf16 = tmp_path / "utf16.xlsx"
+    xml = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><x/>'
+    with zipfile.ZipFile(utf16, "w") as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", xml.encode("utf-16"))
+    with zipfile.ZipFile(utf16) as archive, pytest.raises(ValueError, match="clever"):
+        list(office.sheets(archive))
+
+    dups = tmp_path / "dups.pptx"
+    with zipfile.ZipFile(dups, "w") as archive:
+        for _ in range(3):
+            archive.writestr("ppt/slides/slide1.xml", "<x><p><t>Hello</t></p></x>")
+    with zipfile.ZipFile(dups) as archive:
+        assert list(office.slides(archive)) == ["=== Slide 1 ===", "Hello"]
+
+    many = tmp_path / "many.pptx"
+    with zipfile.ZipFile(many, "w") as archive:
+        for number in (1, 2):
+            archive.writestr(
+                f"ppt/slides/slide{number}.xml",
+                f"<x><p><t>{'a' * 200}</t></p></x>",
+            )
+    monkeypatch.setattr(office, "_MAX_TOTAL", 300)
+    with zipfile.ZipFile(many) as archive, pytest.raises(ValueError, match="big"):
+        list(office.slides(archive))
+
+
 @pytest.mark.macos
 @pytest.mark.asyncio
 async def test_apples_documents(bench: Bench) -> None:
