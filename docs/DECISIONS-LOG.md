@@ -1825,6 +1825,32 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Pasted terminal output; developer message.
 
+### D-058: Menu bar controls; the next two tasks approved in advance
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:05:01Z (`date -u`)
+- **Task/step:** T15, branch `feat/t15-menu`
+- **Status:** Approved (developer: "terminal commands are neeeded but the main menu bar icon
+  or something is necessary too"). Final approval Pending.
+- **Decision:**
+  1. The menu offers Start or End Talking, Mute or Unmute, and Listen for Wake Phrase.
+     Wake listening changes at once and is saved. Every terminal command stays.
+  2. Without wake listening, the app's microphone is not used, also when the switch
+     changes while Voi runs.
+  3. Advance approval: "when you are done with this, i automically approve everythgin for
+     the next two reports", corrected to "two tasks sorry". Read as the rest of T09 and
+     then T10, including their safety designs, which are still written down first. Not
+     read as permission to push or to run anything billed (D-050).
+- **Evidence:** 1149 tests pass, 98% coverage. The app's own menu test clicks through the
+  entries by program. A test with a list instead of a word as the menu action crashed the
+  handler; the type is now checked first.
+- **Not verified:** the menu clicked by hand.
+- **Alternatives considered:** A STOP entry (left out: its design is not approved).
+- **Affected files:** `macos/Sources/main.swift`, `src/voi/ipc/companion.py`,
+  `src/voi/audio/companion.py`, `src/voi/runtime/foreground.py`, `src/voi/cli/app.py`,
+  `tests/`, `docs/`, `README.md`, `.claude/specs/voi-mvp/tasks.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; test output.
+
 ---
 
 ## Open items
