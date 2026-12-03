@@ -54,6 +54,10 @@ class FakeApp:
         """Send audio."""
         self.raw(len(data).to_bytes(4, "big") + b"A" + data)
 
+    def image(self, data: bytes) -> None:
+        """Send part of a picture."""
+        self.raw(len(data).to_bytes(4, "big") + b"I" + data)
+
     def raw(self, data: bytes) -> None:
         """Send anything at all."""
         self.writer.write(data)
