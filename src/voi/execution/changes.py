@@ -186,6 +186,9 @@ _TEST_NAME: Final[re.Pattern[str]] = re.compile(
 """A name up to its first or second dot, such as ``tests``, ``test_cart``,
 ``cart.test``, ``cart_spec``, ``CartTest`` or ``CartIT``."""
 _LONGEST: Final[int] = 1024
+_MOST_DIFF_LINES: Final[int] = 20_000
+"""Above this, lines are counted the quick way. A careful diff of a big generated file
+full of repeated lines can take minutes."""
 
 
 class ChangeError(Exception):
@@ -400,12 +403,19 @@ def _read(root: Path, path: str, sizes: dict[str, int]) -> bytes | None:
 
 
 def _lines(old: bytes | None, new: bytes | None) -> tuple[int, int]:
-    """Return how many lines were added and removed. Binary files count as nothing."""
+    """Return how many lines were added and removed. Binary files count as nothing.
+
+    Big files are counted the quick way: lines that appear more often now are added,
+    lines that appear less often are removed. Lines that only moved do not count then.
+    """
     try:
         before = (old or b"").decode("utf-8").splitlines()
         after = (new or b"").decode("utf-8").splitlines()
     except UnicodeDecodeError:
         return 0, 0
+    if len(before) + len(after) > _MOST_DIFF_LINES:
+        was, now = collections.Counter(before), collections.Counter(after)
+        return sum((now - was).values()), sum((was - now).values())
     added = removed = 0
     for line in difflib.unified_diff(before, after, lineterm="", n=0):
         added += line.startswith("+") and not line.startswith("+++")
