@@ -1,4 +1,4 @@
-"""Switches the task engine on, with Claude as its only worker.
+"""Switches the task engine on and hires the workers that can work today.
 
 Like setting up a workshop: check the tools, open the doors, and at the end send
 everyone home and make sure that they really went.
@@ -9,7 +9,7 @@ Requirements: R05, R09, R13.2, R14.2, R16.
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,11 +19,12 @@ from pydantic import SecretStr
 from voi import config
 from voi.agents import claude, sandbox
 from voi.conversation import tools
-from voi.execution import file_map
+from voi.execution import file_map, research, suite
 from voi.memory import state_store
 from voi.orchestration import executor, orchestrator
 from voi.runtime import supervisor
 from voi.security import credentials, engine, files
+from voi.security import models as security_models
 
 __all__ = [
     "DelegationError",
@@ -32,7 +33,8 @@ __all__ = [
     "check_places",
     "delegation",
     "find_claude",
-    "make_worker",
+    "grant_template",
+    "make_policies",
     "prepare",
 ]
 
@@ -99,12 +101,79 @@ def prepare() -> Setup:
     )
 
 
+def grant_template(
+    places: Sequence[str], policies: Mapping[str, executor.ExecutorPolicy]
+) -> security_models.GrantTemplate:
+    """Return the most any task can get: all allowances together, and the places.
+
+    No task gets that much. Each is cut down to its executor's allowance and its folder.
+    """
+    needs = [policy.allowance for policy in policies.values() if policy.allowance]
+    return security_models.GrantTemplate(
+        allowed_tools=tuple(tool for need in needs for tool in need.tools),
+        allowed_domains=tuple({name for need in needs for name in need.domains}),
+        readable_paths=tuple(places),
+        maximum_risk=max(
+            (need.risk for need in needs), default=security_models.RiskLevel.READ_ONLY
+        ),
+    )
+
+
+def make_policies(
+    store: state_store.StateStore,
+    ask: Callable[[], engine.PermissionEngine],
+    settings: config.VoiSettings,
+    helper: Setup | None,
+    google_key: SecretStr,
+    has_places: bool,
+    report_folder: Path,
+) -> dict[str, executor.ExecutorPolicy]:
+    """Hire the workers that can work today.
+
+    Research needs only Google. Tests and Claude need places to look in, and Claude also
+    needs its program and key.
+
+    ``ask`` returns the permission engine. The engine needs the workers' allowances
+    first, and the workers need the engine, so they get a way to find it later.
+    """
+    policies = {
+        research.EXECUTOR_ID: executor.ExecutorPolicy(
+            research.Researcher(
+                ask,
+                report_folder,
+                research.GoogleSearch(google_key, settings.research.model),
+            ),
+            attempt_timeout_seconds=200,
+            allowance=research.ALLOWANCE,
+        )
+    }
+    if not has_places:
+        return policies
+    processes = supervisor.ProcessSupervisor(store)
+    policies[suite.EXECUTOR_ID] = executor.ExecutorPolicy(
+        suite.SuiteRunner(processes, ask, report_folder),
+        attempt_timeout_seconds=620,
+        allowance=suite.ALLOWANCE,
+    )
+    if helper is not None:
+        limits = settings.agents.claude
+        policies[claude.EXECUTOR_ID] = executor.ExecutorPolicy(
+            claude.ClaudeExecutor(
+                processes, ask, limits, helper.key, helper.program, report_folder
+            ),
+            max_concurrent=limits.max_concurrent_sessions,
+            attempt_timeout_seconds=limits.attempt_timeout_seconds,
+            allowance=claude.ALLOWANCE,
+        )
+    return policies
+
+
 @asynccontextmanager
 async def delegation(
     store: state_store.StateStore,
     permissions: engine.PermissionEngine,
     settings: config.VoiSettings,
-    worker: executor.TaskExecutor,
+    policies: Mapping[str, executor.ExecutorPolicy],
     places: file_map.FileMap,
     usual_folder: str | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
@@ -116,43 +185,14 @@ async def delegation(
     ``places`` is the map that turns tickets into folders. ``usual_folder`` is used for
     a job that names none, if ``voi claude-on`` chose one.
     """
-    limits = settings.agents.claude
     made = orchestrator.Orchestrator(
-        store,
-        {
-            claude.EXECUTOR_ID: executor.ExecutorPolicy(
-                worker,
-                max_concurrent=limits.max_concurrent_sessions,
-                attempt_timeout_seconds=limits.attempt_timeout_seconds,
-            )
-        },
-        claude.EXECUTOR_ID,
-        settings.orchestration,
-        permissions,
+        store, policies, next(iter(policies)), settings.orchestration, permissions
     )
     await made.reconcile()
     guard = asyncio.create_task(made.watch_emergency())
     try:
-        yield tools.TaskTools(store, made, places, usual_folder)
+        yield tools.TaskTools(store, made, places, usual_folder, frozenset(policies))
     finally:
         guard.cancel()
         await asyncio.gather(guard, return_exceptions=True)
         await made.shutdown()
-
-
-def make_worker(
-    store: state_store.StateStore,
-    permissions: engine.PermissionEngine,
-    settings: config.ClaudeAgentSettings,
-    setup: Setup,
-    reports: Path,
-) -> claude.ClaudeExecutor:
-    """Build the Claude executor with a real process supervisor."""
-    return claude.ClaudeExecutor(
-        supervisor.ProcessSupervisor(store),
-        permissions,
-        settings,
-        setup.key,
-        setup.program,
-        reports,
-    )
