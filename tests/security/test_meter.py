@@ -1,6 +1,7 @@
 """Reading Anthropic's numbers from passing answers (R19.3, R13.1)."""
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -101,3 +102,17 @@ def test_nonsense_numbers_count_as_nothing() -> None:
     made = _read(_stream({"type": "message_start", "message": {"usage": usage}}, STOP))
     assert made.usage == ladder.Usage()
     assert made.model is None
+
+
+def test_big_answers_are_read_in_small_portions_quickly() -> None:
+    """A 3 MB answer in 1 KB portions takes a moment, not a coffee break."""
+    answer = json.dumps(
+        {"model": "m", "text": "x" * 3_000_000, "usage": {"output_tokens": 5}}
+    ).encode()
+    began = time.perf_counter()
+    made = _read(b"HTTP/1.1 200 OK\r\n\r\n" + answer, 1000)
+    chunked = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
+    packed = _read(chunked + b"%x\r\n" % len(answer) + answer + b"\r\n0\r\n\r\n", 1000)
+    assert time.perf_counter() - began < 2
+    for one in (made, packed):
+        assert (one.is_whole, one.usage.output) == (True, 5)
