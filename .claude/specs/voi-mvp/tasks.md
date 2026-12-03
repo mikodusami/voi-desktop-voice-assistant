@@ -90,6 +90,7 @@ Strict mode, when the developer requests it, additionally requires:
   - Emergency commands offline; private socket; single instance; no blind replay; persisted/reconstructed pending notices; silent mode, consolidation, duplicate prevention; diagnostic output.
   - _Requirements: R11, R14–R16_
 - [ ] 13. T13 — Acceptance, security and failure testing.
+  - Done for what exists (D-078), see `docs/ACCEPTANCE.md`. Still open: everything listed there as not run, and repeating it after T15, T16, T17 and T19.
   - Run all R/P tests, actual Mac probes, golden workflow, document failures/limitations and reduce unsafe scope transparently. Pin dependencies and provide reproducible setup.
   - _Requirements: R01–R19_
 - [ ] 14. T14 — Hackathon evidence and submission preparation.
