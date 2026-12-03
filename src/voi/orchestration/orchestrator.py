@@ -541,6 +541,11 @@ class Orchestrator:
         except Exception as error:
             _log.error("scheduling failed: %s", type(error).__name__)
 
+    def _group(self, executor_id: str | None) -> str | None:
+        """Return the name under which an executor's live attempts are counted."""
+        policy = self._executors.get(executor_id or "")
+        return (policy.counts_as if policy else None) or executor_id
+
     async def _start_next(self) -> tuple[_Execution, Task, float] | None:
         """Move the best eligible task to ``RUNNING``.
 
@@ -557,7 +562,7 @@ class Orchestrator:
                 return None
             if await self._permissions.emergency_engaged(tx):
                 return None
-            in_use = Counter(task.executor_id for task in live)
+            in_use = Counter(self._group(task.executor_id) for task in live)
             queue = sorted(
                 await tx.list_queue(), key=lambda task: _PRIORITY_ORDER[task.priority]
             )
@@ -565,7 +570,7 @@ class Orchestrator:
                 policy = self._executors.get(task.executor_id or "")
                 if policy is None or (
                     policy.max_concurrent is not None
-                    and in_use[task.executor_id] >= policy.max_concurrent
+                    and in_use[self._group(task.executor_id)] >= policy.max_concurrent
                 ):
                     continue
                 authority = await self._permissions.grant_seconds_left(tx, task)
