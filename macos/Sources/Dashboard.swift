@@ -77,12 +77,18 @@ final class DashboardModel: ObservableObject {
     }
 }
 
+/// A whole number from any number. Swift crashes on "not a number" and on endless ones.
+func whole(_ value: Double) -> Int {
+    value.isFinite ? Int(min(max(value, -1e15), 1e15)) : 0
+}
+
 func percent(_ value: Double?) -> String {
-    value.map { "\(Int(($0 * 100).rounded()))%" } ?? "n/a"
+    guard let value, value.isFinite else { return "n/a" }
+    return "\(whole((value * 100).rounded()))%"
 }
 
 func size(_ bytes: Double?) -> String {
-    guard let bytes else { return "n/a" }
+    guard let bytes, bytes.isFinite else { return "n/a" }
     let units = ["B", "KB", "MB", "GB", "TB"]
     var value = bytes
     var unit = 0
@@ -94,7 +100,7 @@ func size(_ bytes: Double?) -> String {
 }
 
 func duration(_ seconds: Double) -> String {
-    let total = max(0, Int(seconds))
+    let total = max(0, whole(seconds))
     let (days, hours, minutes) = (total / 86_400, total / 3600 % 24, total / 60 % 60)
     if days > 0 { return "\(days)d \(hours)h" }
     if hours > 0 { return "\(hours)h \(minutes)m" }
@@ -105,7 +111,7 @@ enum Alarm { case none, warning, critical }
 
 /// Whether a share of something is worth worrying about.
 func alarm(_ share: Double?) -> Alarm {
-    guard let share, share >= 0.85 else { return .none }
+    guard let share, share.isFinite, share >= 0.85 else { return .none }
     return share >= 0.95 ? .critical : .warning
 }
 
@@ -245,7 +251,6 @@ struct DashboardView: View {
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ink.surface))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.line))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .animation(.smooth(duration: 0.5), value: model.now)
     }
 
     private func header(_ ink: Ink) -> some View {
@@ -274,7 +279,7 @@ struct DashboardView: View {
             Text("Processor").font(.system(size: 13)).foregroundStyle(ink.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(percent(vitals.cpu)).font(.system(size: 44, weight: .semibold)).foregroundStyle(ink.primary)
-                    .contentTransition(.numericText())
+                    .contentTransition(.numericText()).animation(.smooth(duration: 0.5), value: vitals.cpu)
                 Text(vitals.cpu == nil ? "" : word(for: state)).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.secondary)
             }
             Trend(values: model.cpuHistory, color: Ink.color(of: state, or: ink.accent), ceiling: 1, filled: true).frame(height: 92)
@@ -318,8 +323,8 @@ struct DashboardView: View {
         let vitals = model.vitals
         let wifi = wifiQuality(vitals.wifiSignal)
         let hot = heat(vitals.heat)
-        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.map { 1 - free / $0 } }
-        let speed = vitals.wifiSpeed.map { ", \(Int($0)) Mbit/s link" } ?? ""
+        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
+        let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s link" } ?? ""
         return VStack(alignment: .leading, spacing: 0) {
             Row(
                 symbol: "memorychip", name: "Memory",
