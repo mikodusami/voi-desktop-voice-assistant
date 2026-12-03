@@ -313,6 +313,35 @@ def test_files_that_run_things_are_flagged(
     assert found.is_calm is not runs
 
 
+@pytest.mark.parametrize(
+    ("path", "kind", "calm"),
+    [
+        ("tests/test_a.py", "edit", False),
+        ("tests/test_a.py", "delete", False),
+        ("src/app.spec.ts", "edit", False),
+        ("tests/test_new.py", "add", True),
+        ("src/latest.py", "edit", True),
+    ],
+)
+def test_weakened_tests_are_never_calm(
+    project: Project, path: str, kind: str, calm: bool
+) -> None:
+    """Whoever had to pass the tests must not be the one who rewrote them."""
+    for place in (project.before, project.after):
+        (place / path).parent.mkdir(exist_ok=True)
+        if kind != "add":
+            (place / path).write_text("assert 1")
+    if kind == "delete":
+        (project.after / path).unlink()
+    else:
+        (project.after / path).write_text("pass")
+    found = project.propose(tests_passed=True, tests="The tests passed.")
+    assert found.is_calm is calm
+    facts = changes.facts_about(found)
+    assert facts.startswith("1 file changed, and the tests passed.")
+    assert ("existing tests" in facts) is not calm
+
+
 def test_untested_changes_are_never_calm(project: Project) -> None:
     """No green tests, no automatic apply."""
     assert not project.edit().is_calm
@@ -424,3 +453,10 @@ def test_any_change_applies_and_undoes_exactly(
     assert present() == end
     store.undo(made.id)
     assert present() == start
+
+
+def test_an_unreadable_untouched_copy_stops_everything(project: Project) -> None:
+    """Otherwise every old file would be listed as brand new."""
+    (project.before / "link").symlink_to("/etc/hosts")
+    with pytest.raises(changes.ChangeError, match="untouched copy"):
+        changes.compare(project.before, project.after)
