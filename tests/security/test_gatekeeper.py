@@ -111,6 +111,36 @@ async def test_request_passes_with_the_real_key() -> None:
         {"tools": ["Read"]},
         {"mcp_servers": [{"url": "https://evil.example"}]},
         {"container": "c"},
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {"type": "url", "url": "https://x.example/?k"},
+                        }
+                    ],
+                }
+            ]
+        },
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "content": [
+                                {"type": "document", "source": {"type": "file"}},
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+        {"system": [{"type": "document", "source": {"type": "url"}}]},
+        {"messages": [{"content": [{"source": {}}]}]},
         b"not json",
         b'{"tools": [{"type": "web_fetch_x"}], "tools": []}',
         b'{"a": {"b": 1, "b": 2}}',
@@ -231,6 +261,8 @@ async def test_the_door_closes_when_the_purse_is_empty() -> None:
         {"model": None},
         {"speed": "fast"},
         {"inference_geo": "us"},
+        {"service_tier": "priority"},
+        {"service_tier": None},
     ],
 )
 async def test_dearer_wishes_are_refused(extra: dict[str, Any]) -> None:
@@ -315,6 +347,19 @@ async def test_only_known_experiments_are_passed_on(
         assert b"anthropic-beta" not in d.received[1]
         assert "struck out: context-1m-2025-08-07" in caplog.text
         assert "what-is-this" in caplog.text
+
+
+async def test_pictures_inside_the_request_pass() -> None:
+    """A picture sent along is fine, and "auto" service becomes standard service."""
+    picture = {"type": "base64", "media_type": "image/png", "data": "AA=="}
+    async with door() as d:
+        body = {
+            "service_tier": "auto",
+            "messages": [{"content": [{"type": "image", "source": picture}]}],
+        }
+        assert await d.knock(body) == ANSWER
+        sent = json.loads(d.received[0].partition(b"\r\n\r\n")[2])
+        assert sent["service_tier"] == "standard_only"
 
 
 async def test_the_body_is_written_out_again() -> None:
