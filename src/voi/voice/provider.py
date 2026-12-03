@@ -19,6 +19,7 @@ __all__ = [
     "OutputText",
     "ProviderError",
     "ResumptionHandle",
+    "TokensUsed",
     "ToolCall",
     "ToolCallCancelled",
     "TurnComplete",
@@ -107,6 +108,17 @@ class GoingAway:
     """The provider is about to hang up. At least it said goodbye."""
 
 
+@dataclass(frozen=True)
+class TokensUsed:
+    """What a stretch of the conversation used, says the provider. For the costs."""
+
+    text_in: int = 0
+    audio_in: int = 0
+    image_in: int = 0
+    text_out: int = 0
+    audio_out: int = 0
+
+
 VoiceEvent = (
     AudioOut
     | Interrupted
@@ -117,6 +129,7 @@ VoiceEvent = (
     | ToolCallCancelled
     | ResumptionHandle
     | GoingAway
+    | TokensUsed
 )
 """Everything a line can tell us. If it is not on this list, it does not exist."""
 
