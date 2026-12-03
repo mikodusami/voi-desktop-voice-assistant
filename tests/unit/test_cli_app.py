@@ -593,3 +593,47 @@ def test_emergency_stop_reports_failure() -> None:
     assert result.exit_code == 1
     assert "FAILED" in result.output
     assert "is active" not in result.output
+
+
+class _Desk:
+    """An approval desk that answers as told."""
+
+    def __init__(self, yes: bool) -> None:
+        """Remember the answer."""
+        self.yes = yes
+        self.asked: list[str] = []
+
+    async def ask_arrangement(self, title: str, detail: str, allowed: Any) -> bool:
+        """Note the question and answer it; the engine has the last word."""
+        self.asked.append(detail)
+        return self.yes and await allowed()
+
+
+class _Latch:
+    """A permission engine reduced to its emergency stop."""
+
+    def __init__(self, on: bool) -> None:
+        """Set the stop."""
+        self.on = on
+
+    async def emergency_engaged(self) -> bool:
+        """Say whether STOP is on."""
+        return self.on
+
+
+@pytest.mark.asyncio
+async def test_the_browser_window_needs_a_click_and_no_stop() -> None:
+    """The window opens only on a yes, never while STOP is on, and names the place."""
+    for yes, on, expected, asked in (
+        (True, False, True, 1),
+        (False, False, False, 1),
+        (True, True, False, 0),
+    ):
+        desk = _Desk(yes)
+        latch: Any = _Latch(on)
+        given: Any = desk
+        engine_now: Any = lambda latch=latch: latch  # noqa: E731
+        opened = await app_module._may_open(given, engine_now, "https://a.example/")
+        assert opened is expected
+        assert len(desk.asked) == asked
+        assert all("https://a.example/" in text for text in desk.asked)
