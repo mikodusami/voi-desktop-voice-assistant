@@ -116,3 +116,13 @@ def test_big_answers_are_read_in_small_portions_quickly() -> None:
     assert time.perf_counter() - began < 2
     for one in (made, packed):
         assert (one.is_whole, one.usage.output) == (True, 5)
+
+
+@given(portion=st.integers(1, 40))
+def test_trailing_headers_after_the_last_portion(portion: int) -> None:
+    """Headers may follow the last portion, also in a later packet. No error."""
+    data = _stream(START, DELTA, STOP, chunks=25)
+    data = data.removesuffix(b"\r\n") + b"x-trailer: yes\r\nserver-timing: 1\r\n\r\n"
+    made = _read(data, portion)
+    assert made.is_whole
+    assert made.usage == ladder.Usage(10, 10, 20, 5, 70)
