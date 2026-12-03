@@ -39,6 +39,8 @@ final class VitalsReader {
     private var lastBytes: (at: Double, down: UInt64, up: UInt64)?
     private var lastWork: (at: Double, time: [pid_t: UInt64])?
     private var disk: (at: Double, free: Double, total: Double)?
+    private var wifiReading: (at: Double, name: String?, signal: Int?, speed: Double?)?
+    private var ethernetIndices: (at: Double, map: [UInt16: Bool])?
     private let wifi = CWWiFiClient.shared()
     private let tick: Double = {
         var base = mach_timebase_info_data_t()
@@ -53,12 +55,11 @@ final class VitalsReader {
         vitals.cores = cores()
         vitals.memoryUsed = memory()
         vitals.gpu = gpu()
-        if let interface = wifi.interface(), interface.powerOn(), interface.rssiValue() != 0 {
-            vitals.wifiSignal = interface.rssiValue()
-            vitals.wifiName = interface.ssid()
-            vitals.wifiSpeed = interface.transmitRate() > 0 ? interface.transmitRate() : nil
-        }
-        if let (down, up) = traffic() {
+        if wifiReading == nil || now - wifiReading!.at >= 10 { wifiReading = readWifi(now) }
+        vitals.wifiName = wifiReading?.name
+        vitals.wifiSignal = wifiReading?.signal
+        vitals.wifiSpeed = wifiReading?.speed
+        if let (down, up) = traffic(at: now) {
             if let last = lastBytes, now > last.at, down >= last.down, up >= last.up {
                 vitals.download = Double(down - last.down) / (now - last.at)
                 vitals.upload = Double(up - last.up) / (now - last.at)
@@ -71,6 +72,15 @@ final class VitalsReader {
         vitals.diskTotal = disk?.total
         vitals.busiest = busiest(now)
         return vitals
+    }
+
+    /// Wi-Fi queries talk to airportd over synchronous XPC, so read each field once and throttle.
+    private func readWifi(_ now: Double) -> (at: Double, name: String?, signal: Int?, speed: Double?) {
+        guard let interface = wifi.interface(), interface.powerOn() else { return (now, nil, nil, nil) }
+        let signal = interface.rssiValue()
+        guard signal != 0 else { return (now, nil, nil, nil) }
+        let speed = interface.transmitRate()
+        return (now, interface.ssid(), signal, speed > 0 ? speed : nil)
     }
 
     private func cores() -> [Double] {
@@ -133,7 +143,7 @@ final class VitalsReader {
 
     /// Bytes in and out over Wi-Fi and cable since the Mac started. Tunnels such as a VPN
     /// are left out, because their traffic already passes through these.
-    private func traffic() -> (UInt64, UInt64)? {
+    private func traffic(at now: Double) -> (UInt64, UInt64)? {
         var request: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         var size = 0
         guard sysctl(&request, 6, nil, &size, nil, 0) == 0, size > 0 else { return nil }
@@ -148,8 +158,7 @@ final class VitalsReader {
                 if head.ifm_msglen == 0 { break }
                 if Int32(head.ifm_type) == RTM_IFINFO2, offset + MemoryLayout<if_msghdr2>.size <= size {
                     let full = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
-                    var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
-                    if if_indextoname(UInt32(full.ifm_index), &name) != nil, String(cString: name).hasPrefix("en") {
+                    if isEthernet(full.ifm_index, at: now) {
                         down += full.ifm_data.ifi_ibytes
                         up += full.ifm_data.ifi_obytes
                     }
@@ -158,6 +167,32 @@ final class VitalsReader {
             }
         }
         return (down, up)
+    }
+
+    /// Remembers which interface numbers are Wi-Fi or cable ("en*"), refreshed once a minute.
+    /// Calling `if_indextoname` in a loop runs `getifaddrs` for every interface on every tick.
+    private func isEthernet(_ index: UInt16, at now: Double) -> Bool {
+        if ethernetIndices == nil || now - ethernetIndices!.at > 60 {
+            var map: [UInt16: Bool] = [:]
+            var list: UnsafeMutablePointer<ifaddrs>?
+            if getifaddrs(&list) == 0, let first = list {
+                defer { freeifaddrs(first) }
+                var cursor: UnsafeMutablePointer<ifaddrs>? = first
+                while let item = cursor {
+                    if let addr = item.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_LINK) {
+                        let idx = addr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee.sdl_index }
+                        map[idx] = String(cString: item.pointee.ifa_name).hasPrefix("en")
+                    }
+                    cursor = item.pointee.ifa_next
+                }
+            }
+            ethernetIndices = (now, map)
+        }
+        if let known = ethernetIndices?.map[index] { return known }
+        var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+        let isEn = if_indextoname(UInt32(index), &name) != nil && String(cString: name).hasPrefix("en")
+        ethernetIndices?.map[index] = isEn
+        return isEn
     }
 
     private func battery() -> (Double?, Bool) {
