@@ -37,6 +37,20 @@ struct Job: Equatable {
     let title: String
     let status: String
     let since: Date
+    /// What Voi reported about its model and cost, or empty.
+    var cost = ""
+}
+
+/// This month's costs, in dollars, as Voi estimated them.
+struct Money: Equatable {
+    let known, held: Double
+    let limit: Double?
+
+    var share: Double? { limit.map { $0 > 0 ? (known + held) / $0 : 1 } }
+    var note: String {
+        let base = limit.map { String(format: "Of $%.0f", $0) } ?? "No limit"
+        return base + (held > 0 ? String(format: ", $%.2f held", held) : ", estimate")
+    }
 }
 
 @MainActor
@@ -46,6 +60,7 @@ final class DashboardModel: ObservableObject {
     @Published var downHistory: [Double] = []
     @Published var upHistory: [Double] = []
     @Published var jobs: [Job] = []
+    @Published var money: Money?
     @Published var voice: PillState?
     @Published var now = Date()
 
@@ -342,6 +357,14 @@ struct DashboardView: View {
                     value: percent(battery), ink: ink
                 ) { Meter(value: battery, alarm: battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none, ink: ink) }
             }
+            if let money = model.money {
+                Row(
+                    symbol: "dollarsign", name: "This month", note: money.note,
+                    value: String(format: "~$%.2f", money.known), ink: ink
+                ) {
+                    if let share = money.share { Meter(value: share, alarm: alarm(share), ink: ink) }
+                }
+            }
             Text("Voi's jobs").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
                 .padding(.top, 10).padding(.bottom, 4)
             if model.jobs.isEmpty {
@@ -351,7 +374,8 @@ struct DashboardView: View {
                 HStack {
                     Text(job.title).lineLimit(1).foregroundStyle(ink.primary)
                     Spacer()
-                    Text("\(job.status), \(duration(model.now.timeIntervalSince(job.since)))").foregroundStyle(ink.secondary)
+                    Text("\(job.cost.isEmpty ? "" : job.cost + ", ")\(job.status), \(duration(model.now.timeIntervalSince(job.since)))")
+                        .lineLimit(1).layoutPriority(1).foregroundStyle(ink.secondary)
                 }
                 .font(.system(size: 12)).padding(.vertical, 2)
             }
