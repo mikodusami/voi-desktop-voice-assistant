@@ -2284,6 +2284,60 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-075: Order of the remaining tasks; T19 approved
+
+- **Timestamp (UTC):** recorded 2026-12-03T04:58:37Z (`date -u`)
+- **Task/step:** T12, T13, T15, T16, T17, T19, T14
+- **Status:** Approved (developer: "Complete T12 then complete T13 then complete T15 then
+  complete T16 then complete T17 then complete T19 then T14").
+- **Decision:**
+  1. The tasks are done in that order.
+  2. This approves T19 Part 1 and the rule "any command, only inside the locked room", which
+     were shown to the developer before. Its sandbox design still gets an ADR.
+  3. STOP (T15), the step stream (T16) and the browser (T17) keep their own design approval
+     before coding, as `AGENTS.md` demands. Their designs were not shown before this order.
+  4. T13 runs before T15 to T19, so it covers what exists, and its checks are repeated before
+     T14.
+- **Affected files:** this log
+- **Supersedes / Superseded by:** The order in D-071 / None
+- **Source:** Developer message.
+
+### D-076: T12 built: terminal commands, background, news that waits, forgetting
+
+- **Timestamp (UTC):** recorded 2026-12-03T04:58:37Z (`date -u`)
+- **Task/step:** T12, branch `feat/t12-control`
+- **Status:** Built. Waiting for the developer's own test and review.
+- **Decisions made while building:**
+  1. A second private socket, `control.sock`, for the terminal. It offers only what the
+     keyboard offers: look, mute, cancel and stop. It cannot approve changes, grant anything
+     or reset the emergency stop. The emergency stop does not use it; it stays in the
+     database, so a stuck Voi cannot ignore it (LLD section 12).
+  2. One Voi at a time, by a lock that macOS releases however Voi ends.
+  3. `voi start` moves Voi to the background and needs the Swift app, because otherwise
+     nobody could talk to it. There, only the app's microphone is used, and nothing that is
+     said reaches a screen or a file. Starting at login is not built.
+  4. News is ticked only when Voi has said the job's name, when Gemini was given it, or when
+     `voi news` showed it. "Five jobs have ended" ticks none.
+  5. Forgetting deletes a job's rows, reports and kept file contents, and has SQLite overwrite
+     them. The audit log stays without content. Amounts stay without the job, or the monthly
+     limit could be emptied by forgetting. Jobs with undecided changes are refused. Backups
+     and the providers are out of reach, and the command says so.
+  6. The log file holds Voi's own fixed words only. Libraries are named, not quoted.
+  7. `voi permissions` shows grants. A command to withdraw a single grant is not built;
+     `voi cancel` ends the job and the emergency stop ends everything.
+- **Evidence:** 1,440 tests, 97% coverage, ruff and mypy clean. One test starts Voi, asks and
+  stops it through the real socket; another searches the database's bytes for forgotten text.
+- **Not tested:** the real background start on the developer's Mac, with its microphone
+  question, and closing the terminal window.
+- **Affected files:** `src/voi/ipc/` (control, sockets, companion), `src/voi/runtime/`
+  (commands, instance, logs, switchboard, foreground), `src/voi/memory/` (notices,
+  retention, migration 005, database, state_store), `src/voi/notifications/announcer.py`,
+  `src/voi/orchestration/orchestrator.py`, `src/voi/conversation/tools.py`,
+  `src/voi/cli/` (control_commands, app), `src/voi/__main__.py`, `src/voi/voice/jobs.md`,
+  tests and documents
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message (D-075); LLD sections 11 and 12; test output.
+
 ---
 
 ## Open items
