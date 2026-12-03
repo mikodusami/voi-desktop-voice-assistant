@@ -136,3 +136,11 @@ The reason Voi exists: the AI does browser work while the user keeps the mouse, 
 3. THE SYSTEM SHALL record each job's model, tokens and cost as reported by the provider, mark missing or estimated values as such, and never present an estimate as a bill.
 4. WHEN a monthly limit set by the user is reached, THE SYSTEM SHALL start no new billed jobs until the user changes it.
 5. THE SYSTEM SHALL NOT let a model raise its own model level, cost limit or monthly limit.
+
+## R20 — Any work, not a fixed menu
+
+1. WHEN the user asks for work that no special function covers, THE SYSTEM SHALL plan it with general abilities (reading, writing, running contained programs, researching and producing files) instead of refusing because it is unknown.
+2. WHEN a project's way of testing is not known, THE SYSTEM SHALL propose how to test it, run it only contained and as approved, and remember the user's choice.
+3. THE SYSTEM SHALL handle folders of any kind, including documents, data and code in any language, and say what it could not read.
+4. IF a request needs an ability, permission or place that Voi does not have, THEN THE SYSTEM SHALL say exactly which one and what it can do instead.
+5. THE SYSTEM SHALL keep general abilities within the same grants, containment and approvals as every other work (R12, R13).
