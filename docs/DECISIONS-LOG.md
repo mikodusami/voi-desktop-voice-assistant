@@ -2610,6 +2610,163 @@ Verified time sources:
 - **Supersedes / Superseded by:** Settles the open question of D-080 / None
 - **Source:** Developer message, after an explanation of what the limit does.
 
+### D-089: Review fixes: the critical findings
+
+- **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
+- **Task/step:** Full codebase review of `feat/t19-anything` (7af1959), recommended
+  fix order step 1.
+- **Status:** Done on `fix/review-2`.
+- **Decision:** The gate refuses any CONNECT host that is not a plain hostname (NUL,
+  control characters, backslashes) and every reserved or translated address (NAT64,
+  SIIT, IPv4-compatible). The gatekeeper refuses content that Anthropic would fetch from
+  a URL, and allows `service_tier` only as `standard_only` (`auto` is rewritten). A
+  pinned model is a ceiling: climbing never goes above it. A forced stop gets 6 seconds.
+  Voi's browser window opens only after a yes, never during STOP. Every request of a
+  page, its frames and its workers is judged: only looking passes, sending waits for an
+  approved button. WebSockets, WebSocketStream and WebTransport are removed by a script
+  before any page script runs, because Chrome 158 ignores its block list for sockets.
+- **Rationale:** Each finding was a working way around a guarantee: the site list, the
+  money limit, the model choice, STOP, or "nothing is sent without your yes".
+- **Alternatives considered:** `Network.setBlockedURLs` for sockets (ignored by Chrome
+  158 in both forms); a separate permission for the window instead of the arrangement
+  question (more moving parts for the same yes).
+- **Evidence:** A test for each finding failed before its fix. Real Chrome tests: 20
+  passed.
+- **Affected files:** `browser/gate.py`, `agents/gatekeeper.py`, `agents/claude.py`,
+  `orchestration/orchestrator.py`, `browser/by_hand.py`, `browser/worker.py`,
+  `cli/app.py`, `browser/pages.py`, and their tests.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Code review pasted by the developer.
+
+### D-090: Review fixes: STOP, forgetting and questions
+
+- **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
+- **Task/step:** Review fix order step 2.
+- **Status:** Done.
+- **Decision:** An emergency stop records itself first (waiting at most 0.5 s) and then
+  tells every execution, so a slow database cannot delay the stop. The STOP latch in the
+  app retries only when SQLite is busy and rolls back on any other error. Queued jobs are
+  cancelled by `voi emergency-stop`. Forgetting removes a job's results folder and its
+  remembered voice commands, and says when SQLite's side file could not be emptied yet.
+  The approval window refuses text that is too long or has hidden characters, notices a
+  closed app, and answers no when the question is cancelled.
+- **Rationale:** STOP and forgetting are promises to the user. Each gap left something
+  running, waiting or kept.
+- **Alternatives considered:** None that keep the same promises.
+- **Evidence:** Tests for slow databases, cancelled questions, forgotten results.
+- **Affected files:** `orchestration/orchestrator.py`, `cli/app.py`,
+  `cli/control_commands.py`, `memory/retention.py`, `memory/state_store.py`,
+  `runtime/asking.py`, `macos/Sources/Stop.swift`, `macos/Sources/Dashboard.swift`,
+  and their tests.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Code review pasted by the developer.
+
+### D-091: Review fixes: what the rooms can reach
+
+- **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
+- **Task/step:** Review fix order step 4 and the containment findings.
+- **Status:** Done.
+- **Decision:** Paths are compared in their true spelling on disk (`F_GETPATH`), because
+  the Mac's disk ignores case. The rooms also close the crash-dump folder and all app
+  helper services; MacPorts' `var` and `etc`; and in every Conda folder and environment
+  `.condarc`, `condarc.d`, `etc/conda` and `.netrc`, where people keep keys. Voi's own
+  document readers see no installed programs at all, read documents up to 100 MB, and
+  are trusted only when proved stopped. Test commands get the same "offline" settings
+  as the room (`GOPROXY=off`, `CARGO_NET_OFFLINE`, `npm_config_offline`, `RUSTUP_HOME`,
+  `CARGO_HOME`). npm opens only its own package folder.
+- **Rationale:** Each was a place a command or a document built to break its reader
+  could read more than it needs: keys, other programs' data, or a whole install prefix.
+- **Alternatives considered:** Opening only `bin` and `lib` of Conda folders. That
+  breaks environments that need `share` or `ssl`, so the secret spots are closed instead.
+- **Evidence:** Real sandbox tests read the closed places and fail.
+- **Affected files:** `security/files.py`, `agents/delegation.py`,
+  `execution/toolbox.py`, `execution/suite.py`, `execution/documents.py`,
+  `agents/sandbox.py`, `cli/change_commands.py`, `cli/project_commands.py`, and tests.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Code review pasted by the developer.
+
+### D-092: Review fixes: the browser's workflow
+
+- **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
+- **Task/step:** Review Medium findings for the browser.
+- **Status:** Done.
+- **Decision:** Going back is asked about like opening, and waits properly for pages
+  that come back from Chrome's memory or move inside one page. A refused redirect ends
+  the wait at once and says where the page tried to go. A link, an address typed by
+  Claude, or a redirect whose path or query sounds like doing something (`?action=delete`,
+  `deleteItem`) is asked about as a risky step. "Are you human?" counts on short pages,
+  or with an error status; a small captcha box on a long page does not. After you have
+  had the browser, the flag is cleared, and set again if the site still asks (R18.6 still
+  holds: Voi itself never works around it). A tool lets go of the browser while its
+  question waits, so you can look before you answer; the page is checked again after.
+  Everything a page says, including title, address and other hosts, is fenced with marks
+  the page cannot guess. Pages cannot register service workers, which would otherwise
+  wake up in the window you open by hand. Typing focuses, checks and types in one step.
+  A reused process number no longer looks like Voi's browser.
+- **Rationale:** Each finding either let a page act or hide, or wasted 20 seconds.
+- **Alternatives considered:** Clearing service workers from the profile before the
+  window opens (would also remove ones you installed yourself).
+- **Evidence:** Browser-free rule tests and 20 real Chrome tests. The real Chrome run
+  halved from 67 to 33 seconds.
+- **Affected files:** `browser/pages.py`, `browser/look.js`, `browser/chrome.py`,
+  `browser/launch.py`, `agents/toolserver.py`, and tests.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Code review pasted by the developer.
+
+### D-093: Review fixes: results, changes, bookkeeping and small things
+
+- **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
+- **Task/step:** Review Medium and Low findings outside the browser.
+- **Status:** Done.
+- **Decision:** A folderless job keeps its own products (`dist`, `build`, `coverage`),
+  leaves dependency folders behind and says so, counts its 500 MB as a whole, and keeps
+  nothing when stopped. A case-only rename keeps the old name with the new content and
+  reports the new spelling as not applied. Unreachable deep paths are named, not a
+  crash. Lockfiles, `requirements*.txt`, `go.mod`, Bazel files and orders for AI helpers
+  (`AGENTS.md`, `CLAUDE.md`) count as files that make things run; more test spellings
+  count as tests. Big files are line-counted in linear time. A process whose start was
+  never known is never signalled and counts as stopped only with an empty group.
+  Budget writes are seen through repeated cancellation. Recording an end is retried for
+  a few seconds, so a busy database does not hold a slot. The socket's folder is made
+  private, and only the known credential layout is read. Lows: zero counts give
+  nothing, a null is not the word "None", settings keep Windows line ends and are
+  written as real TOML, the reading database connection is truly read-only, copies are
+  private, the keyboard drops huge lines, and a program's temporary home is cleared in a
+  thread.
+- **Rationale:** Lost results, failing applies, stuck slots and a locked budget are all
+  things the user would only notice too late.
+- **Alternatives considered:** Applying case-only renames (would need a rename kind and
+  careful undo on a disk that ignores case).
+- **Evidence:** Tests failed before each fix where behaviour changed. Full suite: 1,714
+  passed, coverage 90.93%.
+- **Affected files:** `agents/handyman.py`, `execution/changes.py`,
+  `runtime/supervisor.py`, `memory/ledger.py`, `orchestration/orchestrator.py`,
+  `ipc/sockets.py`, `cli/settings_file.py`, `memory/database.py`, `security/files.py`,
+  `runtime/commands.py`, `runtime/logs.py`, `execution/steps.py`, and tests.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Code review pasted by the developer.
+
+### D-094: Review findings left as they are, or waiting for a design
+
+- **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
+- **Task/step:** What the review asked for that was not changed in this batch.
+- **Status:** Open for the developer.
+- **Decision:** (1) Parsing Claude's output lines stays on the event loop: the worst
+  case, 8 MB, measured 6 ms. (2) `changes.compare` keeps reading both copies in full,
+  because dates cannot be trusted. (3) Process supervision and containment designs wait
+  for approval: sweeping processes that left their group with `setsid`, resource limits
+  (on macOS `RLIMIT_NPROC` counts per user), a disk quota for rooms, and narrowing
+  `ipc-posix-sem`. (4) Web searches are counted in the monthly book but not in the job's
+  own purse. (5) Swift findings and `office.py`, `voice/session.py`, `announcer.py`,
+  `notices.py`, `file_tools.py` and `file_map.py` belong to the other session's work.
+- **Rationale:** (1) and (2) cost more than they save. (3) needs the developer's design
+  approval under the rules for supervision and containment.
+- **Alternatives considered:** Moving big lines to a thread (reorders steps).
+- **Evidence:** Timing measured on this Mac with an 8.4 MB line.
+- **Affected files:** None.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Code review pasted by the developer.
+
 ---
 
 ## Open items
