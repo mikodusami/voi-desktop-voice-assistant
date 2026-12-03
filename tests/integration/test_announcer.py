@@ -133,6 +133,22 @@ async def test_test_runs_announce_their_verdict(
         assert task.executor_id == "tests"
 
 
+async def test_edits_announce_facts_and_not_claudes_words(
+    store: state_store.StateStore,
+) -> None:
+    """You hear what Voi counted and tested, not how proud Claude is."""
+    async with scene(store) as s:
+        _, attempt = await start(store, title="Login", executor_id="claude_edit")
+        async with store.transaction("test", CORRELATION) as tx:
+            summary = "2 files changed, and some tests failed. Claude says: perfect!"
+            await tx.record_result(make_result(attempt, summary=summary))
+        await eventually(lambda: len(s.voice.said) == 1)
+        assert s.voice.said == [
+            "Voi here. Login: 2 files changed, and some tests failed."
+        ]
+        assert not s.herald.is_speaking
+
+
 async def test_never_wakes_itself(store: state_store.StateStore) -> None:
     """A title with the wake phrase in it is not read out."""
     async with scene(store, wakes=lambda text: "Hey Voi" in text) as s:
