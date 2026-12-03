@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from fake_voice import FakeAudio, FakeProvider, eventually
-from store_builders import start
+from store_builders import CORRELATION, make_result, start
 
 from voi.conversation import tools
 from voi.execution import changes, file_map
@@ -712,6 +712,54 @@ async def test_menu_opens_the_review(
         d.app._desk = review.Reviewer(kept, lambda: d.permissions, ())
         d.app.menu("review", True)
         await d.saw("There are no changes yet.")
+
+
+async def test_map_only_for_those_who_look(store: state_store.StateStore) -> None:
+    """Current jobs and those that just ended, with their steps, while it is open."""
+    async with desk(store) as d:
+        maps: list[list[dict[str, Any]]] = []
+        there = [True]
+
+        class Line:
+            """The line, on paper."""
+
+            def show_map(self, jobs: list[dict[str, Any]]) -> None:
+                """Note it."""
+                maps.append(jobs)
+
+            def open_map(self, _visible: bool) -> bool:
+                """Say whether the app is there."""
+                return there[0]
+
+        line: Any = Line()
+        task, attempt = await start(store, title="Live", executor_id="claude")
+        ended, other = await start(store, title="Old", executor_id="x")
+        async with store.transaction("test", CORRELATION) as tx:
+            await tx.record_result(make_result(other))
+        d.app._board.note(task.id, "read", "a.py", reported=True)
+        await d.app._send_map(line)
+        (live,) = maps[-1]  # The ended one is from long ago, by the test's clock.
+        assert (live["title"], live["worker"], live["status"], live["count"]) == (
+            ("Live", "Claude reads", "running", 1)
+        )
+        assert live["steps"][0]["place"] == "a.py"
+        assert ended.id != task.id
+        d.app._map_old = False
+        await d.app._menu("map", True)
+        assert (d.app._map_open, d.app._map_old) == (True, True)
+        await d.app._menu("map", False)
+        assert d.app._map_open is False
+        d.app._board.note(task.id, "read")
+        assert d.app._map_old
+        d.app._line = line
+        ask = d.app._handle_tool
+        show = {"visible": True}
+        assert await ask(provider.ToolCall("1", "show_work_map", show)) == {"ok": True}
+        there[0] = False
+        assert "error" in await ask(provider.ToolCall("2", "show_work_map", show))
+        assert "error" in await ask(provider.ToolCall("3", "show_work_map", {}))
+        d.app._line = None
+        assert attempt.task_id == task.id
 
 
 async def test_red_button_is_reported_with_facts(
