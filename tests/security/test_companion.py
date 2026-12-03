@@ -38,8 +38,14 @@ class Line:
         self.shown: list[str] = []
         self.heard: list[bytes] = []
         self.lost = 0
+        self.menu: list[tuple[str, bool]] = []
         self.end = companion.Companion(
-            path, WORDS, "Desk", self.woke, self.shown.append
+            path,
+            WORDS,
+            "Desk",
+            self.woke,
+            self.shown.append,
+            lambda action, on: self.menu.append((action, on)),
         )
 
     def woke(self) -> None:
@@ -259,6 +265,41 @@ async def test_panel_and_jobs_reach_the_app() -> None:
         assert [m["type"] for m in app.told].count("jobs") == 1
 
 
+async def test_menu_can_only_ask_for_three_things() -> None:
+    """Talk, mute and wake, each with a clear on or off. The rest is ignored."""
+    async with line() as a:
+        a.end.show_status(talking=False, muted=True, wake=True)
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: app.last("status").get("muted") is True)
+        for action, on in (
+            ("emergency-reset", True),
+            ("claude", True),
+            ("talk", "yes"),
+            ("talk", 1),
+            (None, True),
+            (["talk"], True),
+            ("wake", False),
+        ):
+            app.say(type="menu", action=action, on=on)
+        await eventually(lambda: len(a.menu) > 0)
+        assert a.menu == [("wake", False)]
+
+
+async def test_app_microphone_is_left_alone_without_wake_listening() -> None:
+    """The usual one is used, until the switch is flipped."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        wanted, usual = [False], FakeAudio()
+        both = audio_companion.CompanionAudio(a.end, usual, lambda: wanted[0])
+        both.start_capture(lambda _frame: None)
+        assert usual.push is not None
+        wanted[0] = True
+        both.start_capture(lambda _frame: None)
+        assert usual.push is None
+        await eventually(lambda: app.last("capture").get("on") is True)
+
+
 async def test_vitals_are_asked_for_and_cleaned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -463,11 +504,16 @@ async def test_real_app_passes_its_own_checks(tmp_path: Path) -> None:
         pytest.skip(str(error))
     program = str(app / "Contents" / "MacOS" / "Voi")
     assert _run(program, "--self-test") == "ok"
-    out = tmp_path / "out"
+    _run_in_background(app, "--menu-test", tmp_path / "menu")
+    _run_in_background(app, "--focus-test", tmp_path / "focus")
+
+
+def _run_in_background(app: Path, test: str, out: Path) -> None:
+    """Run one of the app's own tests the way Voi starts the app."""
     _run(
         "/usr/bin/open",
         *("-g", "-n", "-W", "--stdout", str(out), "--stderr", str(out)),
-        *(str(app), "--args", "--focus-test"),
+        *(str(app), "--args", test),
     )
     assert out.read_text().strip() == "ok"
 
