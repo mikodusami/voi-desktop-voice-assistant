@@ -169,6 +169,20 @@ class Announcer:
                     await asyncio.wait({self._speaking})
             self._speaking = None
 
+    async def _news_about(self, task: models.Task) -> str:
+        """Return one sentence about an ended job.
+
+        For a test run "is done" would hide the point, so it gives Voi's own verdict,
+        which is the first sentence of the summary. Nothing that the tests printed is
+        read out.
+        """
+        title = task.title[:_TITLE]
+        if task.executor_id == "tests" and task.status is models.TaskStatus.COMPLETED:
+            result = (await self._store.list_attempts(task.id))[-1].result
+            if result is not None:
+                return f"{title}: {result.summary.partition('.')[0]}."
+        return f"{title} {_WORDS[task.status]}."
+
     async def _sentence(self, batch: tuple[UUID, ...]) -> str | None:
         """Return what to say about these jobs now, or ``None`` if it is not news."""
         if await self._stopped():
@@ -182,7 +196,7 @@ class Announcer:
             return None
         if len(ended) > _MOST:
             return f"{len(ended)} jobs have ended. Ask me about them."
-        parts = [f"{task.title[:_TITLE]} {_WORDS[task.status]}." for task in ended]
+        parts = [await self._news_about(task) for task in ended]
         text = " ".join(["Voi here.", *parts])
         # A job called "Hey Voi bug" would have Voi waking itself up. Awkward.
         return "A job has ended. Ask me about it." if self._wakes(text) else text
