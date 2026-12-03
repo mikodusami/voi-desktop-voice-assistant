@@ -1,22 +1,25 @@
 # Acceptance record
 
-What is proved, how, and what is not. Written for T13 on 2026-12-03, for the code on
-`feat/t12-control`. "Tested" means automated tests on this Mac (macOS 26.6.2, Apple silicon).
+What is proved, how, and what is not. Written for T13 on 2026-12-03 and repeated after T15, T16, T17 and T19 on the same day, for
+the code on `feat/t19-anything`. "Tested" means automated tests on this Mac (macOS 26.6.2, Apple silicon).
 "Not run" means exactly that. T13 is repeated after T15, T16, T17 and T19, before T14.
 
 ## How to repeat it
 
 | What | Command | Result on 2026-12-03 |
 |---|---|---|
-| Standard tests | `uv run pytest --cov=voi --cov-branch` | 1,442 passed, 97% coverage |
-| Free tests on a real Mac | `uv run pytest -m "macos and not real_provider"` | 24 passed |
+| Standard tests | `uv run pytest --cov=voi --cov-branch` | 1,545 passed, 90% coverage |
+| Everything free, Mac tests included | `uv run pytest -m "not real_provider" --cov=voi --cov-branch` | 1,593 passed, 95% coverage |
+| Free tests on a real Mac | `uv run pytest -m "macos and not real_provider"` | 48 passed |
 | Types and style | `uv run mypy src tests`, `uv run ruff check .` | clean |
 | Locked versions | `uv lock --check` | unchanged |
 | Keys in the whole Git history | pattern search over every commit | none found |
 | Fresh setup | `sh scripts/setup.sh` | syntax checked and its `uv sync --locked` step run; the whole script was not run on a fresh Mac |
 
-The free Mac tests use the real Claude Code, the real macOS sandbox and the real Swift app,
-with a fake Anthropic, a fake Google and generated speech. Nothing billed was run for T13.
+The free Mac tests use the real Claude Code, the real macOS sandbox, the real Swift app and a
+real Chrome with a throwaway profile, with a fake Anthropic, a fake Google, a local internet of
+hostile pages and generated speech. Nothing billed was run for T13. The standard run leaves out
+the browser's code, which needs a real Chrome; hence the lower figure there.
 
 ## Golden workflow
 
@@ -53,13 +56,13 @@ run.**
 | R10 | What is on the screen | Tested with a pretend app. Not run: the real permissions (F5) |
 | R11 | Memory, history, deletion | Tested, including a search of the database file for deleted text |
 | R12, R13 | Permission and containment | Tested, with attacks. Known gaps are in `SECURITY.md` |
-| R14 | Emergency and administration | Tested. A STOP button in the app is T15 |
+| R14 | Emergency and administration | Tested, also STOP in the app with a busy database. Not run: a human click on STOP |
 | R15 | Announcements | Tested. News survives a restart |
 | R16 | Recovery | Tested, including `kill -9` |
-| R17 | The Swift app | Parts 1 to 5, 7 and 8 tested. Part 6 (STOP) is T15, part 9 (live map) is T16 |
-| R18 | Background browser | Not built (T17) |
+| R17 | The Swift app | All parts tested; every window photographed in light and dark. Not run: a person using it |
+| R18 | Background browser | Tested with a real Chrome against hostile pages, and whole jobs with the real Claude Code. Not run: a real website, a real login, a billed job |
 | R19 | Models and costs | Tested with fakes. Not run: comparison with a real bill |
-| R20 | Any work | Only its groundwork is built. T19 |
+| R20 | Any work | Tested: commands in the room with 23 escape attempts, documents, results, test commands. Not run: a billed job, the developer's own documents |
 
 `tests/unit/test_traceability.py` fails if a requirement or property is named by no test.
 
@@ -77,7 +80,7 @@ Real answers depend on Gemini: about 1.2 s after the end of speech on 2026-12-02
 
 - **Billed, needs the developer's approval each time:** a real Claude job and edit, a real
   search, three real jobs at once, the labelled requests, the comparison of models.
-- **Needs a person:** "Hey Voi", a click and a spoken "apply it", window permissions, locking
+- **Needs a person:** signing in to a site in Voi's browser, a click on STOP and on a browser step, "Hey Voi", a click and a spoken "apply it", window permissions, locking
   the screen, other headphones, sleep and wake, the first microphone question, `voi start` in
   the background.
 - **Needs time:** 20 quiet wake trials, 30 minutes of other talk, a 60-minute run.
