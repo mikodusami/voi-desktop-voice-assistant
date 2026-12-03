@@ -20,7 +20,7 @@ from pydantic import SecretStr
 from store_builders import CORRELATION, make_attempt, make_task
 
 from voi import config
-from voi.agents import editor
+from voi.agents import editor, workspace
 from voi.core import models
 from voi.execution import changes, suite
 from voi.memory import ledger, state_store
@@ -421,3 +421,25 @@ async def test_real_claude_edits_only_the_copy(
     found, _ = studio.changes.get(studio.attempt.id)
     assert [change.path for change in found.files] == ["new.py"]
     assert all(answer.get("is_error") for answer in fake.results[2:])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("plan")
+async def test_work_too_big_to_test_is_still_kept(
+    studio: Studio, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude's changes can make a project too big to copy again. They stay."""
+    real, rooms = workspace.room, []
+
+    def room(*parts: Any, **options: Any) -> Any:
+        """Copy the project, but refuse the copy for the tests."""
+        rooms.append(parts)
+        if len(rooms) > 1:
+            raise workspace.WorkspaceError("the folder is too big")
+        return real(*parts, **options)
+
+    monkeypatch.setattr(workspace, "room", room)
+    studio.pencil.edit = _fix
+    result = await studio.job()
+    assert "the tests were not run, because the folder is too big" in result.summary
+    assert studio.changes.get(studio.attempt.id)[0].files
