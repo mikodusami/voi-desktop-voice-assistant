@@ -74,15 +74,21 @@ Strict mode, when the developer requests it, additionally requires:
 - [ ] 11. T11 — Isolated Claude writes, reviewable diffs, controlled redirection.
   - Confirm containment; preserve uncommitted context explicitly; no auto merge; stop/reconcile old attempt before replacement; test real cancellation and stale callbacks.
   - _Requirements: R06, R09–R10, R12–R13_
+- [ ] 18. T18 — Model choice and cost control. (Do it right after T11 and before T17, because browser jobs use many model calls.)
+  - The voice model fills in how hard a job is (simple, normal, hard); Voi maps that to models from a local list, so the choice costs no extra call. One step up after a failure, within the cost limit. Per-job cost record, monthly limit, and both on the computer panel. Compare models on a small set of sample jobs before choosing defaults, with the developer's approval for the cost (D-050).
+  - _Requirements: R19_
+- [ ] 17. T17 — Background browser, the original reason for Voi (D-066). (Do it after T11, whose approval of exact changes it reuses, and after T18. Before T13.)
+  - A separate Chrome with its own profile, off screen unless the user asks to see it; the user logs in by hand once per site. Start read-only: open, search, read, summarise, save with sources. Then single approved actions. Site list per job, page text as untrusted data, stop on challenges, take-over and pause, emergency stop closes it. Steps appear on the live map (T16). Show the design and obtain approval before coding. First probe: whether Chrome can be driven through a private pipe, without an open port, and contained. Attack it with hostile pages before any real login. Warn about sites whose terms forbid automation, such as LinkedIn.
+  - _Requirements: R12–R13, R18_
 - [ ] 12. T12 — Complete local IPC/CLI (the socket starts in T08), shutdown/recovery, history, data deletion and notifications.
   - Emergency commands offline; private socket; single instance; no blind replay; persisted/reconstructed pending notices; silent mode, consolidation, duplicate prevention; diagnostic output.
   - _Requirements: R11, R14–R16_
 - [ ] 13. T13 — Acceptance, security and failure testing.
   - Run all R/P tests, actual Mac probes, golden workflow, document failures/limitations and reduce unsafe scope transparently. Pin dependencies and provide reproducible setup.
-  - _Requirements: R01–R17_
+  - _Requirements: R01–R19_
 - [ ] 14. T14 — Hackathon evidence and submission preparation.
   - Verify official rules/deadline; record genuine demo, README setup and limitations, Kiro spec/property tests/hooks and commits. No unsupported claims. Tag validated version.
-  - _Requirements: R01–R17_
+  - _Requirements: R01–R19_
 
 ## Optional after MVP
 
