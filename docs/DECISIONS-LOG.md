@@ -1943,6 +1943,57 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; R10, R12, R13; LLD section 8.
 
+### D-062: Knowing the app and window built
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:25:13Z (`date -u`)
+- **Task/step:** T10, branch `feat/t10-context`
+- **Status:** Approved in advance (D-058 item 3), built as designed in D-061. Final approval
+  Pending.
+- **Decision:**
+  1. `context/screen.py` offers `what_is_open` and `look_at_window`, and records the
+     anchor of a Claude job. `macos/Sources/Screen.swift` does the looking.
+  2. A document's ticket comes with the ticket of its code project, so "this project" works.
+  3. The anchor is left out of a command's identity. Otherwise a request delivered twice
+     would count as two different ones.
+  4. Each picture announces its number first. A test showed that leftover pieces of an
+     older picture could mix into the next one. That picture was refused, so it failed
+     safely.
+- **Evidence:** 1187 tests pass, 98% coverage: links, hidden files and outside paths give
+  no ticket; damaged and uninvited pictures are refused; the emergency stop blocks both
+  looks; an edited or deleted document is reported.
+- **Not verified:** everything that needs the real permissions (F5): titles and documents
+  of real apps such as VS Code, a real picture, refused apps in practice, and whether
+  Gemini understands the picture. No permission question was triggered while building.
+- **Affected files:** `src/voi/context/`, `src/voi/core/`, `src/voi/execution/file_map.py`,
+  `src/voi/ipc/`, `src/voi/voice/`, `src/voi/conversation/tools.py`,
+  `src/voi/runtime/foreground.py`, `src/voi/orchestration/orchestrator.py`,
+  `src/voi/cli/app.py`, `macos/Sources/`, `tests/`, `docs/`, `README.md`,
+  `.claude/specs/voi-mvp/tasks.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** D-061; test output.
+
+### D-063: No wake phrase while the screen is locked
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:26:59Z (`date -u`)
+- **Task/step:** Safety fix to T08, branch `feat/t10-context`
+- **Status:** Made by Claude Code on its own finding; developer approval Pending.
+- **Decision:** the Swift app stops waiting for the wake phrase, and closes the microphone,
+  while the screen is locked. The lock screen is also never photographed.
+- **Rationale:** the developer's Mac was locked during testing. With file access (D-056),
+  anybody nearby could have woken Voi and asked about private files.
+- **Evidence:** with generated speech and the `--locked` option, the real app did not wake.
+  Without it, the same test setup wakes.
+- **Not verified:** a real lock and unlock. The notification names
+  (`com.apple.screenIsLocked` and `com.apple.screenIsUnlocked`) are widely used but not
+  documented by Apple.
+- **Alternatives considered:** Ending an open conversation on lock (left for the developer
+  to decide: some people lock the screen and keep talking).
+- **Affected files:** `macos/Sources/Ears.swift`, `macos/Sources/main.swift`,
+  `src/voi/context/screen.py`, `tests/security/test_companion.py`, `docs/SECURITY.md`,
+  `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Test output.
+
 ---
 
 ## Open items
