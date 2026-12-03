@@ -17,7 +17,7 @@ import pytest
 from fake_executor import FakeExecutor
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from store_builders import CORRELATION, NOW, start
+from store_builders import CORRELATION, NOW, make_attempt, make_task, start
 
 from voi.config import OrchestrationSettings
 from voi.core.models import (
@@ -34,6 +34,7 @@ from voi.core.models import (
     TaskStatus,
 )
 from voi.memory.state_store import CommandConflictError, StateStore
+from voi.orchestration import orchestrator as orchestrator_module
 from voi.orchestration.executor import CancellationToken, ExecutorPolicy
 from voi.orchestration.orchestrator import CommandResult, Orchestrator
 from voi.security.engine import PermissionEngine
@@ -645,7 +646,7 @@ async def test_token_reports_cancellation() -> None:
 
 @pytest.mark.asyncio
 async def test_task_without_usable_grant_never_starts(store: StateStore) -> None:
-    """A queued task whose permission was revoked stays queued."""
+    """A queued task whose permission is gone fails, instead of blocking the queue."""
     async with _harness(store, settings={"max_concurrent_tasks": 1}) as h:
         await h.create("work 1")
         queued = await h.create("work 2")
@@ -656,7 +657,9 @@ async def test_task_without_usable_grant_never_starts(store: StateStore) -> None
         h.executor.release("work 1")
         await h.until(lambda: _is_idle(h))
 
-        assert (await store.get_task(queued)).status is TaskStatus.QUEUED
+        assert (await store.get_task(queued)).status is TaskStatus.FAILED
+        assert [task.title for task in h.executor.started] == ["work 1"]
+        assert not (await h.send(RetryTask(task_id=queued))).accepted
 
 
 @pytest.mark.asyncio
@@ -758,6 +761,78 @@ async def test_emergency_stop_works_when_the_database_fails(
             await h.running()
         refused = await h.send(CreateTask(title="work", objective="x"))
         assert refused.reason == "emergency stop is active"
+
+
+@pytest.mark.asyncio
+async def test_a_hiccup_is_not_an_emergency(
+    store: StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable latch blocks and finally stops work, but presses no button."""
+    async with _harness(store) as h:
+        permissions = h.orchestrator._permissions
+        watcher = asyncio.ensure_future(h.orchestrator.watch_emergency(0.002))
+        await h.create("work 1")
+        await h.running("work 1")
+        with monkeypatch.context() as patch:
+
+            async def broken(*_args: object) -> bool:
+                """Fail as a busy database would."""
+                raise OSError("disk")
+
+            patch.setattr(permissions, "_latched", broken)
+            refused = await h.send(CreateTask(title="work", objective="x"))
+            assert refused.reason == "emergency stop is active"
+            await h.running()  # Nobody could have stopped it, so it was stopped.
+        assert not await permissions.emergency_engaged()
+        await h.create("work 2")
+        await h.running("work 2")
+        watcher.cancel()
+
+
+@pytest.mark.asyncio
+async def test_task_without_its_executor_does_not_block_the_queue(
+    store: StateStore,
+) -> None:
+    """Claude was switched off meanwhile: the job fails and can be retried later."""
+    other = FakeExecutor()
+    async with _harness(
+        store,
+        settings={"max_concurrent_tasks": 1},
+        others={"other": ExecutorPolicy(other)},
+    ) as h:
+        await h.create("work 1")
+        queued = await h.create("work 2", preferred_executor="other")
+        del h.orchestrator._executors["other"]
+        h.executor.release("work 1")
+        await h.reach(queued, TaskStatus.FAILED)
+        retry = await h.send(RetryTask(task_id=queued))
+        assert "not available" in (retry.reason or "")
+    assert other.started == []
+
+
+@pytest.mark.asyncio
+async def test_correcting_a_failed_task_starts_it_again(store: StateStore) -> None:
+    """ "No, do it like this" after a failure means: try again like this."""
+    async with _harness(store) as h:
+        failed = await h.create("crash")
+        await h.reach(failed, TaskStatus.FAILED)
+        reply = await h.send(ModifyTask(task_id=failed, instruction="Gently"))
+        assert (reply.accepted, reply.status) == (True, TaskStatus.QUEUED)
+        await h.until(lambda: _is_idle(h))
+        assert [task.revision for task in h.executor.started] == [1, 2]
+        await h.orchestrator.revoke_permission(failed)
+        refused = await h.send(ModifyTask(task_id=failed, instruction="x"))
+        assert refused.reason == "its permission has expired or was revoked"
+
+
+def test_a_clock_set_back_gives_no_extra_time() -> None:
+    """An attempt that "ended before it began" took no time, not less than none."""
+    task = make_task()
+    attempt = make_attempt(task).evolve(
+        status=AttemptStatus.FAILED, finished_at=NOW - timedelta(hours=1)
+    )
+    left = orchestrator_module._remaining_seconds(task, (attempt,))
+    assert left == task.budget.max_duration_seconds
 
 
 async def _is_idle(harness: Harness) -> bool:
