@@ -10,13 +10,23 @@ import asyncio
 import json
 from typing import Any, Final
 
-__all__ = ["AUDIO", "JSON", "MAX_MESSAGE", "VERSION", "ProtocolError", "pack", "read"]
+__all__ = [
+    "AUDIO",
+    "IMAGE",
+    "JSON",
+    "MAX_MESSAGE",
+    "VERSION",
+    "ProtocolError",
+    "pack",
+    "read",
+]
 
 VERSION: Final[int] = 1
 """Raised whenever old and new would misunderstand each other."""
 
 JSON: Final[int] = ord("J")
 AUDIO: Final[int] = ord("A")
+IMAGE: Final[int] = ord("I")
 
 MAX_MESSAGE: Final[int] = 64 * 1024
 """Biggest content. Two seconds of audio. Nobody needs more in one go."""
@@ -40,9 +50,11 @@ async def read(reader: asyncio.StreamReader) -> tuple[int, Any]:
     """
     head = await reader.readexactly(5)
     length, kind = int.from_bytes(head[:4], "big"), head[4]
-    if length > MAX_MESSAGE or kind not in {JSON, AUDIO}:
+    if length > MAX_MESSAGE or kind not in {JSON, AUDIO, IMAGE}:
         raise ProtocolError("unusable head")
     content = await reader.readexactly(length)
+    if kind == IMAGE:
+        return kind, content
     if kind == AUDIO:
         if length % 2:
             raise ProtocolError("half a sample")
