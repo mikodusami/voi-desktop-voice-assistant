@@ -44,7 +44,9 @@ __all__ = [
     "Plan",
     "PlanError",
     "SuiteRunner",
+    "judge",
     "plan_for",
+    "run_plan",
 ]
 
 EXECUTOR_ID: Final[str] = "tests"
@@ -188,7 +190,9 @@ class SuiteRunner:
             async with workspace.room(task.folder) as (room, copied):
                 if cancellation.is_cancelled:
                     return reports.failed(task, attempt, "stopped before it started")
-                outcome = await self._run(room, plan, context, cancellation)
+                outcome = await run_plan(
+                    self._processes, room, plan, context, cancellation
+                )
         except workspace.WorkspaceError as error:
             return reports.failed(task, attempt, str(error))
         if not outcome.verified:
@@ -197,11 +201,7 @@ class SuiteRunner:
             return reports.failed(task, attempt, "the tests ran out of time")
         if outcome.stopped:
             return reports.failed(task, attempt, "the tests were stopped")
-        verdict = (
-            plan.verdicts.get(outcome.exit_code)
-            if outcome.exit_code is not None
-            else None
-        ) or "The tests could not run properly."
+        verdict = judge(plan, outcome)
         printed = outcome.stdout.decode("utf-8", "replace").strip()
         output = f"{printed}\n{outcome.stderr.decode('utf-8', 'replace')}".strip()
         # The last line of normal output is usually the tally. Warnings come separately.
@@ -225,40 +225,56 @@ class SuiteRunner:
         """Stop whatever an attempt left running, and say whether that is proved."""
         return await self._processes.stop_attempt(attempt_id)
 
-    async def _run(
-        self,
-        room: str,
-        plan: Plan,
-        context: security_models.ExecutionContext,
-        cancellation: executor.CancellationToken,
-    ) -> supervisor.ProcessOutcome:
-        """Start the plan behind the wall and wait for it to end or be stopped."""
-        work, home = f"{room}/work", f"{room}/home"
-        for name, target in plan.links:
-            os.symlink(target, f"{work}/{name}")
-        programs = f"{os.path.dirname(plan.command[0])}:{work}/node_modules/.bin"
-        return await self._processes.run(
-            supervisor.CommandTemplate(
-                name=TOOL,
-                executable=sandbox.SANDBOX_EXEC,
-                arguments=("-p", sandbox.code_profile(room, plan.reads), *plan.command),
-                timeout_seconds=_SECONDS,
-                max_output_bytes=_OUTPUT,
-            ),
-            work,
-            context,
-            cancellation,
-            {
-                "HOME": home,
-                "TMPDIR": home,
-                "PATH": f"{programs}:/usr/bin:/bin",
-                # First the copy, or an editable install would pull in the original.
-                "PYTHONPATH": f"{work}:{work}/src",
-                "PYTHONDONTWRITEBYTECODE": "1",
-                "CI": "1",
-                "NO_COLOR": "1",
-            },
-        )
+
+async def run_plan(
+    processes: supervisor.ProcessSupervisor,
+    room: str,
+    plan: Plan,
+    context: security_models.ExecutionContext,
+    cancellation: executor.CancellationToken,
+) -> supervisor.ProcessOutcome:
+    """Start a plan behind the wall and wait for it to end or be stopped.
+
+    Ask the permission engine first.
+    """
+    work, home = f"{room}/work", f"{room}/home"
+    for name, target in plan.links:
+        os.symlink(target, f"{work}/{name}")
+    programs = f"{os.path.dirname(plan.command[0])}:{work}/node_modules/.bin"
+    return await processes.run(
+        supervisor.CommandTemplate(
+            name=TOOL,
+            executable=sandbox.SANDBOX_EXEC,
+            arguments=("-p", sandbox.code_profile(room, plan.reads), *plan.command),
+            timeout_seconds=_SECONDS,
+            max_output_bytes=_OUTPUT,
+        ),
+        work,
+        context,
+        cancellation,
+        {
+            "HOME": home,
+            "TMPDIR": home,
+            "PATH": f"{programs}:/usr/bin:/bin",
+            # First the copy, or an editable install would pull in the original.
+            "PYTHONPATH": f"{work}:{work}/src",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "CI": "1",
+            "NO_COLOR": "1",
+        },
+    )
+
+
+def judge(plan: Plan, outcome: supervisor.ProcessOutcome) -> str:
+    """Return Voi's one-sentence verdict. Only the exit code counts."""
+    if outcome.timed_out:
+        return "The tests ran out of time."
+    if outcome.stopped:
+        return "The tests were stopped."
+    known = None
+    if outcome.exit_code is not None:
+        known = plan.verdicts.get(outcome.exit_code)
+    return known or "The tests could not run properly."
 
 
 def _fenced(output: str) -> str:
