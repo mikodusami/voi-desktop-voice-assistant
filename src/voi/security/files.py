@@ -19,6 +19,7 @@ These functions do not authorise anything. Call them only after
 
 import contextlib
 import ctypes
+import fcntl
 import hashlib
 import os
 import secrets
@@ -41,6 +42,7 @@ __all__ = [
     "plain_name",
     "read_file",
     "scan_directory",
+    "true_path",
     "write_file",
 ]
 
@@ -123,6 +125,28 @@ class FileAccessError(Exception):
 
 class FileChangedError(FileAccessError):
     """The file is not in the state the caller expected, so it was left alone."""
+
+
+def true_path(path: str) -> str:
+    """Return a path with its links resolved and spelled the way the disk spells it.
+
+    A Mac's disk usually ignores case, so ``/users/me`` and ``/Users/me`` are the same
+    folder, but Python compares them as different texts. That could let a home folder in
+    as a project, or miss a saved setting. macOS knows the one true spelling of an open
+    file. Something that cannot be opened keeps the spelling it was given.
+    """
+    real = os.path.realpath(path)
+    try:
+        descriptor = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return real
+    try:
+        spelled = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
+    except OSError:
+        return real
+    finally:
+        os.close(descriptor)
+    return os.fsdecode(spelled.split(b"\0", 1)[0]) or real
 
 
 def content_hash(data: bytes) -> str:
