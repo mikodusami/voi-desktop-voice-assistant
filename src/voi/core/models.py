@@ -232,6 +232,9 @@ Sites = Annotated[
 ]
 """Plain names of public websites, such as ``example.com``."""
 
+InputTasks = Annotated[tuple[UUID, ...], Field(max_length=5)]
+"""Earlier completed tasks whose saved reports are staged as read-only inputs."""
+
 
 class Task(Record):
     """An objective delegated by the user.
@@ -281,6 +284,7 @@ class Task(Record):
     continues: UUID | None = None
     needs: Needs | None = None
     sites: Sites = ()
+    input_tasks: InputTasks = ()
     created_at: UtcDatetime
     updated_at: UtcDatetime
     completed_at: UtcDatetime | None = None
@@ -428,6 +432,7 @@ class CreateTask(Record):
     continues: UUID | None = None
     needs: Needs | None = None
     sites: Sites = ()
+    input_tasks: InputTasks = ()
 
 
 class ModifyTask(Record):
