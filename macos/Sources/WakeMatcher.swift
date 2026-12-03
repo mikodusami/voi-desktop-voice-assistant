@@ -10,6 +10,7 @@ struct HeardWord {
     let text: String
     /// When the word ended, in seconds of audio, if the recogniser said so.
     let end: Double?
+    var start: Double?
 }
 
 struct WakeMatcher {
