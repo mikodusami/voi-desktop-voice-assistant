@@ -243,11 +243,11 @@ class Announcer:
         """
         if await self._stopped():
             return None, ()
-        untold = {task.id for task in await self._notices.untold()}
+        untold = {task.id: task for task in await self._notices.untold()}
         ended = [
-            task
-            for task in [await self._store.get_task(task_id) for task_id in batch]
-            if task.status in _WORDS and task.id in untold
+            untold[task_id]
+            for task_id in batch
+            if task_id in untold and untold[task_id].status in _WORDS
         ]
         if not ended:
             return None, ()
