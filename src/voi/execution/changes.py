@@ -26,6 +26,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import unicodedata
@@ -74,14 +75,81 @@ _RISKY: Final[frozenset[str]] = frozenset(
         "gemfile",
         "cargo.toml",
         "build.rs",
+        "build.zig",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "gradlew",
+        "mvnw",
+        "pom.xml",
+        "cmakelists.txt",
+        "meson.build",
+        "package.swift",
+        "gnumakefile",
+        "containerfile",
+        "taskfile.yml",
+        "mix.exs",
+        "deno.json",
+        "deno.jsonc",
+        "composer.json",
+        "setup.cfg",
+        "tox.ini",
+        "noxfile.py",
+        "pytest.ini",
+        "sitecustomize.py",
+        "usercustomize.py",
         ".pre-commit-config.yaml",
         ".gitattributes",
+        ".gitmodules",
+        ".envrc",
+        ".mise.toml",
+        "mise.toml",
+        ".tool-versions",
+        ".pythonrc",
+        ".pythonstartup",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pnpmfile.cjs",
+        ".babelrc",
     }
 )
 _RISKY_FOLDERS: Final[frozenset[str]] = frozenset(
-    {".github", ".gitlab", ".circleci", ".husky", ".vscode", ".claude", ".cursor"}
+    {
+        ".github",
+        ".gitlab",
+        ".circleci",
+        ".husky",
+        ".vscode",
+        ".idea",
+        ".devcontainer",
+        ".zed",
+        ".mise",
+        ".cargo",
+        ".claude",
+        ".cursor",
+    }
 )
-_RISKY_ENDINGS: Final[tuple[str, ...]] = (".sh", ".command", ".plist", ".yml", ".yaml")
+_RISKY_ENDINGS: Final[tuple[str, ...]] = (
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".fish",
+    ".command",
+    ".plist",
+    ".yml",
+    ".yaml",
+    ".pth",
+    ".mk",
+    ".cmake",
+    ".gemspec",
+    ".podspec",
+    ".pbxproj",
+)
+_RISKY_CONFIG: Final[re.Pattern[str]] = re.compile(
+    r"[\w.-]+\.(config|conf|setup)\.[cm]?[jt]sx?|\.[\w-]+rc\.[cm]?[jt]s"
+)
+"""Such as ``vite.config.ts``, ``jest.setup.js`` and ``.eslintrc.cjs``. Tools run them
+when they start. There are endlessly many, so this goes by the shape of the name."""
 
 
 class ChangeError(Exception):
@@ -150,14 +218,16 @@ class ChangeSet(models.Record):
     def is_calm(self) -> bool:
         """Whether a standing approval may apply it: tested, complete, nothing odd."""
         odd = self.refused or any(change.runs for change in self.files)
-        return self.tests_passed and not odd and not self.changes_tests
+        # New tests run by themselves next time, and nobody has read them yet.
+        tests = any(_is_test(change.path) for change in self.files)
+        return self.tests_passed and not odd and not tests
 
     @property
     def changes_tests(self) -> bool:
         """Whether existing tests were edited or deleted.
 
         Green tests prove little if the one who had to pass them also wrote the marks.
-        Adding new tests is fine.
+        Adding new tests is fine here, but they still wait for a person (``is_calm``).
         """
         return any(
             change.kind is not Kind.ADDED and _is_test(change.path)
@@ -171,6 +241,7 @@ def _is_risky(path: str) -> bool:
     return (
         parts[-1] in _RISKY
         or parts[-1].endswith(_RISKY_ENDINGS)
+        or _RISKY_CONFIG.fullmatch(parts[-1]) is not None
         or not _RISKY_FOLDERS.isdisjoint(parts[:-1])
     )
 
@@ -232,30 +303,37 @@ def visible(text: str) -> str:
     )
 
 
-def _scan(root: Path) -> tuple[dict[str, bytes], list[str]]:
-    """Read every ordinary file below a folder. Return contents and what was refused."""
-    found: dict[str, bytes] = {}
+def _scan(root: Path) -> tuple[dict[str, int], list[str]]:
+    """Return the size of every ordinary file below a folder, and what is refused.
+
+    Nothing is read here. Sizes are only a first look; ``compare`` reads the files.
+    """
+    found: dict[str, int] = {}
     refused: list[str] = []
     total = 0
     for folder, names, leaves in os.walk(root):
         for name in [*names, *leaves]:
             path = Path(folder) / name
             relative = str(path.relative_to(root))
-            mode = path.lstat().st_mode
-            if stat.S_ISDIR(mode):
+            status = path.lstat()
+            if stat.S_ISDIR(status.st_mode):
                 continue
-            if not stat.S_ISREG(mode):
+            if not stat.S_ISREG(status.st_mode):
                 refused.append(relative)
                 continue
-            try:
-                found[relative] = files.read_file(str(path))
-            except files.FileAccessError:
+            if status.st_nlink != 1 or status.st_size > files.MAX_FILE_BYTES:
                 refused.append(relative)
                 continue
-            total += len(found[relative])
+            found[relative] = status.st_size
+            total += status.st_size
             if total > 4 * _MAX_BYTES:
                 raise ChangeError("the copy has grown too big")
     return found, refused
+
+
+def _read(root: Path, path: str, sizes: dict[str, int]) -> bytes | None:
+    """Return a file's content, or ``None`` if there is no such file."""
+    return files.read_file(f"{root}/{path}") if path in sizes else None
 
 
 def _lines(old: bytes | None, new: bytes | None) -> tuple[int, int]:
@@ -277,6 +355,9 @@ def compare(
 ) -> tuple[tuple[FileChange, ...], tuple[str, ...], dict[str, bytes]]:
     """Return the changes between two copies, what is refused, and all contents by hash.
 
+    Both copies are read completely, two files at a time, and only what differs is kept.
+    Dates are not trusted: whoever edits a file can also turn back its clock.
+
     Raises ``ChangeError`` if there are far too many or too big changes.
     """
     old, unreadable = _scan(before)
@@ -284,20 +365,36 @@ def compare(
         # Otherwise old files would look new, and the list would be wrong.
         raise ChangeError("the untouched copy cannot be read")
     new, refused = _scan(after)
+    kept = 0
     changes: list[FileChange] = []
     contents: dict[str, bytes] = {}
+    unusable = set(refused)
     for path in sorted(old.keys() | new.keys()):
-        first, second = old.get(path), new.get(path)
-        if first == second or (second is None and path in refused):
+        if path not in new and path in unusable:
+            continue
+        try:
+            first = _read(before, path, old)
+        except files.FileAccessError:
+            raise ChangeError("the untouched copy cannot be read") from None
+        try:
+            second = _read(after, path, new)
+        except files.FileAccessError:
+            refused.append(visible(path))
+            continue
+        if first == second:
             continue
         if files.is_protected(path) or visible(path) != path:
             refused.append(visible(path))
             continue
-        hashes = []
+        hashes: list[str | None] = []
         for data in (first, second):
-            hashes.append(None if data is None else files.content_hash(data))
-            if data is not None:
-                contents[files.content_hash(data)] = data
+            name = None if data is None else files.content_hash(data)
+            hashes.append(name)
+            if name is not None and data is not None and name not in contents:
+                contents[name] = data
+                kept += len(data)
+        if len(changes) >= _MAX_FILES or kept > _MAX_BYTES:
+            raise ChangeError("there are too many changes to review")
         added, removed = _lines(first, second)
         changes.append(
             FileChange(
@@ -314,8 +411,6 @@ def compare(
                 runs=_is_risky(path),
             )
         )
-    if len(changes) > _MAX_FILES or sum(map(len, contents.values())) > _MAX_BYTES:
-        raise ChangeError("there are too many changes to review")
     return tuple(changes), tuple(sorted(set(refused))), contents
 
 
@@ -364,8 +459,20 @@ class ChangeStore:
             raise ChangeError("there are no such changes") from None
         return found, state
 
-    def recent(self, limit: int = 20) -> tuple[tuple[ChangeSet, ChangeState], ...]:
-        """Return the newest change sets first. Broken ones are skipped."""
+    def matching(self, start: str) -> tuple[ChangeSet, ...]:
+        """Return the change sets whose ID starts like this. Only those are opened."""
+        found = []
+        with contextlib.suppress(OSError):
+            for place in self._root.iterdir():
+                if place.name.startswith(start):
+                    with contextlib.suppress(ValueError, ChangeError):
+                        found.append(self.get(UUID(place.name))[0])
+        return tuple(found)
+
+    def recent(
+        self, limit: int | None = 20
+    ) -> tuple[tuple[ChangeSet, ChangeState], ...]:
+        """Return the newest change sets first, or all. Broken ones are skipped."""
         found = []
         with contextlib.suppress(OSError):
             for place in self._root.iterdir():
@@ -455,24 +562,23 @@ class ChangeStore:
         """Put earlier proposed changes into a fresh copy, for a job that continues.
 
         Files that differ from what those changes were based on are left as they are,
-        and their names are returned.
+        and their names are returned. The rules for paths are the same as in the real
+        folder: nothing outside the copy, no links and no protected names.
         """
         found, _ = self.get(change_id)
+        copy = found.evolve(folder=str(work))
         skipped = []
         for change in found.files:
-            target = work / change.path
-            now = files.content_hash(target.read_bytes()) if target.is_file() else None
+            now = self._hash_now(copy, change)
             if now == change.new:
                 continue  # Already applied.
             if now != change.old:
                 skipped.append(change.path)
                 continue
-            data = self.content(change_id, change.new)
-            if data is None:
-                target.unlink()
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
+            try:
+                self._put(copy, change, change.old, change.new)
+            except files.FileAccessError as error:
+                raise ChangeError(f"{change.path} cannot be used: {error}") from None
         return tuple(skipped)
 
     # ------------------------------------------------------------------
@@ -485,6 +591,8 @@ class ChangeStore:
         relative = PurePosixPath(change.path)
         if relative.is_absolute() or ".." in relative.parts:
             raise ChangeError("a path leaves the folder")
+        if files.is_protected(str(relative)):
+            raise ChangeError("a path is a protected location")
         return f"{found.folder}/{relative}"
 
     def _hash_now(self, found: ChangeSet, change: FileChange) -> str | None:
