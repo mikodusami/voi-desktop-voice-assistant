@@ -205,6 +205,7 @@ class Task(Record):
     :ivar folder: The one folder this task is about. It never changes, so the task
         cannot wander off to another one (R10.3).
     :ivar context: What was open when the task was given. It never changes either.
+    :ivar continues: The change set that an editing job starts from, if any.
 
     :invariant: ``RUNNING`` and ``CANCELLING`` have an active attempt.
     :invariant: ``QUEUED``, ``CANCELLED``, ``COMPLETED`` and ``FAILED`` have
@@ -229,6 +230,7 @@ class Task(Record):
     redirect_pending: bool = False
     folder: Folder | None = None
     context: TaskContext | None = None
+    continues: UUID | None = None
     created_at: UtcDatetime
     updated_at: UtcDatetime
     completed_at: UtcDatetime | None = None
@@ -373,6 +375,7 @@ class CreateTask(Record):
     preferred_executor: Title | None = None
     folder: Folder | None = None
     context: TaskContext | None = None
+    continues: UUID | None = None
 
 
 class ModifyTask(Record):
