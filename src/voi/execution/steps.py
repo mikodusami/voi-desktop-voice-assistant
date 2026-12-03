@@ -98,7 +98,9 @@ class StepBoard:
         self.changed()
 
     def of(self, task_id: UUID, most: int = 20) -> tuple[Step, ...]:
-        """Return a job's newest notes, oldest first."""
+        """Return a job's newest notes, oldest first. ``most`` of 0 gives none."""
+        if most <= 0:
+            return ()
         return tuple(self._jobs.get(task_id, ()))[-most:]
 
     def count(self, task_id: UUID) -> int:
