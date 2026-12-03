@@ -86,6 +86,8 @@ _UNFINISHED: Final[frozenset[TaskStatus]] = frozenset(
 
 _MAX_CONSTRAINTS: Final[int] = 50
 _MOST_UNREADABLE: Final[int] = 8
+_RECORD_SECONDS: Final[float] = 0.5
+"""How long an emergency stop waits for the database before it stops work anyway."""
 
 
 class CommandResult(Record):
@@ -317,11 +319,25 @@ class Orchestrator:
         await asyncio.shield(self._spawn(self._emergency_stop()))
 
     async def _emergency_stop(self) -> None:
-        """Engage the latch, cancel stored tasks and signal every execution."""
-        try:
+        """Engage the latch, cancel stored tasks and signal every execution.
+
+        The database is written first, so that each job is recorded as cancelled. But a
+        busy database can take seconds, and the stop must not wait for that: after
+        ``_RECORD_SECONDS`` the executions are told anyway, and the writing goes on.
+        """
+
+        async def record() -> None:
+            """Latch and cancel in the database."""
             await self._permissions.engage_emergency()
             async with self._store.transaction("emergency", uuid4()) as tx:
                 await cancel_unfinished(tx)
+
+        recording = asyncio.ensure_future(record())
+        try:
+            await asyncio.wait({recording}, timeout=_RECORD_SECONDS)
+            for execution in self._executions.values():
+                execution.token.cancel()
+            await recording
         except Exception as error:
             _log.error("emergency stop not recorded: %s", type(error).__name__)
         finally:
