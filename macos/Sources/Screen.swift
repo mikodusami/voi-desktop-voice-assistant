@@ -70,8 +70,8 @@ func frontPicture(refusing prefixes: [String]) async throws -> (app: String, dat
     guard let window = windows.first else { throw Problem(text: "The app has no visible window.") }
     let shape = SCStreamConfiguration()
     let scale = min(1600 / max(window.frame.width, window.frame.height), 2)
-    shape.width = Int(window.frame.width * scale)
-    shape.height = Int(window.frame.height * scale)
+    shape.width = max(1, Int(window.frame.width * scale))
+    shape.height = max(1, Int(window.frame.height * scale))
     shape.showsCursor = false
     let image = try await SCScreenshotManager.captureImage(
         contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: shape)
