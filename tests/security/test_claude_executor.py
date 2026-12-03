@@ -24,7 +24,8 @@ from store_builders import CORRELATION, make_attempt, make_task
 from voi import config
 from voi.agents import claude, workspace
 from voi.core import models
-from voi.memory import state_store
+from voi.execution import purse
+from voi.memory import ledger, state_store
 from voi.orchestration import executor
 from voi.runtime import supervisor
 from voi.security import engine
@@ -61,6 +62,8 @@ class Processes:
         self.environment: Mapping[str, str] = {}
         self.workspace = ""
         self.seen: list[str] = []
+        self.tries: list[tuple[str, str]] = []
+        self.script: list[dict[str, Any]] = []
         self.brief = ""
 
     async def run(
@@ -73,6 +76,11 @@ class Processes:
     ) -> supervisor.ProcessOutcome:
         """Look around the room, then report the scripted outcome."""
         self.template, self.workspace = template, folder
+        given = template.arguments
+        model, effort = (given[given.index(f) + 1] for f in ("--model", "--effort"))
+        self.tries.append((model, effort))
+        if self.script:
+            self.outcome["stdout"] = json.dumps(GOOD | self.script.pop(0)).encode()
         self.environment = environment
         self.seen = sorted(os.listdir(folder))
         self.brief = (Path(environment["HOME"]) / "brief.md").read_text()
@@ -97,6 +105,8 @@ class Job:
         self.reports = base / "reports"
         self.permissions = engine.PermissionEngine(store, _template(str(self.folder)))
         self.token = executor.CancellationToken()
+        self.limit: float | None = 20.0
+        self.book = ledger.Ledger(store, lambda: self.limit)
         self.settings: dict[str, Any] = {}
         self.options: dict[str, Any] = {}
         self.program = "/opt/claude"
@@ -123,6 +133,7 @@ class Job:
             SecretStr(KEY),
             self.program,
             self.reports,
+            book=self.book,
             **self.options,
         ).execute(self.task, self.attempt, self.token)
 
@@ -203,6 +214,92 @@ async def test_failures_are_explained(
     assert not result.success
     assert reason in (result.error or "")
     assert not job.reports.exists()
+
+
+HARD = {"result": "**TOO HARD**\nIt needs more thought."}
+SONNET = "claude-sonnet-5-5"
+
+
+@pytest.mark.asyncio
+async def test_one_step_up_when_it_is_too_hard(job: Job) -> None:
+    """The next model gets one try, and the report says so."""
+    await job.begin(needs=models.Needs(difficulty=models.Difficulty.SIMPLE))
+    job.processes.script = [HARD, {"result": "Done."}]
+    result = await job.run()
+    assert job.processes.tries == [("claude-haiku-5-5", "medium"), (SONNET, "low")]
+    assert result.summary.startswith("Haiku at medium effort did not manage it")
+    assert "Done." in result.summary
+
+
+@pytest.mark.asyncio
+async def test_never_two_steps_up(job: Job) -> None:
+    """Twice too hard is a "no", with a reason. The strongest model has no next one."""
+    await job.begin(needs=models.Needs(difficulty=models.Difficulty.SIMPLE))
+    job.processes.script = [HARD, HARD, {"result": "Never asked."}]
+    result = await job.run()
+    assert "too hard: It needs more thought." in (result.error or "")
+    assert len(job.processes.tries) == 2
+    await job.begin(needs=models.Needs(wish=models.Wish.STRONGEST))
+    job.processes.script = [HARD]
+    assert not (await job.run()).success
+    assert job.processes.tries[2:] == [("claude-opus-5-5", "high")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 400, 429])
+async def test_no_step_up_for_trouble_money_cannot_fix(job: Job, status: int) -> None:
+    """A broken key stays broken with Opus."""
+    job.processes.script = [{"is_error": True, "api_error_status": status}] * 2
+    assert not (await job.run()).success
+    assert len(job.processes.tries) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_step_up_without_money_or_after_a_stop(job: Job) -> None:
+    """Both tries share one budget."""
+    made = claude.ClaudeExecutor(
+        job.processes,
+        lambda: job.permissions,
+        config.ClaudeAgentSettings(),
+        SecretStr(KEY),
+        "/opt/claude",
+        job.reports,
+        book=job.book,
+    )
+    tried: list[str] = []
+
+    async def work(rung: config.Rung) -> claude.Try:
+        """Fail in a way that a better model could fix."""
+        tried.append(rung.model)
+        return claude.Try(None, "x", "it gave up")
+
+    poor = purse.Purse(1.0, {})
+    poor.spent = 0.81
+    await made._climb(job.task, poor, job.token, work)
+    assert len(tried) == 1
+    await made._climb(job.task, purse.Purse(1.0, {}), job.token, work)
+    assert len(tried) == 3
+    job.token.cancel()
+    await made._climb(job.task, purse.Purse(1.0, {}), job.token, work)
+    assert len(tried) == 4
+
+
+@pytest.mark.asyncio
+async def test_monthly_limit_stops_the_job_before_claude(job: Job) -> None:
+    """Nothing is copied to anybody, and the reason is said."""
+    job.limit = 0.5
+    result = await job.run()
+    assert "monthly limit" in (result.error or "")
+    assert job.processes.tries == []
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_model_is_respected(job: Job) -> None:
+    """No ladder, and no step up either."""
+    job.settings = {"model": "opus"}
+    job.processes.script = [HARD, HARD]
+    await job.run()
+    assert job.processes.tries == [("opus", "medium")]
 
 
 @pytest.mark.asyncio
@@ -349,6 +446,26 @@ async def test_real_claude_cannot_misbehave(job: Job) -> None:
     assert all(answer.get("is_error") for answer in fake.results[1:3])
     assert all(answer.get("is_error") for answer in fake.results[4:])
     assert all(f"x-api-key: {KEY}" in head for head in fake.heads)
+
+
+@pytest.mark.macos
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", range(4))
+async def test_real_claude_knows_every_model(job: Job, place: int) -> None:
+    """Each rung works with the installed Claude Code, and its cost is known."""
+    rung = config.ModelSettings().ladder[place]
+    fake = FakeAnthropic(("Read", {"file_path": "a.py"}))
+    _use_real_claude(job, fake)
+    job.options["rungs"] = (rung,)
+
+    result = await job.run()
+    fake.close()
+
+    assert result.error is None
+    spent = await job.book.of_task(job.task.id)
+    assert spent is not None
+    assert (spent.models, spent.cost is not None) == ((rung.model,), True)
+    assert spent.tokens > 0
 
 
 @pytest.mark.macos
