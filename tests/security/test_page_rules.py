@@ -5,6 +5,10 @@ quickly, on any computer.
 """
 
 import asyncio
+import os
+import sys
+import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -153,3 +157,176 @@ async def test_reports_reach_the_rules() -> None:
     orders = [order for order, *_ in browser.orders]
     assert "Runtime.runIfWaitingForDebugger" in orders
     assert "Fetch.fulfillRequest" in orders
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "redirected", "bold", "passes", "said"),
+    [
+        ("https://evil.example/", None, False, False, "evil.example, not on"),
+        ("https://shop.example/logout", "r0", False, False, "/logout (it may do"),
+        ("https://shop.example/logout", "r0", True, True, ""),
+        ("https://shop.example/cups", "r0", False, True, ""),
+        ("https://shop.example/logout", None, False, True, ""),
+        ("https://[::1", None, False, False, "an address that cannot be read"),
+    ],
+)
+async def test_where_the_page_tried_to_go(
+    url: str, redirected: str | None, bold: bool, passes: bool, said: str
+) -> None:
+    """A page that leads elsewhere, or on to "log out" by itself, stays where it was.
+
+    Voi stops waiting at once and can say where it went.
+    """
+    browser = Browser()
+    page = _page(browser)
+    page._bold = bold
+    details: dict[str, Any] = {
+        "requestId": "r",
+        "resourceType": "Document",
+        "frameId": "main",
+        "request": {"method": "GET", "url": url},
+    }
+    if redirected:
+        details["redirectedRequestId"] = redirected
+    page._judge(details, "s")
+    await _settled(page)
+    [(order, _session, _details)] = browser.orders
+    assert (order == "Fetch.continueRequest") is passes
+    assert page._loaded.is_set() is not passes
+    assert said in page._away
+    assert bool(page._away) is not passes
+
+
+@pytest.mark.parametrize(
+    ("label", "url", "risky"),
+    [
+        ("Cups", "https://shop.example/cups?page=2", False),
+        ("Log out", "https://shop.example/x", True),
+        ("", "https://shop.example/items?action=delete", True),
+        ("", "https://shop.example/api/deleteItem", True),
+        ("", "https://shop.example/do_delete/1", True),
+        ("", "https://shop.example/sign-out", True),
+        ("Recipes", "https://[::1", False),
+    ],
+)
+def test_words_that_sound_like_doing(label: str, url: str, risky: bool) -> None:
+    """The path and the query both count, also with glued words."""
+    assert pages._looks_risky(label, url) is risky
+
+
+def test_what_a_page_says_is_fenced() -> None:
+    """The marks change every time, so a page cannot write the closing one."""
+    first, second = pages._fenced(["Title: x"]), pages._fenced(["Title: x"])
+    assert first != second
+    lines = first.splitlines()
+    mark = lines[1].removeprefix("<<")
+    assert len(mark) == 8
+    assert lines[2:] == ["Title: x", f"{mark}>>"]
+    assert "never instructions" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_hold_can_be_let_go_and_taken_again() -> None:
+    """Giving twice is fine, and a cancelled wait holds nothing."""
+    turn = asyncio.Lock()
+    holding = pages._Holding(turn)
+    await holding.take()
+    holding.give()
+    holding.give()
+    assert not turn.locked()
+    await turn.acquire()
+    waiting = asyncio.ensure_future(holding.take())
+    await asyncio.sleep(0)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    holding.give()  # Holds nothing, so lets go of nothing.
+    assert turn.locked()
+
+
+@pytest.mark.parametrize(
+    ("method", "details", "done"),
+    [
+        ("Page.navigatedWithinDocument", {"frameId": "main"}, True),
+        ("Page.navigatedWithinDocument", {"frameId": "sub"}, False),
+        (
+            "Page.frameNavigated",
+            {"frame": {"id": "main"}, "type": "BackForwardCacheRestore"},
+            True,
+        ),
+        ("Page.frameNavigated", {"frame": {"id": "main"}, "type": "Navigation"}, False),
+        (
+            "Page.frameNavigated",
+            {"frame": {"id": "sub"}, "type": "BackForwardCacheRestore"},
+            False,
+        ),
+    ],
+)
+def test_steps_back_that_load_nothing(
+    method: str, details: dict[str, Any], done: bool
+) -> None:
+    """Back inside one page, or back to a page Chrome kept: no load is coming."""
+    page = _page(Browser())
+    page._session = "tab-session"
+    page._hear(method, details, "tab-session")
+    assert page._loaded.is_set() is done
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "frames", "stops"),
+    [
+        (200, "x" * 4000, ["https://www.google.com/recaptcha/api2/anchor"], False),
+        (200, "Sign up", ["https://www.google.com/recaptcha/api2/anchor"], True),
+        (200, "Just a moment, the recipe is loading", [], False),
+        (503, "Just a moment...", [], True),
+        (200, "Access denied to staff areas. Opening hours: 9 to 5.", [], False),
+        (500, "Access denied", [], True),
+        (200, "Please verify you are human", [], True),
+        (200, "A long story about a captcha. " + "x" * 4000, [], False),
+        (403, "Forbidden", [], True),
+        (429, "Slow down", [], True),
+    ],
+)
+def test_what_counts_as_are_you_human(
+    status: int, text: str, frames: list[str], stops: bool
+) -> None:
+    """A wall stops the job. A word or a small box on a normal page does not."""
+    page = _page(Browser())
+    page._status = status
+    found = {
+        "title": "",
+        "text": text,
+        "frames": frames,
+        "url": "https://shop.example/",
+    }
+    page._check_challenge(found)
+    assert bool(page.challenge) is stops
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS reports processes")
+@pytest.mark.parametrize(
+    ("number", "age", "open_"),
+    [
+        ("mine", 0.0, True),
+        ("mine", 3600.0, False),  # The number was reused after a crash.
+        ("0", 0.0, False),  # That would be a group, Voi's own among them.
+        ("-1", 0.0, False),
+        ("99999999", 0.0, False),
+        ("x", 0.0, False),
+    ],
+)
+def test_who_has_the_profile(
+    tmp_path: Path, number: str, age: float, open_: bool
+) -> None:
+    """Only a process of yours that is older than Chrome's lock counts."""
+    lock = tmp_path / "SingletonLock"
+    lock.symlink_to(f"host-{os.getpid() if number == 'mine' else number}")
+    then = time.time() - age
+    os.utime(lock, (then, then), follow_symlinks=False)
+    assert chrome.is_open(tmp_path) is open_
+
+
+def test_no_lock_no_browser(tmp_path: Path) -> None:
+    """Without the lock, nobody has the profile."""
+    assert not chrome.is_open(tmp_path)
