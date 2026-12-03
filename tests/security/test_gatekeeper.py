@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from voi import config
 from voi.agents import gatekeeper
+from voi.execution import ladder, purse
 
 pytestmark = pytest.mark.asyncio
 
@@ -20,11 +22,14 @@ ANSWER = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nstreamed answer"
 class Door:
     """An open gatekeeper and a fake Anthropic behind it."""
 
-    def __init__(self, turns: int = 3) -> None:
+    def __init__(self, turns: int = 3, **options: Any) -> None:
         """Create both."""
         self.received: list[bytes] = []
         self.silent = False
-        self.keeper = gatekeeper.Gatekeeper(SecretStr(KEY), turns, self.connect)
+        self.answer = ANSWER
+        self.keeper = gatekeeper.Gatekeeper(
+            SecretStr(KEY), turns, self.connect, **options
+        )
         self.upstream = 0
 
     async def anthropic(
@@ -35,7 +40,7 @@ class Door:
         size = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
         self.received.append(head + await reader.readexactly(size))
         if not self.silent:
-            writer.write(ANSWER)
+            writer.write(self.answer)
             await writer.drain()
             writer.close()
 
@@ -71,9 +76,9 @@ class Door:
 
 
 @asynccontextmanager
-async def door(turns: int = 3) -> AsyncIterator[Door]:
+async def door(turns: int = 3, **options: Any) -> AsyncIterator[Door]:
     """Open a door and close it afterwards."""
-    made = Door(turns)
+    made = Door(turns, **options)
     server = await asyncio.start_server(made.anthropic, "127.0.0.1", 0)
     made.upstream = server.sockets[0].getsockname()[1]
     async with made.keeper:
@@ -190,3 +195,48 @@ async def test_closing_hangs_up_on_everyone() -> None:
 async def test_closing_an_unopened_door_is_harmless() -> None:
     """Nothing was opened, so nothing needs closing."""
     await gatekeeper.Gatekeeper(SecretStr(KEY), 1).__aexit__()
+
+
+async def test_the_door_closes_when_the_purse_is_empty() -> None:
+    """Anthropic's own numbers are paid for, and the next request stays outside."""
+    prices = ladder.prices_of(config.ModelSettings().ladder)
+    money = purse.Purse(0.5, prices)
+    reply = {
+        "model": "claude-opus-5-5",
+        "usage": {"input_tokens": 0, "output_tokens": 30_000},
+    }
+    async with door(purse=money, models=frozenset({"claude-opus-5-5"})) as d:
+        head = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n"
+        d.answer = head + json.dumps(reply).encode()
+        body = {"model": "claude-opus-5-5"}
+        assert await d.knock(body) == d.answer
+        assert money.cost == pytest.approx(0.6)
+        assert b"cost limit" in await d.knock(body)
+        assert len(d.received) == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"model": "claude-fable-5-2"},
+        {"model": None},
+        {"speed": "fast"},
+        {"inference_geo": "us"},
+    ],
+)
+async def test_dearer_wishes_are_refused(extra: dict[str, Any]) -> None:
+    """Another model, or the express lane, would cost more than was agreed."""
+    async with door(models=frozenset({"m"})) as d:
+        assert b"403" in await d.knock({"model": "m"} | extra)
+        assert d.received == []
+        assert await d.knock({"model": "m", "speed": "standard"}) == ANSWER
+
+
+async def test_strange_answers_make_the_cost_unknown() -> None:
+    """Counting tokens is free. An answer without numbers is not "zero"."""
+    money = purse.Purse(1.0, {})
+    async with door(purse=money) as d:
+        await d.knock(line="POST /v1/messages/count_tokens HTTP/1.1")
+        assert money.cost == 0.0
+        await d.knock()
+        assert money.cost is None
