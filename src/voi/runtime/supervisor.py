@@ -26,7 +26,7 @@ import os
 import signal
 import stat
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Final, Self
@@ -258,6 +258,23 @@ class _Output:
                 self._watch = lambda _chunk: None
 
 
+@contextlib.contextmanager
+def _handed_over(descriptors: Sequence[int]) -> Iterator[Callable[[], None]]:
+    """Yield a function that closes our copies of some files, now or at the end."""
+    left = list(descriptors)
+
+    def let_go() -> None:
+        """Close them once."""
+        while left:
+            with contextlib.suppress(OSError):
+                os.close(left.pop())
+
+    try:
+        yield let_go
+    finally:
+        let_go()
+
+
 class ProcessSupervisor:
     """Starts, watches and stops the processes of task attempts."""
 
@@ -289,6 +306,7 @@ class ProcessSupervisor:
         cancellation: CancellationToken,
         environment: Mapping[str, str] | None = None,
         on_output: Callable[[bytes], None] = lambda _chunk: None,
+        pass_fds: Sequence[int] = (),
     ) -> ProcessOutcome:
         """Run one authorised command to its end.
 
@@ -303,11 +321,37 @@ class ProcessSupervisor:
             Nothing is inherited from Voi's own environment.
         :param on_output: Shown each piece of standard output as it comes, also what
             is beyond the limit and not kept. It must not wait for anything.
+        :param pass_fds: Further open files for the program. This call takes them over
+            and closes Voi's copies, whatever happens.
         :returns: What happened, including whether the end is verified.
         :raises CommandError: If nothing was started.
         :raises asyncio.CancelledError: After the process has been stopped, if
             the caller is cancelled.
         """
+        with _handed_over(pass_fds) as let_go:
+            return await self._start(
+                template,
+                workspace,
+                context,
+                cancellation,
+                environment,
+                on_output,
+                pass_fds,
+                let_go,
+            )
+
+    async def _start(
+        self,
+        template: CommandTemplate,
+        workspace: str,
+        context: ExecutionContext,
+        cancellation: CancellationToken,
+        environment: Mapping[str, str] | None,
+        on_output: Callable[[bytes], None],
+        pass_fds: Sequence[int],
+        let_go: Callable[[], None],
+    ) -> ProcessOutcome:
+        """Check, start and supervise. See ``run``."""
         _check_executable(template.executable)
         _check_workspace(workspace)
         if cancellation.is_cancelled:
@@ -334,7 +378,9 @@ class ProcessSupervisor:
                         stdout=out.write_end,
                         stderr=err.write_end,
                         start_new_session=True,
+                        pass_fds=tuple(pass_fds),
                     )
+                    let_go()
                 except OSError:
                     raise CommandError("the command could not be started") from None
                 out.close_write_end()
