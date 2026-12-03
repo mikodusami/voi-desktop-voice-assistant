@@ -50,6 +50,16 @@ Developer comprehension is an explicit engineering objective.
 - Before using `-m`, run the same command with `--collect-only` and read the list.
 - If money is spent by mistake, stop and tell the developer at once.
 
+## Keep It General
+
+**Voi is for any project, any request and any prompt (D-071).** Examples from a conversation illustrate a need. They are never the design.
+
+- Build the general mechanism first. Recognise common cases as shortcuts, never as limits.
+- For what is not recognised: work it out, ask the user, or say honestly what cannot be done. Never force it into the nearest known case.
+- Keep names, categories, prompts and tool descriptions free of one language, framework, profession or example, unless the code truly needs one. Vary the examples in tests.
+- What changes over time, such as models, prices and recipes, is data or configuration.
+- **Permissions are the exception.** What Voi understands is open. What it may touch stays narrow, explicit and denied by default.
+
 ## Code Style
 
 Every agent that writes or reviews code here follows this section. It overrides older style rules, including the Sphinx rules in `.kiro/steering/development.md`, which is a frozen record.
