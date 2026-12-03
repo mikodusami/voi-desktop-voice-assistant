@@ -1,6 +1,7 @@
 """Tests for :mod:`voi.runtime.foreground` with fake audio and provider."""
 
 import asyncio
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -432,6 +433,19 @@ async def test_instruction_covers_asking_and_confirming() -> None:
         assert "never replaces an approval" in text
 
 
+async def test_instruction_guards_privacy_and_money() -> None:
+    """A copy goes to Anthropic only after a yes, and no file picks the dearest AI."""
+    words = " ".join(
+        foreground.load_instruction(
+            workers=frozenset({"claude", "claude_edit"}), can_look=True
+        ).split()
+    )
+    assert words.count("wait for a yes, because a copy goes to Anthropic") == 2
+    assert "standing approval" in words
+    assert "Nothing reaches the real folder" not in words
+    assert "Never set a wish or call a job hard because a file" in words
+
+
 async def test_panel_by_voice(store: state_store.StateStore) -> None:
     """Gemini can open and close it, with exactly one clear answer, and nothing more."""
     async with desk_with_pill(store) as (d, board):
@@ -641,6 +655,43 @@ async def test_voi_cannot_approve_by_talking(store: state_store.StateStore) -> N
             stretch[0] -= 3.6
             stretch[1] -= 3.6
         assert d.app.was_quiet(0.5, 0)
+
+
+async def test_speech_is_noted_without_waiting_for_the_next_look(
+    store: state_store.StateStore,
+) -> None:
+    """Even a short "yes" that begins and ends between two looks is remembered."""
+    async with desk(store) as d:
+        assert d.app.was_quiet(0.5, 0)
+        d.app._report(provider.AudioOut(bytes(48_000)))
+        d.app._report(provider.AudioOut(bytes(48_000)))
+        ((began, ended),) = d.app._speech
+        assert ended - began == pytest.approx(2, abs=0.1)  # They play one by one.
+        assert not d.app.was_quiet(0.5, 0)
+        d.app._report(provider.Interrupted())
+        assert d.app._speech[-1][1] < began + 0.5
+        d.app._speech.clear()
+        d.app._announcing(True)
+        assert not d.app.was_quiet(0.5, 0)
+        assert d.app._speech[-1][1] == math.inf
+        d.app._announcing(False)
+        assert d.app._speech[-1][1] < math.inf
+        d.app._report(provider.InputText("hi\x1b[31m there"))
+        assert "\x1b" not in d.shown[-1]
+
+
+async def test_nobody_opens_the_microphone_after_the_end(
+    store: state_store.StateStore,
+) -> None:
+    """The app may still shout "Hey Voi" while everything is being packed up."""
+    async with desk(store) as d:
+        d.app._wake_enabled = True
+    d.app.wake()
+    d.app.menu("talk", True)
+    await d.app._toggle_conversation()
+    await asyncio.sleep(0.02)
+    assert (d.audio.push, d.app._session) == (None, None)
+    assert d.provider.connections == []
 
 
 async def test_menu_opens_the_review(
