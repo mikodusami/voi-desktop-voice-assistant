@@ -139,3 +139,76 @@ async def test_one_at_a_time_and_over_when_it_closes() -> None:
     assert (await slow)[0] == 0
     assert (most, ended) == (1, ["stopped"])
     await toolserver.ToolServer([]).__aexit__()
+
+
+async def _raw(counter: toolserver.ToolServer, data: bytes) -> bytes:
+    """Send bytes as they are and return everything that comes back."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", counter.port)
+    writer.write(data)
+    writer.write_eof()
+    async with asyncio.timeout(5):
+        raw = await reader.read()
+    writer.close()
+    return raw
+
+
+async def test_one_request_is_never_read_as_two() -> None:
+    """A refused request with a body ends the connection, or its body would be next."""
+    used: list[Any] = []
+
+    async def work(given: dict[str, Any]) -> str:
+        """Note it."""
+        used.append(given)
+        return "done"
+
+    async with _counter(work) as counter:
+        call = json.dumps(_call(x=1)).encode()
+        hidden = (
+            b"POST / HTTP/1.1\r\nauthorization: Bearer %b\r\n"
+            b"content-length: %d\r\n\r\n%b" % (counter.token.encode(), len(call), call)
+        )
+        wrapped = b"POST /x HTTP/1.1\r\nauthorization: Bearer %b\r\n" % (
+            counter.token.encode()
+        )
+        wrapped += b"content-length: %d\r\n\r\n%b" % (len(hidden), hidden)
+        assert (await _raw(counter, wrapped)).count(b"HTTP/1.1") == 1
+        for extra in (
+            b"content-length: 2\r\ncontent-length: 0\r\n",
+            b"transfer-encoding: chunked\r\ncontent-length: 2\r\n",
+        ):
+            odd = b"POST / HTTP/1.1\r\nauthorization: Bearer %b\r\n%b\r\n{}" % (
+                counter.token.encode(),
+                extra,
+            )
+            assert (await _raw(counter, odd)).startswith(b"HTTP/1.1 400")
+        assert used == []
+        # Claude Code's empty request for news is refused, and the line stays usable.
+        asked = b"GET / HTTP/1.1\r\nauthorization: Bearer %b\r\n\r\n" % (
+            counter.token.encode()
+        )
+        both = await _raw(counter, asked + hidden)
+        assert both.startswith(b"HTTP/1.1 405")
+        assert b"HTTP/1.1 200" in both
+    assert used == [{"x": 1}]
+
+
+async def test_strangers_cannot_crowd_out_claude(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Connections without the pass get a few seconds, and make room when it is full."""
+    monkeypatch.setattr(toolserver, "_STRANGER_SECONDS", 30.0)
+    async with _counter(_echo) as counter:
+        crowd = [
+            await asyncio.open_connection("127.0.0.1", counter.port)
+            for _ in range(toolserver._MOST_VISITORS + 2)
+        ]
+        await asyncio.sleep(0.1)
+        assert (await _ask(counter, _call(a=1)))[0] == 200
+        for _reader, writer in crowd:
+            writer.close()
+    monkeypatch.setattr(toolserver, "_STRANGER_SECONDS", 0.1)
+    async with _counter(_echo) as counter:
+        reader, writer = await asyncio.open_connection("127.0.0.1", counter.port)
+        async with asyncio.timeout(5):
+            assert await reader.read() == b""  # Shown out.
+        writer.close()
