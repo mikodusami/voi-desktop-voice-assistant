@@ -8,6 +8,7 @@ Requirements: R04, R05.3, R06, R12.1; property P13.
 """
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -21,6 +22,7 @@ from voi.context import screen
 from voi.core import models
 from voi.execution import file_map
 from voi.memory import ledger, state_store
+from voi.memory import notices as memory_notices
 from voi.orchestration import orchestrator
 from voi.runtime import review
 from voi.voice import provider
@@ -118,6 +120,15 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
                         " task_id."
                     ),
                 },
+                "input_task_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Optional task_ids of finished jobs (such as research_web or"
+                        " browse_sites) whose saved reports should be placed in the"
+                        " worker's room as read-only input files."
+                    ),
+                },
                 "difficulty": _DIFFICULTY,
                 "is_long": _IS_LONG,
                 "hidden_mistakes": _HIDDEN,
@@ -197,6 +208,15 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
                         "The ticket of the one folder it is about, from find_files."
                         " Leave"
                         " it out if none is needed."
+                    ),
+                },
+                "input_task_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Optional task_ids of finished jobs (such as research_web or"
+                        " browse_sites) whose saved reports should be placed in the"
+                        " worker's room as read-only input files."
                     ),
                 },
                 "difficulty": _DIFFICULTY,
@@ -367,6 +387,7 @@ class _Delegate(_Work):
     title: models.Title
     objective: models.Text
     folder_ticket: str | None = Field(default=None, max_length=50)
+    input_task_ids: list[UUID] = Field(default_factory=list, max_length=5)
 
 
 class _Edit(_Work):
@@ -376,6 +397,7 @@ class _Edit(_Work):
     objective: models.Text
     folder_ticket: str = Field(max_length=50)
     continue_task_id: UUID | None = None
+    input_task_ids: list[UUID] = Field(default_factory=list, max_length=5)
 
 
 class _Show(_Form):
@@ -449,6 +471,7 @@ class TaskTools:
         book: ledger.Ledger | None = None,
         hands: by_hand.BrowserDesk | None = None,
         propose: Callable[[str, str], None] | None = None,
+        notices: memory_notices.Notices | None = None,
     ) -> None:
         """Remember the database, for facts, the orchestrator, for decisions, the map,
         the desk where changes wait for the user, and the household book.
@@ -457,6 +480,7 @@ class TaskTools:
         self._book = book
         self._hands = hands
         self._propose = propose
+        self._notices = notices
         self._store = store
         self._engine = engine
         self._places = places
@@ -622,6 +646,9 @@ class TaskTools:
             earlier = await self._changes_of(job.continue_task_id)
             if earlier is None:
                 return {"error": "Nothing was started. That job has no changes."}
+        inputs, problem = await self._resolve_inputs(job.input_task_ids)
+        if problem is not None:
+            return {"error": problem}
         answer = await self._send(
             call,
             models.CreateTask(
@@ -631,6 +658,7 @@ class TaskTools:
                 context=await self.remember(),
                 continues=earlier,
                 needs=job.needs,
+                input_tasks=inputs,
                 preferred_executor="claude_edit",
             ),
         )
@@ -647,6 +675,9 @@ class TaskTools:
                     " first."
                 }
             folder = entry.path
+        inputs, problem = await self._resolve_inputs(job.input_task_ids)
+        if problem is not None:
+            return {"error": problem}
         answer = await self._send(
             call,
             models.CreateTask(
@@ -655,12 +686,32 @@ class TaskTools:
                 folder=folder,
                 context=await self.remember(),
                 needs=job.needs,
+                input_tasks=inputs,
                 preferred_executor="worker",
             ),
         )
         if folder is None:
             return answer
         return {**answer, "folder": PurePosixPath(folder).name}
+
+    async def _resolve_inputs(
+        self, task_ids: list[UUID]
+    ) -> tuple[tuple[UUID, ...], str | None]:
+        """Verify that every referenced input task exists and has finished."""
+        unique = tuple(dict.fromkeys(task_ids))
+        for task_id in unique:
+            try:
+                source = await self._store.get_task(task_id)
+            except state_store.RecordNotFoundError:
+                return (), (
+                    "Nothing was started. One of the input_task_ids does not exist."
+                )
+            if source.status is not models.TaskStatus.COMPLETED:
+                return (), (
+                    f"Nothing was started. '{source.title}' is {source.status.value},"
+                    " not completed yet."
+                )
+        return unique, None
 
     async def _browse(self, call: provider.ToolCall, job: _Browse) -> Mapping[str, Any]:
         """Check the sites' names and ask for a browser job on exactly those."""
@@ -773,4 +824,31 @@ class TaskTools:
                 answer["the_changes_are"] = state or "none"
         elif not result.success:
             answer["problem"] = result.error
+        if self._notices is not None and task.status in {
+            models.TaskStatus.COMPLETED,
+            models.TaskStatus.FAILED,
+            models.TaskStatus.INTERRUPTED,
+        }:
+            with contextlib.suppress(Exception):
+                await self._notices.tick(task_id)
+                others = [
+                    other
+                    for other in await self._notices.untold()
+                    if other.id != task_id
+                    and other.status
+                    in {
+                        models.TaskStatus.COMPLETED,
+                        models.TaskStatus.FAILED,
+                        models.TaskStatus.INTERRUPTED,
+                    }
+                ]
+                if others:
+                    answer["other_finished_tasks_not_yet_reported"] = [
+                        {
+                            "task_id": str(other.id),
+                            "title": other.title,
+                            "status": other.status.value,
+                        }
+                        for other in others[:5]
+                    ]
         return answer
