@@ -27,10 +27,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from voi.orchestration import executor
+from voi.runtime import quota
 from voi.security import files
 
 __all__ = [
     "MAX_FILES",
+    "MAX_ROOM_BYTES",
+    "MAX_ROOM_ENTRIES",
     "MAX_TOTAL_BYTES",
     "CopyReport",
     "WorkspaceError",
@@ -45,6 +49,12 @@ MAX_FILES: Final[int] = 5_000
 
 MAX_TOTAL_BYTES: Final[int] = 100 * 1024 * 1024
 """Most bytes in one copy."""
+
+MAX_ROOM_BYTES: Final[int] = quota.DEFAULT_MAX_BYTES
+"""Most allocated disk bytes a live room may hold before being stopped (2 GiB)."""
+
+MAX_ROOM_ENTRIES: Final[int] = quota.DEFAULT_MAX_ENTRIES
+"""Most files and folders a live room may hold before being stopped."""
 
 _MAX_DEPTH: Final[int] = 40
 
@@ -120,14 +130,23 @@ def copy_folder(source: str, destination: str, *, in_part: bool = False) -> Copy
 
 @asynccontextmanager
 async def room(
-    source: str, *, in_part: bool = False
+    source: str,
+    *,
+    in_part: bool = False,
+    cancellation: executor.CancellationToken | None = None,
+    max_bytes: int = MAX_ROOM_BYTES,
+    max_entries: int = MAX_ROOM_ENTRIES,
+    poll_seconds: float = quota.DEFAULT_POLL_SECONDS,
 ) -> AsyncIterator[tuple[str, CopyReport]]:
     """Build a private room with a copy of a folder, and demolish it afterwards.
 
     Inside are ``work`` with the copy and ``home`` for scribbles. The path is the real
     one, because macOS compares real paths and its temp folder is behind a link.
+    When ``cancellation`` is given, a background watchdog stops the job if the room
+    crosses ``max_bytes`` or ``max_entries``.
 
-    Raises ``WorkspaceError`` if the folder cannot be copied or has nothing to copy.
+    Raises ``WorkspaceError`` if the folder cannot be copied, has nothing to copy, or
+    the live room exceeds its disk quota.
     """
     place = _new_room()
     try:
@@ -148,19 +167,53 @@ async def room(
                 if report.partial
                 else "the folder has no files to read"
             )
-        yield place, report
+        if cancellation is None:
+            yield place, report
+        else:
+            async with quota.watch_quota(
+                (place,),
+                lambda _reason: cancellation.cancel(),
+                max_bytes=max_bytes,
+                max_entries=max_entries,
+                poll_seconds=poll_seconds,
+            ) as violations:
+                yield place, report
+            if violations:
+                raise WorkspaceError(f"room {violations[0]}")
     finally:
         await asyncio.to_thread(shutil.rmtree, place, ignore_errors=True)
 
 
 @asynccontextmanager
-async def empty_room() -> AsyncIterator[str]:
-    """Build a private room without any copy, and demolish it afterwards."""
+async def empty_room(
+    *,
+    cancellation: executor.CancellationToken | None = None,
+    max_bytes: int = MAX_ROOM_BYTES,
+    max_entries: int = MAX_ROOM_ENTRIES,
+    poll_seconds: float = quota.DEFAULT_POLL_SECONDS,
+) -> AsyncIterator[str]:
+    """Build a private room without any copy, and demolish it afterwards.
+
+    When ``cancellation`` is given, a background watchdog stops the job if the room
+    crosses ``max_bytes`` or ``max_entries`` and raises ``WorkspaceError``.
+    """
     place = _new_room()
     try:
         for name in ("home", "work"):
             (Path(place) / name).mkdir(mode=0o700)
-        yield place
+        if cancellation is None:
+            yield place
+        else:
+            async with quota.watch_quota(
+                (place,),
+                lambda _reason: cancellation.cancel(),
+                max_bytes=max_bytes,
+                max_entries=max_entries,
+                poll_seconds=poll_seconds,
+            ) as violations:
+                yield place
+            if violations:
+                raise WorkspaceError(f"room {violations[0]}")
     finally:
         await asyncio.to_thread(shutil.rmtree, place, ignore_errors=True)
 
