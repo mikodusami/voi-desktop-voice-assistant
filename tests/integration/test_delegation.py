@@ -12,13 +12,13 @@ from fake_voice import eventually
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import claude
+from voi.agents import claude, editor
 from voi.conversation import tools
 from voi.core import models
-from voi.execution import file_map, research, suite
+from voi.execution import changes, file_map, research, suite
 from voi.memory import state_store
 from voi.orchestration import executor
-from voi.runtime import delegation
+from voi.runtime import delegation, review
 from voi.security import credentials, engine
 from voi.voice import provider
 
@@ -171,12 +171,79 @@ async def test_each_job_gets_only_its_own_folder(
         assert len(await store.list_tasks()) == 3
 
 
+@pytest.mark.asyncio
+async def test_editing_by_voice_stops_at_the_signature(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """Gemini can order changes, show them and build on them. It cannot apply them."""
+    base = _project_tree(tmp_path)
+    places = file_map.FileMap([base])
+    (shop,) = places.find("shop", "folder").matches
+    (code,) = places.find("app py", "file").matches
+    worker = FakeExecutor()
+    policies = _policies(worker)
+    permissions = engine.PermissionEngine(
+        store, delegation.grant_template([base], policies)
+    )
+    kept = changes.ChangeStore(Path(base).parent / "changes")
+    desk = review.Reviewer(kept, lambda: permissions, (base,))
+    async with delegation.delegation(
+        store, permissions, config.VoiSettings(), policies, places, None, desk
+    ) as made:
+        w = Window(store, made)
+        assert "no changes yet" in (await w.ask("show_changes"))["error"]
+        job = {"title": "work", "objective": "x"}
+        assert (
+            "Find the project"
+            in (await w.ask("edit_code", folder_ticket=code.ticket, **job))["error"]
+        )
+        done = await w.ask("edit_code", folder_ticket=shop.ticket, **job)
+        assert (done["accepted"], done["folder"]) == (True, "shop")
+        first = done["task_id"]
+        assert "no changes" in (await w.ask("show_changes", task_id=first))["error"]
+        follow = {"folder_ticket": shop.ticket, "continue_task_id": first, **job}
+        assert "no changes" in (await w.ask("edit_code", **follow))["error"]
+
+        attempt = (await store.list_attempts(UUID(first)))[-1]
+        before, after = tmp_path / "before", tmp_path / "after"
+        for place, text in ((before, "old"), (after, "new")):
+            place.mkdir()
+            (place / "app.py").write_text(text)
+        found, _, contents = changes.compare(before.resolve(), after.resolve())
+        kept.save(
+            changes.ChangeSet(
+                id=attempt.id,
+                title="work",
+                folder=f"{base}/shop",
+                files=found,
+                created_at=attempt.started_at,
+            ),
+            contents,
+        )
+        shown = await w.ask("show_changes", task_id=first)
+        assert (shown["state"], shown["files"]) == ("waiting", ["app.py"])
+        worker.release("work")
+        report = await w.reach(first, "completed")
+        assert report["the_changes_are"] == "waiting"
+        assert "facts_from_voi_then_claudes_own_words" in report
+        second = await w.ask("edit_code", **follow)
+        task = await store.get_task(UUID(second["task_id"]))
+        assert task.continues == attempt.id
+
+    names = {tool["name"] for tool in made.declarations}
+    for forbidden in ("apply", "approve", "undo", "discard", "always"):
+        assert not any(forbidden in name for name in names)
+        answer = await made.handle(provider.ToolCall("x", f"{forbidden}_changes", {}))
+        assert "no such function" in answer["error"]
+
+
 def _policies(worker: FakeExecutor) -> dict[str, executor.ExecutorPolicy]:
     """Let one fake worker do every kind of job, with the real allowances."""
     return {
         name: executor.ExecutorPolicy(worker, allowance=allowance)
         for name, allowance in (
             (claude.EXECUTOR_ID, claude.ALLOWANCE),
+            (editor.EXECUTOR_ID, editor.ALLOWANCE),
             (suite.EXECUTOR_ID, suite.ALLOWANCE),
             (research.EXECUTOR_ID, research.ALLOWANCE),
         )
@@ -326,7 +393,12 @@ def test_who_is_hired(store: state_store.StateStore, tmp_path: Path) -> None:
     permissions = engine.PermissionEngine(store)
     key = SecretStr("k")
 
-    def hire(*, places: bool, helper: delegation.Setup | None) -> set[str]:
+    shop = changes.ChangeStore(tmp_path / "changes")
+    desk = review.Reviewer(shop, lambda: permissions, ())
+
+    def hire(
+        *, places: bool, helper: delegation.Setup | None, desk: Any = None
+    ) -> set[str]:
         """Return the names of the workers."""
         return set(
             delegation.make_policies(
@@ -337,6 +409,8 @@ def test_who_is_hired(store: state_store.StateStore, tmp_path: Path) -> None:
                 key,
                 places,
                 tmp_path,
+                desk,
+                shop,
             )
         )
 
@@ -344,6 +418,8 @@ def test_who_is_hired(store: state_store.StateStore, tmp_path: Path) -> None:
     assert hire(places=False, helper=ready) == {"research"}
     assert hire(places=True, helper=None) == {"research", "tests"}
     assert hire(places=True, helper=ready) == {"research", "tests", "claude"}
+    everyone = {"research", "tests", "claude", "claude_edit"}
+    assert hire(places=True, helper=ready, desk=desk) == everyone
     some = tools.TaskTools(
         store,
         None,  # type: ignore[arg-type]
