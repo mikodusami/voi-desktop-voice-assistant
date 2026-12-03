@@ -1,11 +1,14 @@
 """Attacks on the photocopier (:mod:`voi.agents.workspace`; R13.2, R13.3)."""
 
+import asyncio
 import os
 from pathlib import Path
 
 import pytest
 
 from voi.agents import workspace
+from voi.orchestration import executor
+from voi.runtime import quota
 from voi.security import files
 
 
@@ -130,3 +133,62 @@ def test_a_big_folder_in_part(
     assert (report.partial, report.copied, report.size) == (True, 2, 10)
     assert (copy / "a").exists()
     assert not (copy / "deep/deeper/z").exists()
+
+
+def test_measure_roots_deduplicates_nested_roots_and_hardlinks(tmp_path: Path) -> None:
+    """Nested roots are deduplicated, symlinks ignored, and hardlinks counted once."""
+    root = tmp_path.resolve() / "room"
+    sub = root / "work"
+    sub.mkdir(parents=True)
+    outside = tmp_path.resolve() / "outside"
+    outside.mkdir()
+    big = outside / "big"
+    big.write_bytes(b"z" * (512 * 1024))
+    (sub / "link").symlink_to(big)
+
+    data = sub / "a.bin"
+    data.write_bytes(b"a" * (32 * 1024))
+    os.link(data, sub / "a-hardlink.bin")
+
+    usage = quota.measure_roots((str(root), str(sub)))
+    assert usage.exceeded is None
+    assert usage.bytes_used >= 32 * 1024
+    # Hardlink did not double-count 32 KiB, and symlink did not pull in 512 KiB.
+    assert usage.bytes_used < 64 * 1024
+
+
+@pytest.mark.asyncio
+async def test_empty_room_quota_cancels_token_and_cleans_up() -> None:
+    """Overflowing a room cancels the job, raises WorkspaceError and deletes it."""
+    token = executor.CancellationToken()
+    seen_room = ""
+    with pytest.raises(workspace.WorkspaceError, match="size limit"):
+        async with workspace.empty_room(
+            cancellation=token, max_bytes=64 * 1024, poll_seconds=0.02
+        ) as place:
+            seen_room = place
+            blob = Path(place) / "work" / "fill.bin"
+            with blob.open("wb") as handle:
+                handle.write(b"x" * (256 * 1024))
+                handle.flush()
+                os.fsync(handle.fileno())
+            await asyncio.wait_for(token.wait(), timeout=2.0)
+
+    assert token.is_cancelled
+    assert seen_room and not os.access(seen_room, os.F_OK)
+
+
+@pytest.mark.asyncio
+async def test_room_quota_catches_inode_flood(project: Path) -> None:
+    """Creating too many files inside a copied room cancels the token and raises."""
+    (project / "a.txt").write_text("hi")
+    token = executor.CancellationToken()
+    with pytest.raises(workspace.WorkspaceError, match="file count limit"):
+        async with workspace.room(
+            str(project), cancellation=token, max_entries=20, poll_seconds=0.02
+        ) as (place, _report):
+            for index in range(40):
+                (Path(place) / "home" / f"f{index}").touch()
+            await asyncio.wait_for(token.wait(), timeout=2.0)
+
+    assert token.is_cancelled
