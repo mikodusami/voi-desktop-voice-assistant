@@ -2356,6 +2356,34 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Live `sample` profile of `Voi.app`; developer batch approval.
 
+### D-078: T13 for what exists: end-to-end, crash and traceability tests
+
+- **Timestamp (UTC):** recorded 2026-12-03T05:03:44Z (`date -u`)
+- **Task/step:** T13, branch `feat/t12-control`
+- **Status:** Built. The parts that need a person, time or money are open. T13 is repeated
+  before T14 (D-075).
+- **Decisions made while building:**
+  1. The golden workflow is a free Mac test with the real Claude Code and sandbox. It runs
+     three times in a row, with one take whose project tests fail.
+  2. `docs/ACCEPTANCE.md` records what is proved and what was not run.
+  3. A test fails if a requirement or property is named by no test. It found that R20 had
+     none; R18, R20 and P16 are listed there as planned.
+  4. `scripts/setup.sh` sets up a fresh Mac from the locked versions.
+- **Evidence:** 1,442 tests and 24 free Mac tests pass, 97% coverage. No key patterns in any
+  of the 708 commits that existed when it was searched. Nothing billed ran.
+- **Probe for T17, nothing built:** Chrome 158, invisible, with a throwaway profile, was driven
+  through a private pipe. It opened no port, and its connections went to a local proxy that
+  refused them. Wrapped in `sandbox-exec` it starts but cannot open pages, because Chrome's own
+  sandbox does not work inside another one.
+- **Seen meanwhile:** another agent worked in the same folder with the developer's approval (D-077)
+  and edited three Swift files. Commit `faa86c3` is named after T13 but contains that entry,
+  D-077, which was in the log at that moment. The Swift files were not touched. The free Mac tests
+  used the app as it was built at that moment.
+- **Affected files:** `tests/e2e/`, `tests/unit/test_traceability.py`, `scripts/setup.sh`,
+  `docs/ACCEPTANCE.md`, this log, `tasks.md`
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message (D-075); test and probe output.
+
 ---
 
 ## Open items
