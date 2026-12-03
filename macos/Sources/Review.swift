@@ -190,7 +190,8 @@ struct ReviewView: View {
 
     private func diff(_ lines: [String], _ ink: Ink) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+            ForEach(lines.indices, id: \.self) { index in
+                let line = lines[index]
                 let (color, back) = Self.look(of: line, ink)
                 Text(line.isEmpty ? " " : line).font(.system(size: 11, design: .monospaced)).foregroundStyle(color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,6 +288,9 @@ final class ReviewWindow {
 
     /// Counts messages, so that an old "try again" cannot wake up a newer window.
     private var turn = 0
+    /// Monotonic timestamp when the window became ready, to ignore accidental clicks.
+    private var shownAt = ContinuousClock.now
+    static let tooSoon = 0.7
 
     func begin(_ review: Review) {
         turn += 1
@@ -302,11 +306,13 @@ final class ReviewWindow {
     func finish(_ id: String) {
         guard id == model.review.id, !id.isEmpty else { return }
         model.lines = text.components(separatedBy: "\n")
+        text = ""
         model.ready = true
+        shownAt = .now
         let size = host.fittingSize
-        if let screen = NSScreen.main?.visibleFrame {
+        if let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             let place = isVisible
-                ? NSPoint(x: panel.frame.minX, y: panel.frame.maxY - size.height)
+                ? NSPoint(x: panel.frame.minX, y: max(screen.minY, panel.frame.maxY - size.height))
                 : NSPoint(x: screen.midX - size.width / 2, y: max(screen.minY, screen.maxY - size.height - 70))
             panel.setFrame(NSRect(origin: place, size: size), display: true)
         }
@@ -315,8 +321,13 @@ final class ReviewWindow {
     }
 
     func click(_ action: String) {
+        if (action == "apply" || action == "always") && shownAt.duration(to: .now) < .seconds(Self.tooSoon) {
+            return
+        }
         if action == "close" {
             panel.orderOut(nil)
+            text = ""
+            model.lines = []
             onVisible(false)
         }
         reply(action, by: "button", began: 0, ended: 0)
