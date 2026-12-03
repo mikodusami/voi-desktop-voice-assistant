@@ -51,7 +51,11 @@ async def test_connection_settings_and_permissions(tmp_path: Path) -> None:
 
 
 async def test_read_only_connection_refuses_writes(tmp_path: Path) -> None:
-    """The reader can never change state."""
+    """The reader can never change state, and never creates a database either."""
+    with pytest.raises(DatabaseError):
+        await open_connection(tmp_path / "db", read_only=True)
+    assert not (tmp_path / "db").exists()
+    await (await open_connection(tmp_path / "db")).close()
     connection = await open_connection(tmp_path / "db", read_only=True)
     try:
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
