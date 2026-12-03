@@ -99,6 +99,10 @@ class Announcer:
         self._wakes = wakes
         self.on_speak: Callable[[bool], None] = lambda _on: None
         """Called with ``True`` right before speech begins, and ``False`` after it."""
+        self.deliver_live: (
+            Callable[[str, tuple[models.Task, ...]], Awaitable[bool]] | None
+        ) = None
+        """Optional hook to deliver task updates into an active voice conversation."""
         self._window = window_seconds
         self._gap = gap_seconds
         # A dict keeps the order and refuses doubles.
@@ -159,10 +163,14 @@ class Announcer:
                         self._news.set()
 
     async def _talk(self) -> None:
-        """Wait for news, then for a quiet moment, then say it."""
+        """Wait for news, then deliver it to the active call or speak when quiet."""
         while True:
             await self._news.wait()
             await asyncio.sleep(self._window)
+            if not self._free.is_set() and self.deliver_live is not None:
+                batch = tuple(self._pending)
+                if await self._deliver_in_conversation(batch):
+                    continue
             await self._free.wait()
             batch = tuple(self._pending)
             named: tuple[UUID, ...] = ()
@@ -185,6 +193,82 @@ class Announcer:
                     self._news.clear()
                 if text is not None:
                     await asyncio.sleep(self._gap)
+
+    async def _deliver_in_conversation(self, batch: tuple[UUID, ...]) -> bool:
+        """Hand a batch of ended or failed jobs to the active voice conversation.
+
+        Returns ``True`` when handled (whether delivered or nothing left to say),
+        or ``False`` if live delivery was unavailable and offline speech should wait.
+        """
+        deliver = self.deliver_live
+        if deliver is None or not batch:
+            return False
+        try:
+            if await self._stopped():
+                return False
+            untold = {task.id: task for task in await self._notices.untold()}
+            ended = tuple(
+                untold[task_id]
+                for task_id in batch
+                if task_id in untold and untold[task_id].status in _WORDS
+            )
+            if not ended:
+                for task_id in batch:
+                    self._pending.pop(task_id, None)
+                if not self._pending:
+                    self._news.clear()
+                return True
+            lines: list[str] = []
+            for task in ended[:_MOST]:
+                lines.append(await self._live_line(task))
+            if len(ended) > _MOST:
+                extra = len(ended) - _MOST
+                lines.append(
+                    f"- Plus {extra} more ended job(s). Call whats_new for the rest."
+                )
+            text = (
+                "[Background job update from Voi — proactively tell the user about"
+                " every job listed below in one brief, clear response:]\n"
+                + "\n".join(lines)
+            )
+            delivered = await deliver(text, ended[:_MOST])
+        except Exception as error:
+            _log.warning("live announcement failed: %s", type(error).__name__)
+            return False
+        if not delivered:
+            return False
+        named_ids = {task.id for task in ended[:_MOST]}
+        for task_id in batch:
+            self._pending.pop(task_id, None)
+            if task_id in named_ids:
+                await self._tick(task_id)
+        if not self._pending:
+            self._news.clear()
+        await asyncio.sleep(min(self._gap, 1.0))
+        return True
+
+    async def _live_line(self, task: models.Task) -> str:
+        """Format one ended or failed task concisely for an active voice session."""
+        title = "".join(c for c in task.title[:_TITLE] if c.isprintable())
+        if task.status is models.TaskStatus.FAILED:
+            reason = await self._failure_reason(task.id)
+            detail = f" — reason: {reason}" if reason else ""
+            return f"- Failed: {title} (task_id: {task.id}){detail}"
+        if task.status is models.TaskStatus.INTERRUPTED:
+            return f"- Interrupted: {title} (task_id: {task.id})"
+        return (
+            f"- Completed: {title} (task_id: {task.id})."
+            " Call check_task if the user wants the full result."
+        )
+
+    async def _failure_reason(self, task_id: UUID) -> str:
+        """Return a short printable failure reason from the latest attempt, if any."""
+        attempts = await self._store.list_attempts(task_id)
+        result = attempts[-1].result if attempts else None
+        if result is None or not result.error:
+            return ""
+        clean = "".join(c for c in result.error if c.isprintable()).strip()
+        return clean[:180]
 
     async def _tick(self, task_id: UUID) -> None:
         """Note that you were told. If that fails, you may simply hear it twice."""
