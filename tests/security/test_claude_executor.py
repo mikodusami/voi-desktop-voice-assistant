@@ -392,7 +392,7 @@ async def test_cancelled_during_the_copy_leaves_no_room(
     loop = asyncio.get_running_loop()
     real: Callable[[str, str], object] = workspace.copy_folder
 
-    def copy(source: str, destination: str) -> object:
+    def copy(source: str, destination: str, **_options: object) -> object:
         """Cancel the job halfway through."""
         rooms.append(destination)
         loop.call_soon_threadsafe(running.cancel)
