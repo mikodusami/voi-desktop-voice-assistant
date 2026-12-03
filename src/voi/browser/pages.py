@@ -584,7 +584,7 @@ class Pages:
     async def _list(self, given: dict[str, Any]) -> str:
         """List what can be followed, filled or pressed."""
         page = self._open_page()
-        words = str(given.get("words", "")).casefold()
+        words = _text(given, "words").casefold()
         lines = []
         for number, thing in enumerate(page["things"]):
             kind = "link" if thing["href"] else thing["type"] or thing["tag"]
@@ -698,7 +698,7 @@ class Pages:
         """Press a button, after a yes to exactly that."""
         number, thing = self._thing(given)
         host = self._host_of(self._page["url"])
-        claimed = " ".join(str(given.get("what_it_does", "")).split())[:200]
+        claimed = " ".join(_text(given, "what_it_does").split())[:200]
         label = thing["label"][:120] or "a button without a label"
         what = f"Press '{label}'. Claude says it will: {claimed or 'nothing said'}"
         if not await self._allowed("press", host, what, True):
@@ -740,6 +740,12 @@ class _Holding:
         if self._held:
             self._held = False
             self._turn.release()
+
+
+def _text(given: dict[str, Any], key: str) -> str:
+    """Return a text that Claude gave, or nothing. A null is not the word "None"."""
+    value = given.get(key)
+    return value if isinstance(value, str) else ""
 
 
 def _looks_risky(label: str, url: str) -> bool:
