@@ -1,0 +1,525 @@
+"""Proposed changes to your files: worked out, kept, applied and undone by Voi itself.
+
+Claude works on a copy. Afterwards Voi compares the copy with how it started and writes
+down every difference. What Claude *says* it did is a nice story; this file is the
+inventory.
+
+Nothing here happens to your project until ``apply`` is called with the exact
+fingerprint of the changes that somebody approved. Then:
+
+- every file is checked first. If one is not as Claude found it, you edited it
+  meanwhile, and nothing is touched;
+- if a write fails halfway, what was done is put back;
+- the old contents are kept, so ``undo`` can restore them, unless you edited them since.
+
+.. note::
+
+   macOS cannot replace several files in one step. If the Mac dies in the middle, the
+   change set says ``applying`` afterwards, and ``undo`` sorts it out file by file.
+
+Requirements: R09.2, R09.3, R10.4, R12.2, R13.3; properties P05 and P14.
+"""
+
+import contextlib
+import difflib
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import stat
+import unicodedata
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Final
+from uuid import UUID
+
+from pydantic import Field, ValidationError
+
+from voi.core import models
+from voi.security import files
+
+__all__ = [
+    "ChangeError",
+    "ChangeSet",
+    "ChangeState",
+    "ChangeStore",
+    "FileChange",
+    "Kind",
+    "compare",
+    "diff_of",
+    "visible",
+]
+
+_MAX_FILES: Final[int] = 500
+_MAX_BYTES: Final[int] = 50 * 1024 * 1024
+_MAX_DIFF: Final[int] = 400_000
+
+_RISKY: Final[frozenset[str]] = frozenset(
+    {
+        "package.json",
+        "makefile",
+        "justfile",
+        "dockerfile",
+        "pyproject.toml",
+        "setup.py",
+        "conftest.py",
+        "build.gradle",
+        "podfile",
+        "rakefile",
+        "gemfile",
+        "cargo.toml",
+        "build.rs",
+        ".pre-commit-config.yaml",
+        ".gitattributes",
+    }
+)
+_RISKY_FOLDERS: Final[frozenset[str]] = frozenset(
+    {".github", ".gitlab", ".circleci", ".husky", ".vscode", ".claude", ".cursor"}
+)
+_RISKY_ENDINGS: Final[tuple[str, ...]] = (".sh", ".command", ".plist", ".yml", ".yaml")
+
+
+class ChangeError(Exception):
+    """The changes cannot be used. The message is safe to show."""
+
+
+class Kind(StrEnum):
+    """What happened to a file."""
+
+    ADDED = "added"
+    MODIFIED = "modified"
+    DELETED = "deleted"
+
+
+class ChangeState(StrEnum):
+    """Where a change set is in its life."""
+
+    WAITING = "waiting"
+    APPLYING = "applying"
+    APPLIED = "applied"
+    UNDONE = "undone"
+    DISCARDED = "discarded"
+
+
+Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class FileChange(models.Record):
+    """One file's change. A missing hash means that the file does not exist then.
+
+    ``runs`` marks files that make something run by themselves, such as build scripts.
+    """
+
+    path: Annotated[str, Field(min_length=1, max_length=1024)]
+    kind: Kind
+    old: Hash | None = None
+    new: Hash | None = None
+    added: int = 0
+    removed: int = 0
+    runs: bool = False
+
+
+class ChangeSet(models.Record):
+    """Everything one job wants to change in one folder.
+
+    - ``refused``: things Voi will not apply, such as links and protected names.
+    - ``tests``: Voi's own verdict on the changed copy, and whether it was a clear pass.
+    """
+
+    id: UUID
+    title: str
+    folder: models.Folder
+    files: tuple[FileChange, ...]
+    refused: tuple[str, ...] = ()
+    tests: str = "The tests were not run."
+    tests_passed: bool = False
+    created_at: datetime
+
+    @property
+    def digest(self) -> str:
+        """The fingerprint that an approval must name. It covers every byte."""
+        content = self.model_dump_json().encode()
+        return hashlib.sha256(content).hexdigest()
+
+    @property
+    def is_calm(self) -> bool:
+        """Whether a standing approval may apply it: tested, complete, nothing odd."""
+        odd = self.refused or any(change.runs for change in self.files)
+        return self.tests_passed and not odd
+
+
+def _is_risky(path: str) -> bool:
+    """Return whether changing a file can make something run without being asked."""
+    parts = [part.casefold() for part in PurePosixPath(path).parts]
+    return (
+        parts[-1] in _RISKY
+        or parts[-1].endswith(_RISKY_ENDINGS)
+        or not _RISKY_FOLDERS.isdisjoint(parts[:-1])
+    )
+
+
+def visible(text: str) -> str:
+    """Make invisible and direction-changing characters visible.
+
+    Some characters make code look different from what it does. In a review they show up
+    as ``<U+202E>`` instead of playing tricks.
+    """
+    return "".join(
+        char
+        if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf", "Co", "Cn"}
+        else f"<U+{ord(char):04X}>"
+        for char in text
+    )
+
+
+def _scan(root: Path) -> tuple[dict[str, bytes], list[str]]:
+    """Read every ordinary file below a folder. Return contents and what was refused."""
+    found: dict[str, bytes] = {}
+    refused: list[str] = []
+    total = 0
+    for folder, names, leaves in os.walk(root):
+        for name in [*names, *leaves]:
+            path = Path(folder) / name
+            relative = str(path.relative_to(root))
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            if not stat.S_ISREG(mode):
+                refused.append(relative)
+                continue
+            try:
+                found[relative] = files.read_file(str(path))
+            except files.FileAccessError:
+                refused.append(relative)
+                continue
+            total += len(found[relative])
+            if total > 4 * _MAX_BYTES:
+                raise ChangeError("the copy has grown too big")
+    return found, refused
+
+
+def _lines(old: bytes | None, new: bytes | None) -> tuple[int, int]:
+    """Return how many lines were added and removed. Binary files count as nothing."""
+    try:
+        before = (old or b"").decode("utf-8").splitlines()
+        after = (new or b"").decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return 0, 0
+    added = removed = 0
+    for line in difflib.unified_diff(before, after, lineterm="", n=0):
+        added += line.startswith("+") and not line.startswith("+++")
+        removed += line.startswith("-") and not line.startswith("---")
+    return added, removed
+
+
+def compare(
+    before: Path, after: Path
+) -> tuple[tuple[FileChange, ...], tuple[str, ...], dict[str, bytes]]:
+    """Return the changes between two copies, what is refused, and all contents by hash.
+
+    Raises ``ChangeError`` if there are far too many or too big changes.
+    """
+    old, _ = _scan(before)
+    new, refused = _scan(after)
+    changes: list[FileChange] = []
+    contents: dict[str, bytes] = {}
+    for path in sorted(old.keys() | new.keys()):
+        first, second = old.get(path), new.get(path)
+        if first == second or (second is None and path in refused):
+            continue
+        if files.is_protected(path) or visible(path) != path:
+            refused.append(visible(path))
+            continue
+        hashes = []
+        for data in (first, second):
+            hashes.append(None if data is None else files.content_hash(data))
+            if data is not None:
+                contents[files.content_hash(data)] = data
+        added, removed = _lines(first, second)
+        changes.append(
+            FileChange(
+                path=path,
+                kind=Kind.ADDED
+                if first is None
+                else Kind.DELETED
+                if second is None
+                else Kind.MODIFIED,
+                old=hashes[0],
+                new=hashes[1],
+                added=added,
+                removed=removed,
+                runs=_is_risky(path),
+            )
+        )
+    if len(changes) > _MAX_FILES or sum(map(len, contents.values())) > _MAX_BYTES:
+        raise ChangeError("there are too many changes to review")
+    return tuple(changes), tuple(sorted(set(refused))), contents
+
+
+class ChangeStore:
+    """Keeps change sets in a private folder, and is the only code that applies them.
+
+    The terminal and a running Voi may both use it, so each action holds a file lock.
+    """
+
+    def __init__(self, root: Path) -> None:
+        """Remember the folder. It is created when first needed."""
+        self._root = root
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Let nobody else touch any change set meanwhile."""
+        self._root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor = os.open(
+            self._root / "lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600
+        )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def save(self, change_set: ChangeSet, contents: dict[str, bytes]) -> None:
+        """Store a new change set with the contents it needs. It can only be new."""
+        with self._locked():
+            place = self._root / str(change_set.id)
+            place.mkdir(mode=0o700)
+            for name, data in contents.items():
+                _write_private(place / name, data)
+            _write_private(
+                place / "changes.json", change_set.model_dump_json().encode()
+            )
+            self._set_state(change_set.id, ChangeState.WAITING)
+
+    def get(self, change_id: UUID) -> tuple[ChangeSet, ChangeState]:
+        """Return a change set and its state. Raises ``ChangeError`` if unusable."""
+        place = self._root / str(change_id)
+        try:
+            found = ChangeSet.model_validate_json((place / "changes.json").read_bytes())
+            state = ChangeState(json.loads((place / "state.json").read_text())["state"])
+        except (OSError, ValueError, KeyError, TypeError, ValidationError):
+            raise ChangeError("there are no such changes") from None
+        return found, state
+
+    def recent(self, limit: int = 20) -> tuple[tuple[ChangeSet, ChangeState], ...]:
+        """Return the newest change sets first. Broken ones are skipped."""
+        found = []
+        with contextlib.suppress(OSError):
+            for place in self._root.iterdir():
+                with contextlib.suppress(ValueError, ChangeError):
+                    found.append(self.get(UUID(place.name)))
+        found.sort(key=lambda item: item[0].created_at, reverse=True)
+        return tuple(found[:limit])
+
+    def content(self, change_id: UUID, name: str | None) -> bytes | None:
+        """Return stored content by its hash, checked against that hash."""
+        if name is None:
+            return None
+        try:
+            data = (self._root / str(change_id) / name).read_bytes()
+        except OSError:
+            raise ChangeError("a stored file is missing") from None
+        if files.content_hash(data) != name:
+            raise ChangeError("a stored file is damaged")
+        return data
+
+    def apply(self, change_id: UUID, digest: str) -> ChangeSet:
+        """Carry out exactly the approved changes, or nothing.
+
+        The caller has asked the permission engine. Raises ``ChangeError`` if the
+        fingerprint is wrong, the set was already used, or a file is not as it was.
+        """
+        with self._locked():
+            found, state = self.get(change_id)
+            if found.digest != digest:
+                raise ChangeError("these are not the changes that were approved")
+            if state is not ChangeState.WAITING:
+                raise ChangeError(f"these changes are already {state}")
+            if not found.files:
+                raise ChangeError("there is nothing to apply")
+            for change in found.files:
+                self._expect(found, change, change.old, "has changed since")
+                self.content(change_id, change.new)
+            self._set_state(change_id, ChangeState.APPLYING)
+            done: list[FileChange] = []
+            try:
+                for change in found.files:
+                    done.append(change)
+                    self._put(found, change, change.old, change.new)
+            except (files.FileAccessError, ChangeError, OSError) as error:
+                self._put_back(found, done)
+                raise ChangeError(
+                    f"nothing was applied, because {change.path} failed: {error}"
+                ) from None
+            self._set_state(change_id, ChangeState.APPLIED)
+            return found
+
+    def undo(self, change_id: UUID) -> ChangeSet:
+        """Restore the old files. Raises ``ChangeError`` if one was edited since."""
+        with self._locked():
+            found, state = self.get(change_id)
+            if state not in {ChangeState.APPLIED, ChangeState.APPLYING}:
+                raise ChangeError(f"these changes are {state}, so there is no undo")
+            todo = []
+            for change in found.files:
+                now = self._hash_now(found, change)
+                if now == change.old:
+                    continue  # Never got that far, or already put back.
+                if now != change.new:
+                    raise ChangeError(f"{change.path} was edited since, so it stays")
+                self.content(change_id, change.old)
+                todo.append(change)
+            self._set_state(change_id, ChangeState.APPLYING)
+            for change in reversed(todo):
+                try:
+                    self._put(found, change, change.new, change.old)
+                except (files.FileAccessError, OSError) as error:
+                    raise ChangeError(
+                        f"undo stopped at {change.path}: {error}. Try it again."
+                    ) from None
+            self._set_state(change_id, ChangeState.UNDONE)
+            return found
+
+    def discard(self, change_id: UUID) -> None:
+        """Throw away waiting changes. Your project never knew about them."""
+        with self._locked():
+            _, state = self.get(change_id)
+            if state is not ChangeState.WAITING:
+                raise ChangeError(f"these changes are already {state}")
+            self._set_state(change_id, ChangeState.DISCARDED)
+
+    def overlay(self, change_id: UUID, work: Path) -> tuple[str, ...]:
+        """Put earlier proposed changes into a fresh copy, for a job that continues.
+
+        Files that differ from what those changes were based on are left as they are,
+        and their names are returned.
+        """
+        found, _ = self.get(change_id)
+        skipped = []
+        for change in found.files:
+            target = work / change.path
+            now = files.content_hash(target.read_bytes()) if target.is_file() else None
+            if now != change.old:
+                skipped.append(change.path)
+                continue
+            data = self.content(change_id, change.new)
+            if data is None:
+                target.unlink()
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        return tuple(skipped)
+
+    # ------------------------------------------------------------------
+    # Single files
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _target(found: ChangeSet, change: FileChange) -> str:
+        """Return a file's full path, refusing one that does not stay in the folder."""
+        relative = PurePosixPath(change.path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ChangeError("a path leaves the folder")
+        return f"{found.folder}/{relative}"
+
+    def _hash_now(self, found: ChangeSet, change: FileChange) -> str | None:
+        """Return a file's present hash, or ``None`` if it does not exist."""
+        path = self._target(found, change)
+        if not os.path.lexists(path):
+            return None
+        try:
+            return files.content_hash(files.read_file(path))
+        except files.FileAccessError as error:
+            raise ChangeError(f"{change.path} cannot be used: {error}") from None
+
+    def _expect(
+        self, found: ChangeSet, change: FileChange, wanted: str | None, words: str
+    ) -> None:
+        """Raise unless a file is exactly as it should be."""
+        if self._hash_now(found, change) != wanted:
+            raise ChangeError(f"{change.path} {words}, so nothing was touched")
+
+    def _put(
+        self, found: ChangeSet, change: FileChange, old: str | None, new: str | None
+    ) -> None:
+        """Turn one file from ``old`` into ``new``, if it still is ``old``."""
+        path = self._target(found, change)
+        data = self.content(found.id, new)
+        if data is None:
+            if old is not None:
+                files.delete_file(path, expected=old)
+            return
+        _make_folders(found.folder, change.path)
+        files.write_file(path, data, expected=old)
+
+    def _put_back(self, found: ChangeSet, done: Sequence[FileChange]) -> None:
+        """Undo a half-finished apply. If that fails too, it stays ``applying``."""
+        for change in reversed(done):
+            with contextlib.suppress(files.FileAccessError, ChangeError, OSError):
+                if self._hash_now(found, change) == change.new != change.old:
+                    self._put(found, change, change.new, change.old)
+        with contextlib.suppress(ChangeError):
+            if all(self._hash_now(found, c) == c.old for c in found.files):
+                self._set_state(found.id, ChangeState.WAITING)
+
+    def _set_state(self, change_id: UUID, state: ChangeState) -> None:
+        """Store the state in one step, so that it is never half written."""
+        place = self._root / str(change_id)
+        data = json.dumps({"state": state, "at": datetime.now(UTC).isoformat()})
+        fresh = place / "state.new"
+        with contextlib.suppress(FileNotFoundError):
+            fresh.unlink()
+        _write_private(fresh, data.encode())
+        os.replace(fresh, place / "state.json")
+
+    def forget(self, change_id: UUID) -> None:
+        """Delete a change set that is finished with, including the old contents."""
+        with self._locked():
+            _, state = self.get(change_id)
+            if state in {ChangeState.WAITING, ChangeState.APPLYING}:
+                raise ChangeError(f"these changes are still {state}")
+            shutil.rmtree(self._root / str(change_id))
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Write a new file for this user only and make sure that it is on the disk."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def _make_folders(root: str, relative: str) -> None:
+    """Create the folders that a new file needs, without walking through any link."""
+    place = root
+    for part in PurePosixPath(relative).parts[:-1]:
+        place = f"{place}/{part}"
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(place, 0o755)
+        if not stat.S_ISDIR(os.lstat(place).st_mode):
+            raise ChangeError(f"{relative} would go through a link or a file")
+
+
+def diff_of(store: ChangeStore, found: ChangeSet) -> tuple[str, bool]:
+    """Return the changes as text for people, and whether all of it fits."""
+    parts: list[str] = []
+    size = 0
+    for change in found.files:
+        try:
+            old, new = (
+                (store.content(found.id, name) or b"").decode("utf-8").splitlines()
+                for name in (change.old, change.new)
+            )
+            body = "\n".join(list(difflib.unified_diff(old, new, lineterm="", n=3))[2:])
+        except UnicodeDecodeError:
+            body = "(not text)"
+        text = f"=== {change.path} ({change.kind}) ===\n{visible(body)}\n"
+        size += len(text)
+        if size > _MAX_DIFF:
+            return "\n".join(parts), False
+        parts.append(text)
+    return "\n".join(parts), True
