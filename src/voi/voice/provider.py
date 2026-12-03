@@ -151,6 +151,10 @@ class VoiceConnection(Protocol):
         """Show the model one picture."""
         ...
 
+    async def send_note(self, text: str) -> None:
+        """Send a short text update from Voi (such as finished background jobs)."""
+        ...
+
     async def send_tool_response(
         self, call: ToolCall, response: Mapping[str, Any]
     ) -> None:
