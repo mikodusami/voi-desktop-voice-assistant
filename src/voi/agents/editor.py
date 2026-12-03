@@ -197,7 +197,9 @@ class ClaudeEditor(claude.ClaudeExecutor):
         # The real path: macOS keeps its temp folder behind a link.
         untouched = Path(await asyncio.to_thread(_new_base))
         try:
-            async with workspace.room(folder, in_part=True) as (room, copied):
+            async with workspace.room(
+                folder, in_part=True, cancellation=cancellation
+            ) as (room, copied):
                 work = Path(room) / "work"
                 # A clone, so a second copy costs no time and no space.
                 await asyncio.to_thread(
