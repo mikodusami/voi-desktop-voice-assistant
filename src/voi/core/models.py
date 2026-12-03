@@ -48,17 +48,20 @@ __all__ = [
     "Command",
     "CommandSource",
     "CreateTask",
+    "Difficulty",
     "Event",
     "EventType",
     "ExecutionAttempt",
     "ExecutionBudget",
     "ExecutionResult",
     "ModifyTask",
+    "Needs",
     "RetryTask",
     "Task",
     "TaskContext",
     "TaskPriority",
     "TaskStatus",
+    "Wish",
 ]
 
 
@@ -171,6 +174,37 @@ class ExecutionBudget(Record):
     max_retries: int = Field(default=1, ge=0, le=1)
 
 
+class Difficulty(StrEnum):
+    """How much thinking a job needs."""
+
+    SIMPLE = "simple"
+    NORMAL = "normal"
+    HARD = "hard"
+
+
+class Wish(StrEnum):
+    """What the user explicitly asked for, if anything."""
+
+    CHEAPEST = "cheapest"
+    STRONGEST = "strongest"
+
+
+class Needs(Record):
+    """What a job demands, whatever kind of work it is.
+
+    The voice model fills this in. It names no model, no price and no limit, and Voi
+    decides what follows from it (R19.5).
+
+    - ``is_long``: many steps or a lot to read, rather than one quick answer.
+    - ``hidden_mistakes``: a wrong result would be costly and nobody would notice.
+    """
+
+    difficulty: Difficulty = Difficulty.NORMAL
+    is_long: bool = False
+    hidden_mistakes: bool = False
+    wish: Wish | None = None
+
+
 class TaskContext(Record):
     """What was open when a job was given. Written once and never changed (R10.3).
 
@@ -206,6 +240,7 @@ class Task(Record):
         cannot wander off to another one (R10.3).
     :ivar context: What was open when the task was given. It never changes either.
     :ivar continues: The change set that an editing job starts from, if any.
+    :ivar needs: How hard and long the job is. It decides the model.
 
     :invariant: ``RUNNING`` and ``CANCELLING`` have an active attempt.
     :invariant: ``QUEUED``, ``CANCELLED``, ``COMPLETED`` and ``FAILED`` have
@@ -231,6 +266,7 @@ class Task(Record):
     folder: Folder | None = None
     context: TaskContext | None = None
     continues: UUID | None = None
+    needs: Needs | None = None
     created_at: UtcDatetime
     updated_at: UtcDatetime
     completed_at: UtcDatetime | None = None
@@ -376,6 +412,7 @@ class CreateTask(Record):
     folder: Folder | None = None
     context: TaskContext | None = None
     continues: UUID | None = None
+    needs: Needs | None = None
 
 
 class ModifyTask(Record):
