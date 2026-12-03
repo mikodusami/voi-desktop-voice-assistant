@@ -248,6 +248,7 @@ class Foreground:
         self._menu_lock = asyncio.Lock()
         self._deaf = False
         self._heard_at: float | None = None
+        self._delay: float | None = None
         self._trouble_until = 0.0
         self._session: voice_session.VoiceSession | None = None
         self._waking: asyncio.Task[None] | None = None
@@ -555,6 +556,7 @@ class Foreground:
                 await self._send_jobs(self._line)
             if rounds % 10 == 0:
                 self._blocked = await self._permissions.emergency_engaged()
+                await self._send_emergency(self._line)
             rounds += 1
             self._note_speech(asyncio.get_running_loop().time())
             if self._blocked or not self._wake_enabled or self._deaf:
@@ -569,7 +571,21 @@ class Foreground:
                 muted=session.is_muted if session else self._deaf,
                 wake=self._wake_enabled,
             )
+            self._line.show_voice(
+                session is not None and session.is_connected, self._delay
+            )
             await asyncio.sleep(0.1)
+
+    async def _send_emergency(self, line: companion.Companion) -> None:
+        """Report the red button with facts. Doubt counts as "still running"."""
+        running = 0
+        if self._blocked:
+            try:
+                running = len(await self._store.list_live())
+            except Exception as error:
+                _log.warning("running jobs were not counted: %s", type(error).__name__)
+                running = 1
+        line.show_emergency(self._blocked, running)
 
     def note_commit(self) -> None:
         """Something was saved, so the panel may be out of date."""
@@ -585,8 +601,6 @@ class Foreground:
             jobs = await self._store.list_tasks(limit=5)
             costs: list[str] = [""] * len(jobs)
             if self._book is not None:
-                month = await self._book.month()
-                line.show_money(month.known, month.held, month.limit)
                 by_task = await self._book.of_tasks([job.id for job in jobs])
                 costs = [_cost(by_task.get(job.id)) for job in jobs]
         except Exception as error:
@@ -754,6 +768,10 @@ class Foreground:
             self._show(f"Voi (cut off): {_plain(''.join(self._said))}")
             self._said.clear()
         if isinstance(event, voice_provider.AudioOut):
+            if self._heard_at is not None:
+                # From your last understood words to the first sound of the answer.
+                waited = asyncio.get_running_loop().time() - self._heard_at
+                self._delay = round(waited, 1)
             self._record_answer(len(event.data))
         if event is voice_session.SessionState.CLOSED or isinstance(
             event, voice_provider.Interrupted
