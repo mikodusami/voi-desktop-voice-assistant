@@ -10,6 +10,45 @@ import AVFoundation
 import Foundation
 import Speech
 
+/// The last ten seconds of sound. A fixed piece of memory that is written round and round, so
+/// a whole day of waiting costs no copying.
+struct LastSeconds {
+    private let limit: Int
+    private var bytes: [UInt8]
+    /// How many bytes there have ever been.
+    private(set) var total = 0
+
+    init(limit: Int) {
+        self.limit = limit
+        bytes = [UInt8](repeating: 0, count: limit)
+    }
+
+    mutating func append(_ data: Data) {
+        let news = data.suffix(limit)
+        total += data.count - news.count
+        let place = total % limit
+        let first = min(news.count, limit - place)
+        bytes.replaceSubrange(place..<place + first, with: news.prefix(first))
+        bytes.replaceSubrange(0..<news.count - first, with: news.dropFirst(first))
+        total += news.count
+    }
+
+    /// Everything that is still here from a position on, counted from the beginning of time.
+    func from(_ position: Int) -> Data {
+        let start = min(max(position, total - limit, 0), total)
+        let place = start % limit
+        let count = total - start
+        let first = min(count, limit - place)
+        return Data(bytes[place..<place + first]) + Data(bytes[0..<count - first])
+    }
+
+    /// Forgets the sound too, not only that it is there.
+    mutating func clear() {
+        bytes.withUnsafeMutableBytes { _ = memset_s($0.baseAddress!, $0.count, 0, $0.count) }
+        total = 0
+    }
+}
+
 final class Ears: @unchecked Sendable {
     private let queue = DispatchQueue(label: "voi.ears")
     private let send: ([String: Any]) -> Void
@@ -37,10 +76,8 @@ final class Ears: @unchecked Sendable {
     private var approverHeard = 0.0
     private var lastSpeech: Double?
     /// Recent standby audio, so that words after the phrase are not lost.
-    private var recent = Data()
-    private var recentStart = 0
+    private var recent = LastSeconds(limit: 10 * 32_000)
 
-    private static let recentLimit = 10 * 32_000
     private static let backlogLimit = 10 * 32_000
 
     init(
@@ -78,12 +115,28 @@ final class Ears: @unchecked Sendable {
         }
     }
 
-    /// A locked Mac does not listen for the wake phrase, and its microphone closes.
+    /// A locked Mac listens to nothing at all, not even to a conversation that is going on.
     func setLocked(_ on: Bool) {
         queue.async { [self] in
             locked = on
-            if on { backlog = nil }
+            if on {
+                backlog = nil
+                capturing = false
+            }
             update()
+        }
+    }
+
+    /// The Mac woke up, or the headphones changed. Sound may have stopped without a word, so
+    /// the microphone is opened again if it is wanted.
+    func refresh() {
+        queue.async { [self] in
+            guard source != nil else { return }
+            closeSource()
+            stopRecognising()
+            stopApproving()
+            // macOS needs a moment to sort out the new hardware.
+            queue.asyncAfter(deadline: .now() + 0.5) { self.update(tries: 5) }
         }
     }
 
@@ -91,22 +144,34 @@ final class Ears: @unchecked Sendable {
     /// pipe can never be mistaken for new.
     func setCapture(_ on: Bool, id: Int) {
         queue.async { [self] in
-            capturing = on
-            if on { send(["type": "capturing", "id": id]) }
-            if on, let waiting = backlog { sendAudio(waiting) }
+            let waiting = backlog
+            capturing = on && !locked
             backlog = nil
             update()
+            guard on else { return }
+            // Only a microphone that is really open may be called "capturing".
+            guard capturing, source != nil else {
+                hangUp()
+                return
+            }
+            send(["type": "capturing", "id": id])
+            if let waiting { sendAudio(waiting) }
         }
     }
 
+    /// Asks Python to end the conversation, because nobody can be heard.
+    private func hangUp() {
+        send(["type": "menu", "action": "talk", "on": false])
+    }
+
     /// Makes reality match the wishes: microphone open only if needed, recogniser only in
-    /// standby.
-    private func update() {
+    /// standby. `tries` is how often a microphone that does not open may be tried again.
+    private func update(tries: Int = 0) {
         let waiting = standby && !locked
         let recognising = waiting && !capturing && backlog == nil
         if !recognising { stopRecognising() }
         if waiting || capturing {
-            if source == nil && !openSource() {
+            if source == nil && !openSource(tries: tries) {
                 stopApproving()
                 return
             }
@@ -121,18 +186,29 @@ final class Ears: @unchecked Sendable {
         if recognising && recogniser == nil { startRecognising() }
     }
 
-    private func openSource() -> Bool {
+    private func openSource(tries: Int) -> Bool {
         round += 1
         let mine = round
         let made = makeSource(device)
+        made.onBroken = { [weak self] in self?.refresh() }
         do {
             try made.start { [weak self] buffer in
                 self?.queue.async { self?.received(buffer, round: mine) }
             }
         } catch {
+            made.stop()
+            stopRecognising()
+            if tries > 0 {
+                queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self, self.source == nil else { return }
+                    self.update(tries: tries - 1)
+                }
+                return false
+            }
+            let talking = capturing
             standby = false
             capturing = false
-            stopRecognising()
+            if talking { hangUp() }
             report((error as? Problem)?.text ?? "The microphone could not be opened.")
             return false
         }
@@ -146,7 +222,7 @@ final class Ears: @unchecked Sendable {
         round += 1  // Pieces still on their way are ignored.
         open.stop()
         source = nil
-        recent = Data()
+        recent.clear()
         send(["type": "microphone", "open": false])
     }
 
@@ -155,8 +231,7 @@ final class Ears: @unchecked Sendable {
         let data = Data(bytes: samples[0], count: Int(buffer.frameLength) * 2)
         if let approver {
             approverHeard += Double(buffer.frameLength) / 16_000
-            approver.feed(buffer)
-            if approver.isOld {
+            if !approver.feed(buffer) || approver.isOld {
                 stopApproving()
                 startApproving()
             }
@@ -174,13 +249,7 @@ final class Ears: @unchecked Sendable {
             }
         } else if let recogniser {
             recent.append(data)
-            if recent.count > Self.recentLimit {
-                let extra = recent.count - Self.recentLimit
-                recent = Data(recent.dropFirst(extra))
-                recentStart += extra
-            }
-            recogniser.feed(buffer)
-            if recogniser.isOld {
+            if !recogniser.feed(buffer) || recogniser.isOld {
                 stopRecognising()
                 startRecognising()
             }
@@ -188,8 +257,7 @@ final class Ears: @unchecked Sendable {
     }
 
     private func startRecognising() {
-        recent = Data()
-        recentStart = 0
+        recent.clear()
         recogniser = Recogniser(
             heard: { [weak self] who, words, _ in self?.queue.async { self?.heard(words, from: who) } },
             failed: { [weak self] who, text in
@@ -204,7 +272,9 @@ final class Ears: @unchecked Sendable {
 
     private func startApproving() {
         approverHeard = 0
-        lastSpeech = nil
+        // What was said before this moment is unknown, so it counts as talking until now. The
+        // pause before an answer must lie within what this recogniser has heard.
+        lastSpeech = 0
         approver = Recogniser(
             heard: { [weak self] who, words, isFinal in
                 guard isFinal else { return }
@@ -241,21 +311,36 @@ final class Ears: @unchecked Sendable {
     private func stopRecognising() {
         recogniser?.stop()
         recogniser = nil
-        recent = Data()
+        recent.clear()
     }
 
     private func heard(_ words: [HeardWord], from who: Recogniser) {
         guard recogniser === who, let last = matcher?.find(in: words) else { return }
         // No time given? Then keep only what comes from now on, never what came before.
-        let position = last.end.map { Int($0 * 16_000) * 2 } ?? recentStart + recent.count
-        let skip = min(max(position - recentStart, 0), recent.count)
-        backlog = Data(recent.dropFirst(skip))
+        let position = last.end.map { whole($0 * 16_000) * 2 } ?? recent.total
+        backlog = recent.from(position)
         update()
         send(["type": "wake"])
     }
 
     private func report(_ text: String) {
         send(["type": "problem", "text": text])
+    }
+}
+
+/// A time in seconds, or nil if it is none. Apple's times can be "invalid" or "endless", and
+/// those turn into numbers that are neither small nor big.
+func seconds(_ time: CMTime?) -> Double? {
+    guard let time, time.isNumeric, time.seconds.isFinite, time.seconds >= 0 else { return nil }
+    return time.seconds
+}
+
+/// Splits a piece of text into words. Its times belong to the piece: only the first word is
+/// known to begin then, and only the last one to end then.
+func words(in text: String, from start: Double?, to end: Double?) -> [HeardWord] {
+    let found = text.split(separator: " ")
+    return found.enumerated().map { index, word in
+        HeardWord(text: String(word), end: index == found.count - 1 ? end : nil, start: index == 0 ? start : nil)
     }
 }
 
@@ -269,8 +354,9 @@ final class Recogniser: @unchecked Sendable {
     var isOld: Bool { started.duration(to: .now) > .seconds(600) }
 
     init(heard: @escaping (Recogniser, [HeardWord], Bool) -> Void, failed: @escaping (Recogniser, String) -> Void) {
-        // If recognition falls behind, the oldest audio is dropped.
-        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingNewest(100))
+        // If recognition falls behind, audio is lost, and then its clock is wrong. `feed`
+        // notices, and the recogniser is replaced by a fresh one.
+        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(100))
         self.input = input
         work = Task { [self] in
             do {
@@ -282,8 +368,10 @@ final class Recogniser: @unchecked Sendable {
         }
     }
 
-    func feed(_ buffer: AVAudioPCMBuffer) {
-        input.yield(AnalyzerInput(buffer: buffer))
+    /// Returns false if the sound could not be taken, so that later times would be wrong.
+    func feed(_ buffer: AVAudioPCMBuffer) -> Bool {
+        if case .dropped = input.yield(AnalyzerInput(buffer: buffer)) { return false }
+        return true
     }
 
     func stop() {
@@ -309,10 +397,9 @@ final class Recogniser: @unchecked Sendable {
                 let text = result.text
                 heard(
                     text.runs.flatMap { run in
-                        String(text[run.range].characters).split(separator: " ").map {
-                            HeardWord(
-                                text: String($0), end: run.audioTimeRange?.end.seconds, start: run.audioTimeRange?.start.seconds)
-                        }
+                        words(
+                            in: String(text[run.range].characters), from: seconds(run.audioTimeRange?.start),
+                            to: seconds(run.audioTimeRange?.end))
                     }, result.isFinal)
             }
         } catch {
