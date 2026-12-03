@@ -9,11 +9,19 @@ Requirements: R05, R09, R13.2, R14.2, R16.
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 
 from pydantic import SecretStr
 
@@ -23,6 +31,7 @@ from voi.browser import by_hand, worker
 from voi.conversation import tools
 from voi.execution import changes, documents, file_map, research, steps, suite
 from voi.memory import ledger, state_store
+from voi.memory import notices as memory_notices
 from voi.orchestration import executor, orchestrator
 from voi.runtime import asking, review, supervisor
 from voi.security import credentials, engine, files
@@ -200,6 +209,7 @@ def make_policies(
         )
     }
     processes = supervisor.ProcessSupervisor(store)
+    loader = _report_loader(store, report_folder)
     if helper is not None and asks is not None and hands is not None:
         limits = settings.agents.claude
         policies[worker.EXECUTOR_ID] = executor.ExecutorPolicy(
@@ -249,6 +259,7 @@ def make_policies(
                 prices=settings.models,
                 search_model=settings.research.model,
                 results=report_folder.parent / "results",
+                load_input=loader,
             ),
             max_concurrent=limits.max_concurrent_sessions,
             attempt_timeout_seconds=2 * (limits.attempt_timeout_seconds + 1240),
@@ -276,6 +287,7 @@ def make_policies(
                 book=book,
                 board=board,
                 rungs=settings.models.ladder,
+                load_input=loader,
             ),
             max_concurrent=limits.max_concurrent_sessions,
             # Twice, because a better model may get a second try.
@@ -297,6 +309,7 @@ def make_policies(
                     book=book,
                     board=board,
                     rungs=settings.models.ladder,
+                    load_input=loader,
                 ),
                 max_concurrent=limits.max_concurrent_sessions,
                 # Claude, the tests of what it made and of what was there. Twice.
@@ -305,6 +318,46 @@ def make_policies(
                 counts_as=claude.EXECUTOR_ID,
             )
     return policies
+
+
+def _read_report(report_folder: Path, artifact_path: str) -> str | None:
+    """Read one saved report if it lies inside ``report_folder`` without links."""
+    base = Path(os.path.realpath(report_folder))
+    real = Path(os.path.realpath(artifact_path))
+    if not real.is_relative_to(base) or not real.is_file():
+        return None
+    try:
+        return real.read_text(encoding="utf-8", errors="replace")[: 2 * 1024 * 1024]
+    except OSError:
+        return None
+
+
+def _report_loader(
+    store: state_store.StateStore, report_folder: Path
+) -> Callable[[UUID], Awaitable[tuple[str, str] | None]]:
+    """Return a loader that fetches a completed task's saved report or summary."""
+
+    async def load(task_id: UUID) -> tuple[str, str] | None:
+        try:
+            task = await store.get_task(task_id)
+            attempts = await store.list_attempts(task_id)
+        except state_store.RecordNotFoundError:
+            return None
+        for attempt in reversed(attempts):
+            result = attempt.result
+            if result is None or not result.success:
+                continue
+            for artifact in result.artifacts:
+                text = await asyncio.to_thread(
+                    _read_report, report_folder, artifact.path
+                )
+                if text is not None:
+                    return (task.title, text)
+            if result.summary:
+                return (task.title, f"# {task.title}\n\n{result.summary}\n")
+        return None
+
+    return load
 
 
 @asynccontextmanager
@@ -319,6 +372,7 @@ async def delegation(
     book: ledger.Ledger | None = None,
     hands: by_hand.BrowserDesk | None = None,
     propose: Callable[[str, str], None] | None = None,
+    notices: memory_notices.Notices | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
@@ -344,6 +398,7 @@ async def delegation(
             book,
             hands,
             propose,
+            notices,
         )
     finally:
         guard.cancel()
