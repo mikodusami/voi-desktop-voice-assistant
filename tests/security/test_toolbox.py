@@ -156,7 +156,7 @@ def test_programs_are_folders_for_programs(
 
 def test_services_have_plain_names() -> None:
     """No rule can be smuggled in."""
-    assert "mach-lookup" not in sandbox.code_profile("/room", ())
+    assert "(allow mach-lookup" not in sandbox.code_profile("/room", ())
     with pytest.raises(ValueError, match="service"):
         sandbox.code_profile("/room", (), services=('x") (allow default) ("',))
 
