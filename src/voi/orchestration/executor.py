@@ -77,6 +77,7 @@ class ExecutorPolicy:
         ``None`` for the overall task limit only.
     :ivar attempt_timeout_seconds: Ceiling for one attempt, or ``None`` for the
         task budget only. The smaller of the two applies (ADR-18).
+    :ivar counts_as: Another executor's ID, if both share its ``max_concurrent``.
     :ivar allowance: Cuts every grant for this executor down to what it needs.
     """
 
@@ -84,3 +85,4 @@ class ExecutorPolicy:
     max_concurrent: int | None = None
     attempt_timeout_seconds: float | None = None
     allowance: Allowance | None = None
+    counts_as: str | None = None
