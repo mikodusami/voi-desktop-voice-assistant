@@ -69,9 +69,16 @@ import stat
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 __all__ = [
     "MAX_CONFIG_BYTES",
@@ -533,6 +540,32 @@ class ModelSettings(_SettingsSection):
     voice_image_input: float = Field(default=1.0, ge=0.0, le=1000.0)
     voice_text_output: float = Field(default=4.5, ge=0.0, le=1000.0)
     voice_audio_output: float = Field(default=12.0, ge=0.0, le=1000.0)
+
+    @model_validator(mode="after")
+    def _ladder_is_in_order(self) -> Self:
+        """Refuse a ladder that goes down, or one model with two prices.
+
+        Voi starts at the bottom and may use everything that is not dearer. Both would
+        go wrong quietly otherwise.
+        """
+        prices: dict[str, tuple[float | int | None, ...]] = {}
+        dearest = 0.0
+        for rung in self.ladder:
+            if rung.output < dearest:
+                raise ValueError("the ladder must go from the cheapest to the dearest")
+            dearest = rung.output
+            price = (
+                rung.input,
+                rung.output,
+                rung.cache_write,
+                rung.cache_write_long,
+                rung.cache_read,
+                rung.long_prompt,
+                rung.long_prompt_factor,
+            )
+            if prices.setdefault(rung.model, price) != price:
+                raise ValueError("a model on the ladder has two different prices")
+        return self
 
     @property
     def limit(self) -> float | None:
