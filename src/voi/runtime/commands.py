@@ -17,6 +17,8 @@ from typing import Final, TextIO
 __all__ = ["Keyboard", "until"]
 
 _GLANCE: Final[float] = 0.25
+_LONGEST: Final[int] = 64 * 1024
+"""Nobody types a longer command. Something longer is thrown away up to its end."""
 
 
 class Keyboard:
@@ -31,6 +33,7 @@ class Keyboard:
         self._stream = stream
         self._over = threading.Event()
         self._rest = b""
+        self._skipping = False
 
     def close(self) -> None:
         """No more lines. Can be called from anywhere, also twice."""
@@ -45,18 +48,31 @@ class Keyboard:
         while b"\n" not in self._rest:
             if self._over.is_set():
                 return ""
-            if not select.select([descriptor], [], [], _GLANCE)[0]:
-                continue
             try:
+                if not select.select([descriptor], [], [], _GLANCE)[0]:
+                    continue
                 piece = os.read(descriptor, 4096)
-            except OSError:
+            except (OSError, ValueError):
                 return ""  # The terminal window is gone.
             if not piece:
                 break
-            self._rest += piece
+            self._rest = self._trimmed(self._rest + piece)
         line, newline, self._rest = self._rest.partition(b"\n")
         # An empty line is just Enter. Not even a line break: that is the end.
         return (line + newline).decode("utf-8", "replace")
+
+    def _trimmed(self, text: bytes) -> bytes:
+        """Drop lines that are far too long, also before their end has come."""
+        while True:
+            if self._skipping:
+                if b"\n" not in text:
+                    return b""
+                text = text.partition(b"\n")[2]
+                self._skipping = False
+            end = text.find(b"\n")
+            if (len(text) if end < 0 else end) <= _LONGEST:
+                return text
+            self._skipping = True
 
 
 async def until(over: asyncio.Event) -> AsyncIterator[str]:
