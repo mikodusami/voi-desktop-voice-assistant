@@ -16,6 +16,7 @@ from uuid import UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from voi.browser import by_hand, chrome, gate
 from voi.context import screen
 from voi.core import models
 from voi.execution import file_map
@@ -170,6 +171,51 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
         },
     },
     {
+        "name": "browse_sites",
+        "description": (
+            "Start one background job in Voi's own separate browser, on websites"
+            " that the"
+            " user named or that clearly follow from the request. It reads pages, also"
+            " where the user signed in there by hand, and asks the user on the screen"
+            " before typing or pressing anything. For a general question, use"
+            " research_web instead."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "A few words."},
+                "objective": {
+                    "type": "string",
+                    "description": "The whole job in the user's own terms.",
+                },
+                "sites": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Plain names such as example.com. As few as"
+                    " possible.",
+                },
+                "difficulty": _DIFFICULTY,
+                "wish": _WISH,
+            },
+            "required": ["title", "objective", "sites"],
+        },
+    },
+    {
+        "name": "open_browser_window",
+        "description": (
+            "Open Voi's separate browser on the screen for the user: to sign in to a"
+            " site"
+            " by hand, or to watch or take over a running browser job, which pauses."
+            " Call it only when the user asks."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "site": {"type": "string", "description": "Or leave it out."}
+            },
+        },
+    },
+    {
         "name": "check_task",
         "description": "Get one task's real status and, if it has ended, its result.",
         "parameters": {
@@ -213,6 +259,8 @@ _NEEDS: Final[Mapping[str, str]] = {
     "show_changes": "claude_edit",
     "run_tests": "tests",
     "research_web": "research",
+    "browse_sites": "browser",
+    "open_browser_window": "browser",
 }
 """Which worker a form needs. The others need none."""
 
@@ -222,6 +270,7 @@ _RESULT: Final[Mapping[str, str]] = {
     "claude_edit": "facts_from_voi_then_claudes_own_words",
     "tests": "verdict_from_the_exit_code_then_output",
     "research": "answer_from_the_web_unverified",
+    "browser": "report_from_the_browser_unverified",
 }
 """What a result is called, so that nobody mistakes an opinion for a fact."""
 
@@ -287,6 +336,20 @@ class _Question(_Form):
     question: models.Text
 
 
+class _Browse(_Work):
+    """The details of a browser job."""
+
+    title: models.Title
+    objective: models.Text
+    sites: list[str] = Field(min_length=1, max_length=10)
+
+
+class _Window(_Form):
+    """Which site to show, if any."""
+
+    site: str = Field(default="", max_length=300)
+
+
 class _Which(_Form):
     """Which task is meant."""
 
@@ -316,12 +379,14 @@ class TaskTools:
         workers: frozenset[str] = frozenset(_NEEDS.values()),
         desk: review.Reviewer | None = None,
         book: ledger.Ledger | None = None,
+        hands: by_hand.BrowserDesk | None = None,
     ) -> None:
         """Remember the database, for facts, the orchestrator, for decisions, the map,
         the desk where changes wait for the user, and the household book.
         """
         self._desk = desk
         self._book = book
+        self._hands = hands
         self._store = store
         self._engine = engine
         self._places = places
@@ -353,6 +418,13 @@ class TaskTools:
                             preferred_executor="research",
                         ),
                     )
+                case "browse_sites":
+                    return await self._browse(
+                        call, _Browse.model_validate(call.arguments)
+                    )
+                case "open_browser_window" if self._hands is not None:
+                    wanted_window = _Window.model_validate(call.arguments)
+                    return {"ok": await self._hands.open(wanted_window.site)}
                 case "delegate_to_claude":
                     job = _Delegate.model_validate(call.arguments)
                     return await self._delegate(call, job)
@@ -389,6 +461,17 @@ class TaskTools:
             return {"error": "The details are missing or unusable. Nothing was done."}
         except state_store.RecordNotFoundError:
             return {"error": "There is no such task. Use list_tasks."}
+        except (gate.SiteError, chrome.ChromeError) as error:
+            return {"error": f"Nothing was started: {error}."}
+
+    async def open_browser(self) -> str:
+        """Open Voi's browser for the user's menu, and say what happened."""
+        if self._hands is None:
+            return "Voi's browser needs Google Chrome, and Claude switched on."
+        try:
+            return await self._hands.open()
+        except chrome.ChromeError as error:
+            return f"That did not work: {error}."
 
     async def stop_job(self, task_id: UUID | None) -> orchestrator.CommandResult:
         """Cancel one job, or all of them with ``None``. For the user's own terminal."""
@@ -461,6 +544,21 @@ class TaskTools:
             ),
         )
         return {**answer, "folder": PurePosixPath(entry.path).name}
+
+    async def _browse(self, call: provider.ToolCall, job: _Browse) -> Mapping[str, Any]:
+        """Check the sites' names and ask for a browser job on exactly those."""
+        sites = tuple(dict.fromkeys(gate.clean_site(site) for site in job.sites))
+        answer = await self._send(
+            call,
+            models.CreateTask(
+                title=job.title,
+                objective=job.objective,
+                sites=sites,
+                needs=job.needs,
+                preferred_executor="browser",
+            ),
+        )
+        return {**answer, "sites": list(sites)}
 
     async def _changes_of(self, task_id: UUID) -> UUID | None:
         """Return the newest change set of a job. It has the ID of its attempt."""
