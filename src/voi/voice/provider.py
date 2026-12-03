@@ -134,6 +134,10 @@ class VoiceConnection(Protocol):
         """Tell the model the mic is closed for now, so it stops waiting for more."""
         ...
 
+    async def send_picture(self, jpeg: bytes) -> None:
+        """Show the model one picture."""
+        ...
+
     async def send_tool_response(
         self, call: ToolCall, response: Mapping[str, Any]
     ) -> None:
