@@ -390,6 +390,23 @@ class TaskTools:
         except state_store.RecordNotFoundError:
             return {"error": "There is no such task. Use list_tasks."}
 
+    async def stop_job(self, task_id: UUID | None) -> orchestrator.CommandResult:
+        """Cancel one job, or all of them with ``None``. For the user's own terminal."""
+        payload: models.CommandPayload = (
+            models.CancelAllTasks()
+            if task_id is None
+            else models.CancelTask(task_id=task_id)
+        )
+        return await self._engine.handle(
+            models.Command(
+                id=uuid4(),
+                correlation_id=self._run,
+                source=models.CommandSource.CLI,
+                payload=payload,
+                created_at=datetime.now(UTC),
+            )
+        )
+
     async def _delegate(
         self, call: provider.ToolCall, job: _Delegate
     ) -> Mapping[str, Any]:
