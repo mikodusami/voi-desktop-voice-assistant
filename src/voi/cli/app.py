@@ -12,6 +12,8 @@ Who answers what:
 - ``claude-on`` and ``claude-off``: let Claude out of its box, or put it back.
 - ``wake-on`` and ``wake-off``: "Hey Voi", or a bit of peace.
 - ``places``: where Voi may look for your files.
+- ``changes``, ``apply``, ``discard``, ``undo`` and ``auto-apply``: what Claude wants to
+  change. They live next door, in ``change_commands.py``.
 - ``start``: the actual talking.
 
 If a command is not finished, it is not here. No fake buttons.
@@ -41,7 +43,7 @@ import typer
 from voi import config
 from voi.audio import backend
 from voi.audio import mic_check as audio_mic_check
-from voi.cli import diagnostics, settings_file
+from voi.cli import change_commands, diagnostics, settings_file
 from voi.memory import database, state_store
 from voi.security import credentials, engine, files
 
@@ -69,6 +71,8 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 """The switchboard. Typer turns the functions below into terminal commands."""
+
+change_commands.register(app)
 
 
 @app.command()
@@ -327,7 +331,10 @@ def _ask_about_places() -> tuple[str, ...]:
     typer.echo("It can look, not change. Matching names and files you ask about go to")
     typer.echo("Google. If you ask for work on a project, Claude gets a copy of that")
     typer.echo("one folder, which goes to Anthropic and is billed to your API key.")
-    typer.echo("Known secret files are left out.")
+    typer.echo(
+        "Known secret files are left out. Changes to the copy reach your project"
+    )
+    typer.echo("only when you approve them.")
     try:
         answer = typer.prompt(
             "Press Enter for yes, type n for no, or type folders with commas between",
@@ -504,6 +511,7 @@ def start(
         location = database.default_database_path(Path.home())
         store = await state_store.StateStore.open(location)
         keeper: list[engine.PermissionEngine] = []
+        desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
         policies = delegation.make_policies(
             store,
             lambda: keeper[0],
@@ -512,6 +520,8 @@ def start(
             key,
             bool(allowed.places),
             location.parent / "reports",
+            desk,
+            changed,
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
@@ -527,6 +537,7 @@ def start(
                         policies,
                         allowed,
                         usual[0] if usual else None,
+                        desk,
                     )
                 )
                 bus = event_bus.EventBus(store.events_after)
@@ -569,8 +580,10 @@ def start(
                                 lambda action, on: (
                                     stage.menu(action, on) if stage else None
                                 ),
+                                desk.hear,
                             )
                         )
+                        desk.window = line
                         await runtime_wake.start_app(bundle, socket)
                         offered += (
                             runtime_foreground.PANEL_TOOL,
@@ -590,7 +603,7 @@ def start(
                                 f'Say "{settings.audio.wake_word}" or press Enter.'
                             )
                     except (runtime_wake.WakeError, companion.CompanionError) as error:
-                        line = None
+                        line = desk.window = None
                         typer.echo(
                             f"No pill, panel or wake phrase. Enter works: {error}"
                         )
@@ -618,6 +631,7 @@ def start(
                     wake_enabled=waking,
                     looking=looking,
                     seeing=seeing,
+                    desk=desk,
                     save_wake=lambda on: settings_file.save_setting(
                         config.default_config_path(Path.home()),
                         "audio",
