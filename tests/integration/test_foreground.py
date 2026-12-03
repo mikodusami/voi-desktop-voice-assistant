@@ -303,6 +303,11 @@ class PillBoard:
         self.panel: list[bool] = []
         self.there = True
         self.vitals: dict[str, Any] | None = None
+        self.status: dict[str, bool] = {}
+
+    def show_status(self, **status: bool) -> None:
+        """Remember what the menu shows."""
+        self.status = status
 
     async def ask_vitals(self) -> dict[str, Any] | None:
         """Return the pretend measurements."""
@@ -524,3 +529,58 @@ async def test_traffic_is_not_called_internet_speed() -> None:
     text = str(foreground.VITALS_TOOL["description"])
     assert "NOT how fast the internet connection is" in text
     assert "not a temperature" in text
+
+
+async def test_menu_talks_and_mutes(store: state_store.StateStore) -> None:
+    """Wishes, not switches: asking twice for the same thing does it once."""
+    async with desk_with_pill(store) as (d, board):
+        d.app.menu("talk", True)
+        d.app.menu("talk", True)
+        await d.saw("[connected]")
+        await eventually(lambda: board.status.get("talking") is True)
+        d.app.menu("mute", True)
+        d.app.menu("mute", True)
+        await eventually(lambda: board.status["muted"])
+        assert d.audio.push is None
+        d.app.menu("mute", False)
+        await eventually(lambda: not board.status["muted"])
+        d.app.menu("talk", False)
+        await d.saw("Conversation over")
+        await eventually(lambda: not board.status["talking"])
+        assert len(d.provider.connections) == 1
+        d.app.menu("mute", True)  # Now it means "Hey Voi".
+        await eventually(lambda: board.standby is False)
+        assert board.status["muted"]
+
+
+async def test_menu_switches_wake_listening(store: state_store.StateStore) -> None:
+    """It works at once, is remembered, and says so if it could not be."""
+    async with desk_with_pill(store) as (d, board):
+        saved: list[bool] = []
+        d.app._save_wake = saved.append
+        d.app.menu("wake", False)
+        await eventually(lambda: board.standby is False)
+        d.app.menu("wake", False)
+        await eventually(lambda: saved == [False])
+        assert not d.app.wake_enabled
+
+        def broken(_on: bool) -> None:
+            """Fail as a read-only disk would."""
+            raise OSError("disk")
+
+        d.app._save_wake = broken
+        d.app.menu("wake", True)
+        await d.saw("not saved for next time")
+        await eventually(lambda: board.standby is True)
+
+
+async def test_menu_respects_the_emergency_stop(store: state_store.StateStore) -> None:
+    """A click is not a way around it."""
+    async with desk_with_pill(store) as (d, board):
+        await d.permissions.engage_emergency()
+        d.app.menu("talk", True)
+        await d.saw("Emergency stop is active")
+        d.app.menu("wake", False)
+        d.app.menu("wake", True)
+        await eventually(lambda: board.standby is False)
+        assert d.provider.connections == []
