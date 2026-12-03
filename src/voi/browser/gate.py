@@ -28,7 +28,12 @@ _LOCAL_ENDINGS: Final[tuple[str, ...]] = (
     *(".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet"),
     *(".arpa", ".test", ".invalid", ".onion"),
 )
+_NAT64: Final = ipaddress.ip_network("64:ff9b::/96")
+_NEVER: Final = tuple(
+    ipaddress.ip_network(n) for n in ("64:ff9b:1::/48", "::ffff:0:0/96", "::/96")
+)
 _MAX_HEAD: Final[int] = 16 * 1024
+_LINGER: Final[float] = 60.0
 _MOST: Final[int] = 200
 _SECONDS: Final[float] = 15.0
 
@@ -81,10 +86,16 @@ def _is_public(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(number, ipaddress.IPv6Address):
+        if number in _NAT64:
+            # A network that only speaks IPv6 wraps IPv4 addresses like this. Judge
+            # the address inside, so that 64:ff9b::192.168.1.1 is your router again.
+            return _is_public(str(ipaddress.IPv4Address(int(number) & 0xFFFFFFFF)))
         inner = number.ipv4_mapped or number.sixtofour
         if inner is not None or number.teredo is not None:
             return False
-    return number.is_global and not number.is_multicast
+        if any(number in network for network in _NEVER):
+            return False
+    return number.is_global and not number.is_reserved and not number.is_multicast
 
 
 class Gate:
@@ -173,7 +184,11 @@ class Gate:
         if len(words) != 3 or words[0] != "CONNECT":
             return None
         host, _, port = words[1].rpartition(":")
-        if port != "443" or site_of(host, self._allowed) is None:
+        host = host.casefold()
+        # Only plain names. A hidden zero byte would cut the name short further down,
+        # so "bad.com\0.example.com" would pass the list and reach bad.com.
+        plain = _HOST.fullmatch(host) is not None
+        if port != "443" or not plain or site_of(host, self._allowed) is None:
             if len(self.refused) < _MOST:
                 self.refused["".join(c for c in host if c.isalnum() or c in ".-")] += 1
             return None
@@ -203,20 +218,28 @@ async def _both_ways(
     incoming: asyncio.StreamReader,
     outgoing: asyncio.StreamWriter,
 ) -> None:
-    """Pass bytes in both directions until one side is done. They are encrypted."""
+    """Pass bytes in both directions until both sides are done. They are encrypted.
+
+    When one side stops sending, the other is told so and may still finish its answer,
+    for up to a minute.
+    """
 
     async def pass_on(source: asyncio.StreamReader, to: asyncio.StreamWriter) -> None:
-        """Pass bytes one way."""
+        """Pass bytes one way, then say that this way is finished."""
         while piece := await source.read(65_536):
             to.write(piece)
             await to.drain()
+        if to.can_write_eof():
+            to.write_eof()
 
     ways = [
         asyncio.ensure_future(pass_on(reader, outgoing)),
         asyncio.ensure_future(pass_on(incoming, writer)),
     ]
     try:
-        await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+        done, rest = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
+        if rest and all(way.exception() is None for way in done):
+            await asyncio.wait(rest, timeout=_LINGER)
     finally:
         for way in ways:
             way.cancel()
