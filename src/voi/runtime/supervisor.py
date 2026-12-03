@@ -69,6 +69,8 @@ _FORBIDDEN: Final[frozenset[str]] = frozenset(
 """Shells and privilege tools, which no template may run (R13.3)."""
 
 _SEARCH_PATH: Final[str] = "/usr/bin:/bin:/usr/sbin:/sbin"
+_UNKNOWN: Final[str] = "unknown"
+"""The start of a process that was over, or unreadable, before it could be noted."""
 
 _log = logging.getLogger(__name__)
 
@@ -537,13 +539,15 @@ class ProcessSupervisor:
         :returns: Whether it has verifiably ended.
         """
         start = process_start(record.pid)
-        if start == record.start_identity:
+        known = record.start_identity != _UNKNOWN
+        if known and start == record.start_identity:
             return await self._stop_group(record.pid)
-        if start is not None:
+        if known and start is not None:
             # The PID was reused, which needs the old group to be gone too.
             return True
-        # The leader is gone. Members, if any, cannot be proved to be ours, so
-        # they are reported and never signalled.
+        # The leader is gone, or it was never known which process it was, so a live
+        # one with that number may or may not be ours. Either way nothing is
+        # signalled, and it counts as ended only if its group is empty.
         return _group_is_empty(record.pid)
 
     async def _record(
@@ -560,7 +564,7 @@ class ProcessSupervisor:
             id=uuid4(),
             attempt_id=context.attempt_id,
             pid=pid,
-            start_identity=identity or "unknown",
+            start_identity=identity or _UNKNOWN,
             started_at=self._clock(),
         )
         async with self._store.transaction("supervisor", uuid4()) as tx:
