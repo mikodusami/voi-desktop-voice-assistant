@@ -115,9 +115,13 @@ func serve(_ path: String) {
                 let jobs = (message["jobs"] as? [[String: Any]] ?? []).prefix(5).map {
                     Job(
                         title: $0["title"] as? String ?? "", status: $0["status"] as? String ?? "",
-                        since: Date(timeIntervalSince1970: $0["since"] as? Double ?? 0))
+                        since: Date(timeIntervalSince1970: $0["since"] as? Double ?? 0), cost: $0["cost"] as? String ?? "")
                 }
                 DispatchQueue.main.async { dashboard.model.jobs = jobs }
+            case "money":
+                let money = Money(
+                    known: message["known"] as? Double ?? 0, held: message["held"] as? Double ?? 0, limit: message["limit"] as? Double)
+                DispatchQueue.main.async { dashboard.model.money = money }
             case "status":
                 let talking = message["talking"] as? Bool ?? false
                 let muted = message["muted"] as? Bool ?? false
@@ -352,6 +356,8 @@ func selfTest() -> Never {
     check(percent(nil) == "n/a" && size(nil) == "n/a", "unknown stays unknown")
     check(size(999) == "999 B" && size(2_400_000) == "2.4 MB" && size(994e9) == "994 GB", "sizes")
     check(duration(59) == "59s" && duration(3661) == "1h 1m" && duration(-5) == "0s", "durations")
+    check(Money(known: 5, held: 5, limit: 20).share == 0.5 && Money(known: 1, held: 0, limit: nil).share == nil, "money")
+    check(Money(known: 0, held: 0, limit: 0).share == 1, "a limit of nothing")
     check(heat(.nominal).word == "Normal" && heat(.critical).alarm == .critical, "heat words")
     check(alarm(0.84) == .none && alarm(0.85) == .warning && alarm(0.95) == .critical && alarm(nil) == .none, "alarms")
     check(wifiQuality(nil).level == 0 && wifiQuality(-50).level == 4 && wifiQuality(-90).level == 1, "signal")
@@ -488,9 +494,10 @@ func sampleDashboard(trouble: Bool = false) -> DashboardModel {
         model.take(vitals)
     }
     model.jobs = [
-        Job(title: "Login bug after a password reset in the shop project", status: "running", since: Date() - 130),
+        Job(title: "Login bug after a password reset in the shop project", status: "running", since: Date() - 130, cost: "about $0.12"),
         Job(title: "Docs", status: "completed", since: Date() - 4000),
     ]
+    model.money = Money(known: trouble ? 18.4 : 3.27, held: trouble ? 1 : 0, limit: 20)
     model.voice = trouble ? nil : .listening
     return model
 }
