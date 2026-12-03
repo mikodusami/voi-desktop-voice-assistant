@@ -8,6 +8,8 @@ holds a project's own tests (``agents/sandbox.py``), with less room behind it.
 Requirements: R07.2, R13.2, R13.3, R20.1, R20.5; ADR-49.
 """
 
+import contextlib
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -18,7 +20,7 @@ from voi.runtime import supervisor
 from voi.security import files
 from voi.security import models as security_models
 
-__all__ = ["CLOSED", "TOOL", "offline", "programs", "run", "search_path"]
+__all__ = ["CLOSED", "TOOL", "closed", "offline", "programs", "run", "search_path"]
 
 TOOL: Final[str] = "room.run"
 """The tool name a grant must allow."""
@@ -33,6 +35,14 @@ _MAC: Final[tuple[str, ...]] = (
     "/Library/Developer",
     "/Applications/Xcode.app/Contents/Developer",
 )
+_CONDA: Final[tuple[str, ...]] = (
+    "miniconda3",
+    "miniforge3",
+    "anaconda3",
+    "opt/anaconda3",
+    "opt/miniconda3",
+)
+"""Where Conda is usually installed, inside the home folder."""
 _HOME: Final[tuple[str, ...]] = (
     ".local/share/uv/python",
     ".local/share/mise/installs",
@@ -52,11 +62,7 @@ _HOME: Final[tuple[str, ...]] = (
     "go/pkg/mod",
     ".deno/bin",
     ".bun/bin",
-    "miniconda3",
-    "miniforge3",
-    "anaconda3",
-    "opt/anaconda3",
-    "opt/miniconda3",
+    *_CONDA,
 )
 """Where programs live, for the whole Mac and inside the home folder. No settings, no
 keys: ``.cargo/credentials``, for example, is not below any of them."""
@@ -66,8 +72,20 @@ CLOSED: Final[tuple[str, ...]] = (
     "/opt/homebrew/etc",
     "/usr/local/var",
     "/usr/local/etc",
+    "/opt/local/var",
+    "/opt/local/etc",
 )
 """Databases and settings of installed services. Those are data, not programs."""
+
+_CONDA_SECRETS: Final[tuple[str, ...]] = (
+    ".condarc",
+    "condarc.d",
+    "etc/conda",
+    ".netrc",
+)
+"""Inside a Conda folder: its settings, which can hold keys for private channels, and
+the scripts that run when an environment starts, where people often put their keys."""
+_MOST_ENVIRONMENTS: Final[int] = 200
 
 _SECONDS: Final[float] = 600.0
 _OUTPUT: Final[int] = 400_000
@@ -87,6 +105,38 @@ def programs() -> tuple[str, ...]:
             if place != "/" and not Path(inside).is_relative_to(place)
         )
     )
+
+
+def closed() -> tuple[str, ...]:
+    """Return what stays shut, although it is inside a folder with programs.
+
+    That is ``CLOSED``, and the places in every Conda folder and environment where
+    settings and keys are kept. Conda folders hold whole environments, so they are
+    opened as a whole, and these are taken out again. All paths are real.
+    """
+    home = Path.home()
+    shut = list(CLOSED)
+    for name in _CONDA:
+        root = home / name
+        if not root.is_dir():
+            continue
+        places = [root]
+        with contextlib.suppress(OSError):
+            places += sorted(
+                place
+                for place in (root / "envs").iterdir()
+                if place.name.replace("-", "")
+                .replace(".", "")
+                .replace("_", "")
+                .isalnum()
+            )[:_MOST_ENVIRONMENTS]
+        shut += [
+            files.true_path(str(place / spot))
+            for place in places
+            for spot in _CONDA_SECRETS
+            if os.path.lexists(place / spot)
+        ]
+    return tuple(dict.fromkeys(shut))
 
 
 def search_path(work: str) -> str:
@@ -112,15 +162,21 @@ async def run(
     reads: Sequence[str] = (),
     seconds: float = _SECONDS,
     services: Sequence[str] = (),
+    installed: bool = True,
 ) -> supervisor.ProcessOutcome:
     """Run one command behind the wall. Ask the permission engine first.
 
     It may write to ``work`` and ``scratch``, read those, installed programs and
     ``reads``, and reach nothing else. ``services`` of macOS are for Voi's own document
-    reader only. All paths must be real.
+    reader only. Without ``installed``, the installed programs stay shut too; Voi's own
+    readers need none of them. All paths must be real.
     """
     wall = sandbox.code_profile(
-        work, (*programs(), *reads), also=(scratch,), never=CLOSED, services=services
+        work,
+        (*(programs() if installed else ()), *reads),
+        also=(scratch,),
+        never=closed(),
+        services=services,
     )
     return await processes.run(
         supervisor.CommandTemplate(
