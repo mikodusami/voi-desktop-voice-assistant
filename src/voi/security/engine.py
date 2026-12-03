@@ -118,6 +118,7 @@ class PermissionEngine:
         task_id: UUID,
         folder: str | None = None,
         allowance: Allowance | None = None,
+        sites: Sequence[str] = (),
     ) -> Grant:
         """Build the grant for a new task from the configured template.
 
@@ -127,9 +128,16 @@ class PermissionEngine:
 
         ``allowance`` cuts it down further, to what this kind of job needs. With one and
         without a folder, the task may read nothing.
+
+        ``sites`` are the public sites of a browser job. They go into the grant one by
+        one, and only if both the template and the allowance know about browsing.
         """
         now = self._clock()
         authority = dict(self._template)
+        if sites and not (
+            self._template.any_site and allowance is not None and allowance.any_site
+        ):
+            raise ValueError("this kind of job may not open websites")
         if folder is not None:
             if not _within((folder,), self._template.readable_paths):
                 raise ValueError("the folder is outside the allowed places")
@@ -143,7 +151,8 @@ class PermissionEngine:
                 raise ValueError("this kind of job is not allowed")
             authority |= {
                 "allowed_tools": allowance.tools,
-                "allowed_domains": allowance.domains,
+                "allowed_domains": (*allowance.domains, *sites),
+                "any_site": False,
                 "maximum_risk": allowance.risk,
                 "writable_paths": (),
                 "readable_paths": () if folder is None else (folder,),
