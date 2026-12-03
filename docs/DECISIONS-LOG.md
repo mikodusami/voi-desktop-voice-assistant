@@ -1885,6 +1885,34 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; R07, R08, R12, R13.
 
+### D-060: Running tests and web research built
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:19:15Z (`date -u`)
+- **Task/step:** T09 part 2, branch `feat/t09-tests-research`
+- **Status:** Approved in advance (D-058 item 3), built as designed in D-059. Final approval
+  Pending.
+- **Decision:**
+  1. `execution/suite.py`, `execution/research.py` and `execution/reports.py`, with
+     `run_tests` and `research_web` for the conversation.
+  2. `GrantTemplate` authority is cut down per executor (`Allowance`).
+  3. The instruction has one page per worker that is available, and says what is not.
+  4. A test run is announced with its verdict, not with "is done".
+- **Evidence:** 1176 tests pass, 98% coverage. A hostile test suite, run by the real
+  sandbox, tried 18 attacks on files, network, processes, the Keychain and other apps. All
+  failed, and its own usability checks passed. A real npm project ran.
+- **Finding:** `osascript` returned the name "Finder" from inside the sandbox. A request
+  that needs a message to Finder failed (-1728), so it was answered locally. Messages to
+  other apps are now denied explicitly, and six programs that make others act cannot
+  start.
+- **Not verified:** a real search (billed, D-050), a spoken request for either, real
+  projects of the developer, and F4.
+- **Affected files:** `src/voi/execution/`, `src/voi/agents/`, `src/voi/conversation/tools.py`,
+  `src/voi/runtime/`, `src/voi/security/`, `src/voi/orchestration/`,
+  `src/voi/notifications/announcer.py`, `src/voi/config.py`, `src/voi/cli/app.py`,
+  `src/voi/voice/`, `tests/`, `docs/`, `README.md`, `.claude/specs/voi-mvp/tasks.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** D-059; test output.
+
 ---
 
 ## Open items
