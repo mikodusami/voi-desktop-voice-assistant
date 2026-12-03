@@ -29,14 +29,21 @@ from voi.audio import backend, mic_check
 from voi.context import screen
 from voi.conversation import file_tools, tools
 from voi.ipc import companion
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.notifications import announcer as notifications
 from voi.runtime import review
 from voi.security import engine
 from voi.voice import provider as voice_provider
 from voi.voice import session as voice_session
 
-__all__ = ["PANEL_TOOL", "TOOLS", "VITALS_TOOL", "Foreground", "load_instruction"]
+__all__ = [
+    "PANEL_TOOL",
+    "SPENDING_TOOL",
+    "TOOLS",
+    "VITALS_TOOL",
+    "Foreground",
+    "load_instruction",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -53,6 +60,16 @@ TOOLS: Final[tuple[Mapping[str, Any], ...]] = (
     },
 )
 """Everything Gemini may ask for. Short list, on purpose. Neither changes a task."""
+
+SPENDING_TOOL: Final[Mapping[str, Any]] = {
+    "name": "check_spending",
+    "description": (
+        "Tell how much Voi's work has cost this month, as an estimate in dollars, and"
+        " what is left of the user's limit. You cannot change the limit."
+    ),
+    "parameters": {"type": "object", "properties": {}},
+}
+"""Offered when there is a household book."""
 
 PANEL_TOOL: Final[Mapping[str, Any]] = {
     "name": "show_computer_panel",
@@ -141,6 +158,9 @@ class Foreground:
         save_wake: Callable[[bool], None] = lambda _on: None,
         seeing: screen.ScreenTools | None = None,
         desk: review.Reviewer | None = None,
+        book: ledger.Ledger | None = None,
+        voice_price: Callable[[voice_provider.TokensUsed], float] = lambda _used: 0.0,
+        voice_model: str = "",
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -164,6 +184,9 @@ class Foreground:
         - ``save_wake``: remembers the wake listening switch for next time.
         - ``seeing``: finds out what is in front of the user, through the Swift app.
         - ``desk``: where the user reviews and approves Claude's changes.
+        - ``book``: where costs are written down.
+        - ``voice_price``: what a stretch of conversation costs, roughly.
+        - ``voice_model``: the name of the model that talks, for the book.
         """
         self._store = store
         self._provider = provider
@@ -181,6 +204,11 @@ class Foreground:
         self._save_wake = save_wake
         self._seeing = seeing
         self._desk = desk
+        self._book = book
+        self._voice_price = voice_price
+        self._voice_model = voice_model
+        self._voice_cost = 0.0
+        self._voice_tokens = 0
         # When Voi was heard lately: start and end of each stretch.
         self._speech: deque[list[float]] = deque(maxlen=50)
         if desk is not None:
@@ -338,8 +366,20 @@ class Foreground:
         finally:
             listener.cancel()
             self._session = None
+            await self._write_down()
             if self._announcer is not None:
                 self._announcer.release()
+
+    async def _write_down(self) -> None:
+        """Put the conversation's estimated cost in the book. Never stops anything."""
+        tokens, cost = self._voice_tokens, self._voice_cost
+        self._voice_tokens, self._voice_cost = 0, 0.0
+        if self._book is None or tokens == 0:
+            return
+        try:
+            await self._book.record("conversation", (self._voice_model,), tokens, cost)
+        except Exception as error:
+            _log.warning("a cost was not written down: %s", type(error).__name__)
 
     async def _warn_if_silent(self, session: voice_session.VoiceSession) -> None:
         """Hello? Is this thing on?
@@ -440,6 +480,11 @@ class Foreground:
         """
         try:
             jobs = await self._store.list_tasks(limit=5)
+            costs: list[str] = [""] * len(jobs)
+            if self._book is not None:
+                month = await self._book.month()
+                line.show_money(month.known, month.held, month.limit)
+                costs = [_cost(await self._book.of_task(job.id)) for job in jobs]
         except Exception as error:
             _log.warning("the job list was not read: %s", type(error).__name__)
             return
@@ -449,8 +494,9 @@ class Foreground:
                     "title": job.title,
                     "status": job.status.value,
                     "since": job.updated_at.timestamp(),
+                    "cost": cost,
                 }
-                for job in jobs
+                for job, cost in zip(jobs, costs, strict=True)
             ]
         )
 
@@ -517,6 +563,8 @@ class Foreground:
             case "check_computer" if self._line is not None:
                 vitals = await self._line.ask_vitals()
                 return vitals or {"error": "The computer could not be measured now."}
+            case "check_spending" if self._book is not None:
+                return await self._spending(self._book)
             case "list_tasks":
                 tasks = await self._store.list_tasks(limit=20)
                 return {
@@ -535,6 +583,23 @@ class Foreground:
                 return {"ok": True}
             case _:
                 return {"error": "There is no such function."}
+
+    async def _spending(self, book: ledger.Ledger) -> Mapping[str, Any]:
+        """Return this month's numbers, called what they are: estimates."""
+        try:
+            month = await book.month()
+        except Exception as error:
+            _log.warning("the costs were not read: %s", type(error).__name__)
+            return {"error": "The costs cannot be read now."}
+        return {
+            "this_month_estimated_usd": round(month.known, 2),
+            "held_for_running_or_unknown_usd": round(month.held, 2),
+            "monthly_limit_usd": "off" if month.limit is None else month.limit,
+            "left_for_background_jobs_usd": (
+                "no limit" if month.left is None else round(month.left, 2)
+            ),
+            "note": "An estimate, not a bill. voi spending-limit changes the limit.",
+        }
 
     async def _leave(self, session: voice_session.VoiceSession) -> None:
         """Hang up once the goodbye has been said. We are not animals.
@@ -575,6 +640,9 @@ class Foreground:
         match event:
             case voice_session.SessionState():
                 self._show(f"[{event.value}]")
+            case voice_provider.TokensUsed():
+                self._voice_tokens += sum(vars(event).values())
+                self._voice_cost += self._voice_price(event)
             case voice_provider.InputText():
                 self._heard_at = asyncio.get_running_loop().time()
                 self._show(f"You: {event.text.strip()}")
@@ -585,6 +653,13 @@ class Foreground:
                 self._said.clear()
             case _:
                 pass
+
+
+def _cost(spent: ledger.Entry | None) -> str:
+    """Return a job's cost for the panel: an estimate, unknown, or nothing to say."""
+    if spent is None or not spent.models:
+        return ""
+    return "cost unknown" if spent.cost is None else f"about ${spent.cost:.2f}"
 
 
 async def typed_commands(read: Callable[[], str]) -> AsyncIterator[str]:
