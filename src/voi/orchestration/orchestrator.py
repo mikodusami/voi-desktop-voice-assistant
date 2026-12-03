@@ -63,7 +63,7 @@ from voi.memory.state_store import (
 from voi.orchestration.executor import CancellationToken, ExecutorPolicy
 from voi.security.engine import PermissionEngine
 
-__all__ = ["CommandResult", "Orchestrator"]
+__all__ = ["CommandResult", "Orchestrator", "cancel_task", "cancel_unfinished"]
 
 _log = logging.getLogger(__name__)
 
@@ -132,6 +132,52 @@ def _refuse(reason: str, task: Task | None = None) -> CommandResult:
 def _accept(task: Task) -> CommandResult:
     """Return an acceptance that reports ``task``."""
     return CommandResult(accepted=True, task_id=task.id, status=task.status)
+
+
+async def cancel_task(tx: Transaction, task: Task) -> CommandResult:
+    """Cancel a task, or start cancelling it if an execution may be alive.
+
+    :param tx: The command's transaction.
+    :param task: The stored task.
+    :returns: The answer.
+    """
+    if task.status not in _UNFINISHED:
+        return _refuse(f"the task is already {task.status}", task)
+    if task.status is TaskStatus.CANCELLING:
+        if task.redirect_pending:
+            task = await tx.update_task(task, redirect_pending=False)
+        return _accept(task)
+    if task.active_attempt_id is not None:
+        if task.status is TaskStatus.INTERRUPTED:
+            return _refuse("its execution has not been verified as stopped", task)
+        return _accept(await tx.update_task(task, status=TaskStatus.CANCELLING))
+    if task.status is not TaskStatus.QUEUED:
+        task = await tx.update_task(task, status=TaskStatus.QUEUED)
+    return _accept(await tx.update_task(task, status=TaskStatus.CANCELLED))
+
+
+async def cancel_unfinished(tx: Transaction) -> CommandResult:
+    """Cancel every unfinished task in one transaction.
+
+    :param tx: The command's transaction.
+    :returns: An acceptance listing the tasks that were changed. It is
+        refused, with the same list, if an unverified execution remains.
+    """
+    affected: list[UUID] = []
+    unverified = False
+    for task in await tx.list_unfinished():
+        result = await cancel_task(tx, task)
+        if result.accepted:
+            affected.append(task.id)
+        else:
+            unverified = True
+    return CommandResult(
+        accepted=not unverified,
+        reason="some executions have not been verified as stopped"
+        if unverified
+        else None,
+        affected=tuple(affected),
+    )
 
 
 class Orchestrator:
@@ -254,7 +300,7 @@ class Orchestrator:
         async with self._store.transaction("orchestrator", uuid4()) as tx:
             task = await tx.get_task(task_id)
             await self._permissions.revoke_grant(tx, task)
-            result = await self._cancel(tx, task)
+            result = await cancel_task(tx, task)
         await self._signal_cancelling()
         await self._pump()
         return result
@@ -272,7 +318,7 @@ class Orchestrator:
         try:
             await self._permissions.engage_emergency()
             async with self._store.transaction("emergency", uuid4()) as tx:
-                await self._cancel_all(tx)
+                await cancel_unfinished(tx)
         except Exception as error:
             _log.error("emergency stop not recorded: %s", type(error).__name__)
         finally:
@@ -356,7 +402,7 @@ class Orchestrator:
                     result = await self._on_task(
                         transaction,
                         payload.task_id,
-                        lambda task: self._cancel(transaction, task),
+                        lambda task: cancel_task(transaction, task),
                     )
                 case RetryTask():
                     result = await self._on_task(
@@ -365,7 +411,7 @@ class Orchestrator:
                         lambda task: self._retry(transaction, task),
                     )
                 case CancelAllTasks():
-                    result = await self._cancel_all(transaction)
+                    result = await cancel_unfinished(transaction)
             return result.model_dump(mode="json")
 
         outcome = await self._store.execute(command, apply)
@@ -469,50 +515,6 @@ class Orchestrator:
                 return _refuse(reason, task)
             changes["status"] = TaskStatus.QUEUED
         return _accept(await tx.update_task(task, **changes))
-
-    async def _cancel(self, tx: Transaction, task: Task) -> CommandResult:
-        """Cancel a task, or start cancelling it if an execution may be alive.
-
-        :param tx: The command's transaction.
-        :param task: The stored task.
-        :returns: The answer.
-        """
-        if task.status not in _UNFINISHED:
-            return _refuse(f"the task is already {task.status}", task)
-        if task.status is TaskStatus.CANCELLING:
-            if task.redirect_pending:
-                task = await tx.update_task(task, redirect_pending=False)
-            return _accept(task)
-        if task.active_attempt_id is not None:
-            if task.status is TaskStatus.INTERRUPTED:
-                return _refuse("its execution has not been verified as stopped", task)
-            return _accept(await tx.update_task(task, status=TaskStatus.CANCELLING))
-        if task.status is not TaskStatus.QUEUED:
-            task = await tx.update_task(task, status=TaskStatus.QUEUED)
-        return _accept(await tx.update_task(task, status=TaskStatus.CANCELLED))
-
-    async def _cancel_all(self, tx: Transaction) -> CommandResult:
-        """Cancel every unfinished task in one transaction.
-
-        :param tx: The command's transaction.
-        :returns: An acceptance listing the tasks that were changed. It is
-            refused, with the same list, if an unverified execution remains.
-        """
-        affected: list[UUID] = []
-        unverified = False
-        for task in await tx.list_unfinished():
-            result = await self._cancel(tx, task)
-            if result.accepted:
-                affected.append(task.id)
-            else:
-                unverified = True
-        return CommandResult(
-            accepted=not unverified,
-            reason="some executions have not been verified as stopped"
-            if unverified
-            else None,
-            affected=tuple(affected),
-        )
 
     async def _retry(self, tx: Transaction, task: Task) -> CommandResult:
         """Queue a failed or interrupted task again at the user's request.
