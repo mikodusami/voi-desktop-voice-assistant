@@ -19,6 +19,7 @@ from voi.voice.provider import (
     OutputText,
     ProviderError,
     ResumptionHandle,
+    TokensUsed,
     ToolCall,
     ToolCallCancelled,
     TurnComplete,
@@ -253,3 +254,22 @@ async def test_sending_a_picture() -> None:
     with pytest.raises(ProviderError) as raised:
         await connection.send_picture(b"jpeg")
     assert KEY not in str(raised.value)
+
+
+def test_token_counts_are_sorted_by_price() -> None:
+    """Unexplained tokens count as audio, the dearest kind."""
+    usage = {
+        "prompt_token_count": 100,
+        "prompt_tokens_details": [
+            {"modality": "TEXT", "token_count": 60},
+            {"modality": "IMAGE", "token_count": 10},
+        ],
+        "response_token_count": 50,
+        "response_tokens_details": [{"modality": "TEXT", "token_count": 20}],
+        "thoughts_token_count": 5,
+        "tool_use_prompt_token_count": 7,
+    }
+    assert list(translate(_message(usage_metadata=usage))) == [
+        TokensUsed(text_in=67, audio_in=30, image_in=10, text_out=25, audio_out=30)
+    ]
+    assert list(translate(_message(usage_metadata={}))) == [TokensUsed()]
