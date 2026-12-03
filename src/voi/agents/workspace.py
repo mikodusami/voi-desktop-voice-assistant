@@ -13,8 +13,13 @@ files, big files and folders full of other people's code.
 Requirements: R09, R10.4, R13.2, R13.3.
 """
 
+import asyncio
 import os
+import shutil
 import stat
+import tempfile
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -27,6 +32,7 @@ __all__ = [
     "CopyReport",
     "WorkspaceError",
     "copy_folder",
+    "room",
 ]
 
 MAX_FILES: Final[int] = 5_000
@@ -92,6 +98,40 @@ def copy_folder(source: str, destination: str) -> CopyReport:
     except OSError:
         raise WorkspaceError("the folder cannot be copied") from None
     return report
+
+
+@asynccontextmanager
+async def room(source: str) -> AsyncIterator[tuple[str, CopyReport]]:
+    """Build a private room with a copy of a folder, and demolish it afterwards.
+
+    Inside are ``work`` with the copy and ``home`` for scribbles. The path is the real
+    one, because macOS compares real paths and its temp folder is behind a link.
+
+    Raises ``WorkspaceError`` if the folder cannot be copied or has nothing to copy.
+    """
+    place = _new_room()
+    try:
+        for name in ("home", "work"):
+            (Path(place) / name).mkdir(mode=0o700)
+        copying = asyncio.ensure_future(
+            asyncio.to_thread(copy_folder, source, f"{place}/work")
+        )
+        try:
+            report = await asyncio.shield(copying)
+        except asyncio.CancelledError:
+            # A thread cannot be stopped, so wait before pulling down the room.
+            await asyncio.gather(copying, return_exceptions=True)
+            raise
+        if report.copied == 0:
+            raise WorkspaceError("the folder has no files to read")
+        yield place, report
+    finally:
+        await asyncio.to_thread(shutil.rmtree, place, ignore_errors=True)
+
+
+def _new_room() -> str:
+    """Make an empty private folder and return its real path."""
+    return os.path.realpath(tempfile.mkdtemp(prefix="voi-room-"))
 
 
 def _copy(source: str, destination: Path, report: CopyReport, depth: int) -> None:
