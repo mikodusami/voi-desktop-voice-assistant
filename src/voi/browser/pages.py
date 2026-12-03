@@ -77,7 +77,7 @@ _HELPERS: Final[frozenset[str]] = frozenset(
 """Parts of a page that run on their own and can send on their own."""
 
 _SECRET_HINT: Final[re.Pattern[str]] = re.compile(
-    r"one-time-code|\botp\b|2fa|mfa|passcode|password|cc-(number|csc|exp)|cvv|cvc"
+    r"one.?time.?(code|pass)|\botp\b|2fa|mfa|passcode|password|cc-(number|csc|exp)|cvv|cvc"
     r"|card.?number|security.?code|\bpin\b|\bssn\b",
     re.IGNORECASE,
 )
@@ -571,17 +571,27 @@ class Pages:
         if thing["tag"] in {"a", "button", "select"}:
             raise toolserver.ToolError("That is not a text field.")
         host = self._host_of(self._page["url"])
-        where = thing["label"][:60] or "a field without a label"
+        where = thing["label"][:120] or "a field without a label"
         if not await self._ask("fill", host, f"Type into '{where}': {text}", True):
             raise toolserver.ToolError("The user did not allow this step.")
         if not await self._still(number, thing):
             raise toolserver.ToolError("The page changed, so nothing was typed.")
         self._note("edit", host)
-        await self._run(
+        # Focus, check and type in one go. Typing separately would give the page a
+        # moment to move the focus to another field, perhaps a hidden one.
+        done = await self._run(
             f"(() => {{ const e = globalThis.voiThings[{number}]; e.focus();"
-            " if (e.select) e.select(); return ''; })()"
+            " if (document.activeElement !== e) return 'moved';"
+            " if (e.select) e.select();"
+            f" return document.execCommand('insertText', false, {json.dumps(text)})"
+            " ? 'typed' : 'refused'; })()"
         )
-        await self._browser.ask("Input.insertText", self._session, text=text)
+        if done == "moved":
+            raise toolserver.ToolError(
+                "The page moved the focus, so nothing was typed."
+            )
+        if done != "typed":
+            raise toolserver.ToolError("The field did not take the text.")
         return "Typed."
 
     async def _press(self, given: dict[str, Any]) -> str:
@@ -589,7 +599,7 @@ class Pages:
         number, thing = self._thing(given)
         host = self._host_of(self._page["url"])
         claimed = " ".join(str(given.get("what_it_does", "")).split())[:200]
-        label = thing["label"][:60] or "a button without a label"
+        label = thing["label"][:120] or "a button without a label"
         what = f"Press '{label}'. Claude says it will: {claimed or 'nothing said'}"
         if not await self._ask("press", host, what, True):
             raise toolserver.ToolError("The user did not allow this step.")
