@@ -371,7 +371,7 @@ struct DashboardView: View {
         let hearing = model.microphone
         return VStack(alignment: .leading, spacing: 0) {
             Row(
-                symbol: "mic", name: "Microphone", note: hearing.name,
+                symbol: "mic", name: "Microphone", note: hearing.name.replacingOccurrences(of: " Microphone", with: ""),
                 value: model.muted ? "Muted" : hearing.level == nil ? "" : "On", ink: ink
             ) { Meter(value: hearing.level.map { min($0 * 3, 1) }, alarm: .none, ink: ink) }
             Row(
@@ -476,6 +476,8 @@ final class Dashboard {
     }
 
     var isVisible: Bool { panel.isVisible }
+    /// The real window, for photographs.
+    var shown: NSWindow { panel }
     var hasKeyboard: Bool { panel.isKeyWindow }
     /// Writes the latch and says whether that worked. Tests put something harmless here.
     var press: (@escaping @Sendable (Bool) -> Void) -> Void = { $0(false) }
