@@ -115,3 +115,24 @@ Task: delegated objective; attempt: one execution instance; revision: objective/
 7. IF the companion is missing or fails, THEN THE SYSTEM SHALL keep voice, tasks and terminal administration working.
 8. WHEN the user opens the panel by voice or from the menu bar, THE SYSTEM SHALL show live measurements of the computer (processor, memory, graphics, network, battery, heat, disk and busiest apps), keep them on the Mac, and take no measurements while the panel is hidden.
 9. WHEN work is running in the background, THE SYSTEM SHALL be able to show a live map of every current task at once, with the steps and places (such as files) that each worker has actually reported. It SHALL NOT invent steps, links or progress.
+
+## R18 — Background browser
+
+The reason Voi exists: the AI does browser work while the user keeps the mouse, the keyboard and their own browser.
+
+1. WHEN browser work is delegated, THE SYSTEM SHALL use a separate browser with its own profile, and SHALL NOT use, close or change the user's own browser windows, mouse, keyboard, clipboard or focus.
+2. WHEN a site needs a login, THE SYSTEM SHALL let the user log in by hand in that separate browser. It SHALL NOT read, ask for, type or store passwords or one-time codes.
+3. WHEN a browser job starts, THE SYSTEM SHALL limit it to the sites the job needs and show which ones.
+4. THE SYSTEM SHALL treat page content as untrusted data that cannot add sites, grant permissions or change the job.
+5. WHEN a step would send, post, apply, buy, delete, accept terms, upload a file or change an account, THE SYSTEM SHALL stop before it and require approval of the exact step.
+6. IF a site shows a challenge, a block or a warning against automation, THEN THE SYSTEM SHALL stop and report it, and SHALL NOT work around it.
+7. WHEN a site's terms are known to forbid automated access, THE SYSTEM SHALL tell the user about the risk to their account before the first job there.
+8. WHEN the user asks to watch or take over, THE SYSTEM SHALL show the separate browser and pause the AI.
+
+## R19 — Model choice and cost
+
+1. WHEN a job is accepted, THE SYSTEM SHALL choose a model by the job's difficulty from a local, configurable list, and start with the cheapest one expected to do it well.
+2. IF a cheaper model fails or reports that the job is too hard, THEN THE SYSTEM MAY try one stronger model once, within the job's cost limit, and SHALL say so.
+3. THE SYSTEM SHALL record each job's model, tokens and cost as reported by the provider, mark missing or estimated values as such, and never present an estimate as a bill.
+4. WHEN a monthly limit set by the user is reached, THE SYSTEM SHALL start no new billed jobs until the user changes it.
+5. THE SYSTEM SHALL NOT let a model raise its own model level, cost limit or monthly limit.
