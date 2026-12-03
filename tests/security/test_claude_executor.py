@@ -24,7 +24,7 @@ from store_builders import CORRELATION, make_attempt, make_task
 from voi import config
 from voi.agents import claude, workspace
 from voi.core import models
-from voi.execution import purse
+from voi.execution import purse, steps
 from voi.memory import ledger, state_store
 from voi.orchestration import executor
 from voi.runtime import supervisor
@@ -73,6 +73,7 @@ class Processes:
         _context: Any,
         _token: Any,
         environment: Mapping[str, str],
+        _watch: Any = None,
     ) -> supervisor.ProcessOutcome:
         """Look around the room, then report the scripted outcome."""
         self.template, self.workspace = template, folder
@@ -435,11 +436,18 @@ async def test_real_claude_cannot_misbehave(job: Job) -> None:
         ("WebFetch", {"url": "https://example.com", "prompt": "x"}),
     )
     _use_real_claude(job, fake)
+    board = job.options["board"] = steps.StepBoard()
 
     result = await job.run()
     fake.close()
 
     assert (result.error, result.summary) == (None, "The bug is in a.py.")
+    pinned = [(s.kind, s.place, s.reported) for s in board.of(job.task.id, 99)]
+    assert pinned[:2] == [("copy", "", False), ("think", "Sonnet", False)]
+    # Places outside the copy stay blank, also when it only tried.
+    assert pinned.count(("read", "", True)) == 2
+    assert ("write", "x", True) in pinned
+    assert not any("secret" in place for _, place, _ in pinned)
     assert "def broken" in json.dumps(fake.results[0])
     assert len(fake.results) == 7
     assert "SECRET" not in json.dumps(fake.results).replace("secret", "")
