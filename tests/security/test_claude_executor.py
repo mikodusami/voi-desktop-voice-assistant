@@ -28,9 +28,19 @@ from voi.memory import state_store
 from voi.orchestration import executor
 from voi.runtime import supervisor
 from voi.security import engine
+from voi.security import models as security_models
 
 KEY = "sk-ant-REAL-KEY-123456"
 GOOD = {"is_error": False, "subtype": "success", "result": "The bug is in a.py."}
+
+
+def _template(place: str) -> security_models.GrantTemplate:
+    """Return what Claude jobs may get at most."""
+    return security_models.GrantTemplate(
+        allowed_tools=claude.ALLOWANCE.tools,
+        allowed_domains=claude.ALLOWANCE.domains,
+        readable_paths=(place,),
+    )
 
 
 class Processes:
@@ -85,9 +95,7 @@ class Job:
         (self.folder / "a.py").write_text("def broken(): ...")
         (self.folder / ".env").write_text("SECRET")
         self.reports = base / "reports"
-        self.permissions = engine.PermissionEngine(
-            store, claude.grant_template(str(self.folder))
-        )
+        self.permissions = engine.PermissionEngine(store, _template(str(self.folder)))
         self.token = executor.CancellationToken()
         self.settings: dict[str, Any] = {}
         self.options: dict[str, Any] = {}
@@ -110,7 +118,7 @@ class Job:
         """Execute the attempt."""
         return await claude.ClaudeExecutor(
             self.processes,
-            self.permissions,
+            lambda: self.permissions,
             config.ClaudeAgentSettings(**self.settings),
             SecretStr(KEY),
             self.program,
