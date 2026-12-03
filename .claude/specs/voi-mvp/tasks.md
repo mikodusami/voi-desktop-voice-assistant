@@ -72,6 +72,7 @@ Strict mode, when the developer requests it, additionally requires:
   - App/window metadata, authorised on-demand screenshot, explicit workspace; verify focus unchanged and drift. F5 evidence, P10.
   - _Requirements: R10, R12–R13_
 - [ ] 11. T11 — Isolated Claude writes, reviewable diffs, controlled redirection.
+  - Built (D-067, D-068): editing a copy, tests on it, review window, terminal commands, exact approval, undo, standing approval (off) and continuing earlier changes. Still open: one real billed editing job, and a click and a spoken yes by the developer.
   - Confirm containment; preserve uncommitted context explicitly; no auto merge; stop/reconcile old attempt before replacement; test real cancellation and stale callbacks.
   - _Requirements: R06, R09–R10, R12–R13_
 - [ ] 18. T18 — Model choice and cost control. (Do it right after T11 and before T17, because browser jobs use many model calls.)
