@@ -40,6 +40,7 @@ from collections.abc import Awaitable, Callable
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
+from uuid import uuid4
 
 import typer
 
@@ -121,7 +122,11 @@ def version() -> None:
     typer.echo(f"voi {metadata.version('voi')}")
 
 
-def _change_latch(change: Callable[[engine.PermissionEngine], Awaitable[None]]) -> None:
+Change = Callable[[engine.PermissionEngine, state_store.StateStore], Awaitable[None]]
+"""Flips the latch, given the permission engine and the open database."""
+
+
+def _change_latch(change: Change) -> None:
     """Press or un-press the big red button, then tidy up.
 
     The "latch" is a switch saved in the database. Both emergency commands need the
@@ -138,7 +143,7 @@ def _change_latch(change: Callable[[engine.PermissionEngine], Awaitable[None]]) 
             database.default_database_path(Path.home())
         )
         try:
-            await change(engine.PermissionEngine(store))
+            await change(engine.PermissionEngine(store), store)
         finally:
             await store.close()
 
@@ -147,6 +152,22 @@ def _change_latch(change: Callable[[engine.PermissionEngine], Awaitable[None]]) 
     except Exception as error:
         typer.echo(f"FAILED: the latch was not changed ({type(error).__name__}).")
         raise typer.Exit(code=1) from None
+
+
+async def _stop_all(
+    permissions: engine.PermissionEngine, store: state_store.StateStore
+) -> None:
+    """Latch STOP, then cancel all unfinished work in the database.
+
+    Voi may not be running, or may be frozen. Work that waited in the queue must not
+    start later, after a reset, as if nothing had happened. A running Voi also stops
+    its own work, as it does for any STOP.
+    """
+    from voi.orchestration import orchestrator
+
+    await permissions.engage_emergency()
+    async with store.transaction("emergency", uuid4()) as tx:
+        await orchestrator.cancel_unfinished(tx)
 
 
 @app.command("emergency-stop")
@@ -161,7 +182,7 @@ def emergency_stop() -> None:
 
     It cannot un-send, un-delete or un-cook anything already done.
     """
-    _change_latch(lambda permissions: permissions.engage_emergency())
+    _change_latch(_stop_all)
     typer.echo("Emergency stop is active. New work is blocked; a running Voi stops.")
     typer.echo("Work already finished is not undone. Reset: voi emergency-reset")
 
@@ -178,7 +199,7 @@ def emergency_reset() -> None:
     Stopped work stays dead. Voi does not do zombies.
     """
     typer.confirm("Allow Voi to run work again?", abort=True)
-    _change_latch(lambda permissions: permissions.reset_emergency())
+    _change_latch(lambda permissions, _store: permissions.reset_emergency())
     typer.echo("Emergency stop is off. Stopped work was not restarted.")
 
 
