@@ -1,6 +1,7 @@
 """Tests for :mod:`voi.events.bus` with a real store (R11, P11)."""
 
 import asyncio
+from collections.abc import Sequence
 from contextlib import aclosing
 
 import pytest
@@ -106,3 +107,23 @@ async def test_unsubscribing_releases_the_subscriber(store: StateStore) -> None:
     await asyncio.gather(waiting, return_exceptions=True)
 
     assert bus._wake_ups == set()
+
+
+async def test_one_event_is_one_question(store: StateStore) -> None:
+    """A batch that is not full was the last one, so nobody asks again."""
+    asked: list[int] = []
+
+    async def read(after: int, limit: int) -> Sequence[Event]:
+        """Count the questions."""
+        asked.append(after)
+        return await store.events_after(after, limit)
+
+    bus = EventBus(read)
+    store.set_commit_listener(bus.notify)
+    await start(store)
+    async with asyncio.timeout(5):
+        taking = asyncio.ensure_future(_take(bus, 4))
+        await asyncio.sleep(0.05)
+        assert asked == [0]
+        await start(store)
+        assert len(await taking) == 4
