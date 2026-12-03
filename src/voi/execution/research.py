@@ -240,7 +240,7 @@ class Researcher:
             for job in (searching, stopping):
                 job.cancel()
             await asyncio.gather(searching, stopping, return_exceptions=True)
-        sources = [s for s in found.sources if urlsplit(s.url).scheme == "https"]
+        sources = [s for s in found.sources if is_https(s.url)]
         for source in sources[:10]:
             host = urlsplit(source.url).hostname or ""
             self._board.note(task.id, "web", steps.safe_place(host), reported=True)
@@ -271,6 +271,15 @@ class Researcher:
         return True
 
 
+def is_https(url: str) -> bool:
+    """Return whether an address is an ordinary https one, safe to offer as a link."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and bool(parts.hostname)
+
+
 def _write(title: str, found: Findings) -> str:
     """Write the report: the answer with numbers, then the numbered sources."""
     data = found.text.encode("utf-8", "replace")
@@ -291,7 +300,11 @@ def _write(title: str, found: Findings) -> str:
     ]
     for number, source in enumerate(found.sources, 1):
         name = " ".join(source.title.split()).replace("[", "(").replace("]", ")")
-        lines.append(f"{number}. [{name}](<{quote_safe(source.url)}>)")
+        if is_https(source.url):
+            lines.append(f"{number}. [{name}](<{quote_safe(source.url)}>)")
+        else:
+            # Kept for the numbering, but no link: javascript: or file: could act.
+            lines.append(f"{number}. {name} (left out: not an https address)")
     if found.searches:
         lines += ["", "## Searches", ""]
         lines += [
