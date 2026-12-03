@@ -18,7 +18,7 @@ from voi.runtime import supervisor
 from voi.security import files
 from voi.security import models as security_models
 
-__all__ = ["CLOSED", "TOOL", "programs", "run", "search_path"]
+__all__ = ["CLOSED", "TOOL", "offline", "programs", "run", "search_path"]
 
 TOOL: Final[str] = "room.run"
 """The tool name a grant must allow."""
@@ -141,12 +141,23 @@ async def run(
             "CI": "1",
             "NO_COLOR": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
-            # Offline is a fact here. Tools that know it fail fast instead of waiting.
-            "CARGO_NET_OFFLINE": "true",
-            "GOFLAGS": "-mod=mod",
-            "GOPROXY": "off",
-            "npm_config_offline": "true",
-            "RUSTUP_HOME": str(Path.home() / ".rustup"),
-            "CARGO_HOME": f"{scratch}/cargo",
+            **offline(scratch),
         },
     )
+
+
+def offline(home: str) -> dict[str, str]:
+    """Return settings that tell common tools there is no internet in the room.
+
+    Offline is a fact there. Tools that know it fail fast instead of waiting. Rust's
+    tools also need to know where they are installed, and get a writable cache in the
+    room's ``home``. Unknown tools simply ignore all of this.
+    """
+    return {
+        "CARGO_NET_OFFLINE": "true",
+        "GOFLAGS": "-mod=mod",
+        "GOPROXY": "off",
+        "npm_config_offline": "true",
+        "RUSTUP_HOME": str(Path.home() / ".rustup"),
+        "CARGO_HOME": f"{home}/cargo",
+    }
