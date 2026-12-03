@@ -21,6 +21,7 @@ is signalled only if its PID *and* start time match the record.
 
 import asyncio
 import contextlib
+import logging
 import os
 import signal
 import stat
@@ -68,6 +69,8 @@ _FORBIDDEN: Final[frozenset[str]] = frozenset(
 """Shells and privilege tools, which no template may run (R13.3)."""
 
 _SEARCH_PATH: Final[str] = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+_log = logging.getLogger(__name__)
 
 
 class CommandError(Exception):
@@ -209,9 +212,12 @@ class _Output:
     it, so an escaped child would hide the exit of its parent.
     """
 
-    def __init__(self, limit: int) -> None:
-        """Keep at most ``limit`` bytes."""
+    def __init__(
+        self, limit: int, watch: Callable[[bytes], None] = lambda _chunk: None
+    ) -> None:
+        """Keep at most ``limit`` bytes, and show each new piece to ``watch``."""
         self._limit = limit
+        self._watch = watch
         self._stream = asyncio.StreamReader()
         self._transport: asyncio.ReadTransport | None = None
         self.write_end = -1
@@ -244,6 +250,12 @@ class _Output:
             room = self._limit - len(self.data)
             self.data += chunk[:room]
             self.truncated |= len(chunk) > room
+            try:
+                self._watch(chunk)
+            except Exception as error:
+                # A curious onlooker must not stop the reading, or the program blocks.
+                _log.error("watching output failed: %s", type(error).__name__)
+                self._watch = lambda _chunk: None
 
 
 class ProcessSupervisor:
@@ -276,6 +288,7 @@ class ProcessSupervisor:
         context: ExecutionContext,
         cancellation: CancellationToken,
         environment: Mapping[str, str] | None = None,
+        on_output: Callable[[bytes], None] = lambda _chunk: None,
     ) -> ProcessOutcome:
         """Run one authorised command to its end.
 
@@ -288,6 +301,8 @@ class ProcessSupervisor:
         :param cancellation: Stops the command when set.
         :param environment: Extra variables, which are never stored or logged.
             Nothing is inherited from Voi's own environment.
+        :param on_output: Shown each piece of standard output as it comes, also what
+            is beyond the limit and not kept. It must not wait for anything.
         :returns: What happened, including whether the end is verified.
         :raises CommandError: If nothing was started.
         :raises asyncio.CancelledError: After the process has been stopped, if
@@ -297,7 +312,8 @@ class ProcessSupervisor:
         _check_workspace(workspace)
         if cancellation.is_cancelled:
             raise CommandError("the execution is being stopped")
-        out, err = (_Output(template.max_output_bytes) for _ in range(2))
+        out = _Output(template.max_output_bytes, on_output)
+        err = _Output(template.max_output_bytes)
         with tempfile.TemporaryDirectory(prefix="voi-run-") as home:
             try:
                 await out.open()
