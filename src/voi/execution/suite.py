@@ -22,7 +22,9 @@ Requirements: R07.2, R07.3, R12.1, R13.2, R13.3.
 import asyncio
 import json
 import os
+import re
 import shutil
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +36,7 @@ from voi.core import models
 from voi.execution import reports
 from voi.orchestration import executor
 from voi.runtime import supervisor
-from voi.security import engine
+from voi.security import engine, files
 from voi.security import models as security_models
 
 __all__ = [
@@ -59,6 +61,32 @@ ALLOWANCE: Final[security_models.Allowance] = security_models.Allowance(
     tools=(TOOL,), risk=security_models.RiskLevel.REVERSIBLE
 )
 """The most a test job can get, besides its folder. No server, so no network."""
+
+_LANGUAGES: Final[tuple[str, ...]] = (
+    "/opt/homebrew",
+    "/opt/local",
+    "/usr/local",
+    "/Library/Frameworks",
+    "/Library/Developer/CommandLineTools",
+    "/Applications/Xcode.app/Contents/Developer",
+)
+_HOME_LANGUAGES: Final[tuple[str, ...]] = (
+    ".local/share/uv/python",
+    ".local/share/mise/installs",
+    ".local/share/fnm/node-versions",
+    "Library/Application Support/fnm/node-versions",
+    ".pyenv/versions",
+    ".rye/py",
+    ".nvm/versions",
+    ".asdf/installs",
+    ".volta/tools",
+    "miniconda3",
+    "miniforge3",
+    "anaconda3",
+    "opt/anaconda3",
+    "opt/miniconda3",
+)
+"""Where languages live: for the whole Mac, and inside the home folder."""
 
 _SECONDS: Final[float] = 600.0
 _OUTPUT: Final[int] = 1_000_000
@@ -86,15 +114,26 @@ class Plan:
 
 
 def _home_of(program: str) -> str:
-    """Return the folder a language is installed in, refusing one that is far too big.
+    """Return the folder a language is installed in, if it is a place for languages.
 
-    A "Python" in ``~/bin`` would otherwise open up the whole home folder.
+    The project decides where its "Python" link points. So the folder must be one where
+    people really install languages. Otherwise ``~/bin/python`` would open up the whole
+    home folder, and a link into Voi's own folder would open up Voi's database.
     """
     home = os.path.realpath(Path.home())
     prefix = os.path.realpath(Path(program).parents[1])
-    if prefix == "/" or Path(home).is_relative_to(prefix):
+    allowed = (*_LANGUAGES, *(f"{home}/{place}" for place in _HOME_LANGUAGES))
+    if not any(Path(prefix).is_relative_to(place) for place in allowed):
         raise PlanError("the language is installed in an unusual place")
     return prefix
+
+
+def _is_real(path: Path, kind: Callable[[int], bool]) -> bool:
+    """Return whether something is there and is not a link to somewhere else."""
+    try:
+        return kind(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
 def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> Plan:
@@ -103,6 +142,11 @@ def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> 
     for name in (".venv", "venv"):
         python = root / name / "bin" / "python"
         if python.exists():
+            if not all(
+                _is_real(place, stat.S_ISDIR)
+                for place in (root / name, root / name / "bin")
+            ):
+                raise PlanError("the project's Python is behind a link")
             if not any((root / name).glob("lib/python*/site-packages/pytest")):
                 raise PlanError("pytest is not installed in the project")
             return Plan(
@@ -111,10 +155,12 @@ def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> 
                 reads=(str(root / name), _home_of(os.path.realpath(python))),
                 verdicts={0: "The tests passed.", 1: "Some tests failed."},
             )
-    if (root / "package.json").is_file():
+    if _is_real(root / "package.json", stat.S_ISREG):
         try:
-            script = json.loads((root / "package.json").read_text())["scripts"]["test"]
-        except (OSError, ValueError, KeyError, TypeError):
+            # Opened safely: a link swapped in at this moment is refused too.
+            package = json.loads(files.read_file(str(root / "package.json")))
+            script = package["scripts"]["test"]
+        except (files.FileAccessError, ValueError, KeyError, TypeError, RecursionError):
             script = None
         node, npm = which("node"), which("npm")
         if not isinstance(script, str) or not script.strip():
@@ -122,6 +168,9 @@ def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> 
         if node is None or npm is None:
             raise PlanError("Node is not installed")
         modules = root / "node_modules"
+        has_modules = _is_real(modules, stat.S_ISDIR)
+        if not has_modules and os.path.lexists(modules):
+            raise PlanError("node_modules is a link, so it is not used")
         real = os.path.realpath(node)
         return Plan(
             name="npm test",
@@ -129,9 +178,9 @@ def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> 
             reads=(
                 _home_of(real),
                 _home_of(npm),
-                *((str(modules),) if modules.is_dir() else ()),
+                *((str(modules),) if has_modules else ()),
             ),
-            links=(("node_modules", str(modules)),) if modules.is_dir() else (),
+            links=(("node_modules", str(modules)),) if has_modules else (),
             verdicts={
                 0: "The tests passed.",
                 1: "The test command failed.",
@@ -279,6 +328,6 @@ def judge(plan: Plan, outcome: supervisor.ProcessOutcome) -> str:
 
 def _fenced(output: str) -> str:
     """Put output in a Markdown code block that it cannot break out of."""
-    longest = max((len(run) for run in output.split() if set(run) == {"`"}), default=0)
+    longest = max((len(run) for run in re.findall("`+", output)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{output}\n{fence}"
