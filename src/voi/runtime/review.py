@@ -11,6 +11,7 @@ Requirements: R09.2, R09.3, R10.4, R12.2, R13.1, R14.2; ADR-42.
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import Callable, Collection, Sequence
 from typing import Any, Final, Protocol
@@ -29,6 +30,11 @@ _MOST_TEXT: Final[int] = 150_000
 
 _MOST_FILES: Final[int] = 60
 _MOST_LINE: Final[int] = 2_000
+_MOST_HEAD: Final[int] = 50_000
+_NOT_FITTING: Final[str] = "Not everything fits here. See: voi changes"
+_NOT_ALLOWED: Final[str] = (
+    "not allowed: the emergency stop is active, or the folder is not one of your places"
+)
 
 
 class Window(Protocol):
@@ -70,6 +76,7 @@ class Reviewer:
         self._show = show
         self._open: tuple[UUID, str] | None = None
         self._can_hear = True
+        self._window_lock = asyncio.Lock()
         self._jobs: set[asyncio.Task[None]] = set()
         self.window: Window | None = None
         self.was_quiet: Callable[[float, float], bool] = lambda _began, _ended: False
@@ -102,10 +109,7 @@ class Reviewer:
         """Ask the permission engine about the folder."""
         found, _ = await asyncio.to_thread(self._store.get, change_id)
         if not await self._permissions().may_change(found.folder, self._places, by):
-            raise changes.ChangeError(
-                "not allowed: the emergency stop is active, or the folder is not one"
-                " of your places"
-            )
+            raise changes.ChangeError(_NOT_ALLOWED)
 
     async def settle(self, found: changes.ChangeSet) -> bool:
         """Apply fresh changes by standing approval, if there is one and all is calm.
@@ -158,7 +162,8 @@ class Reviewer:
             )
         except changes.ChangeError as error:
             return {"error": f"The changes cannot be shown: {error}."}
-        shown = await self._present(found, state, text, complete)
+        async with self._window_lock:
+            shown = await self._present(found, state, text, complete)
         return {
             "title": found.title,
             "state": state.value,
@@ -180,34 +185,44 @@ class Reviewer:
             return False
         lines = [line[:_MOST_LINE] for line in text.split("\n")]
         short = "\n".join(lines)
-        complete = complete and short == text and len(short) <= _MOST_TEXT
         arranged = await asyncio.to_thread(self._arranged)
         warnings = changes.warnings_about(found)
+        paths = [changes.visible(change.path) for change in found.files]
+        complete = (
+            complete
+            and short == text
+            and len(short) <= _MOST_TEXT
+            and len(found.files) <= _MOST_FILES
+            and len(warnings) <= 8
+            and all(len(path) <= 200 for path in paths)
+        )
         if not complete:
-            warnings = (*warnings, "Not everything fits here. See: voi changes")
+            warnings = (*warnings, _NOT_FITTING)
         head = {
             "id": str(found.id),
             "digest": found.digest,
             "title": changes.visible(found.title),
             "folder": changes.visible(found.folder),
             "state": state.value,
-            "verdict": found.tests,
+            "verdict": changes.visible(found.tests)[:500],
             "passed": found.tests_passed,
             "warnings": [changes.visible(line)[:300] for line in warnings][:8],
             "files": [
                 {
-                    "path": changes.visible(change.path)[:200],
+                    "path": path[:200],
                     "kind": change.kind.value,
                     "added": change.added,
                     "removed": change.removed,
                 }
-                for change in found.files[:_MOST_FILES]
+                for change, path in zip(found.files[:_MOST_FILES], paths, strict=False)
             ],
             "total": len(found.files),
             "always": found.folder in arranged,
             "can_hear": complete,
-            "note": note,
+            "note": changes.visible(note)[:500],
         }
+        if _shorten(head):
+            complete = False
         # Set before sending, because a fast finger can answer before we are back.
         self._open = (found.id, found.digest)
         self._can_hear = complete
@@ -244,32 +259,41 @@ class Reviewer:
         self, action: str, change_id: str, digest: str, voice: bool, counts: bool
     ) -> None:
         """Do what the window asked, if it is about what the window shows."""
-        if self._open is None or (change_id, digest) != (
-            str(self._open[0]),
-            self._open[1],
-        ):
-            return
-        if action == "close":
-            self._open = None
-            return
-        if not counts:
-            self._show("A spoken answer did not count. Use the buttons.")
-            return
-        which = self._open[0]
-        channel = (
-            security_models.Approval.VOICE if voice else security_models.Approval.BUTTON
-        )
-        try:
-            note = await self._do(action, which, digest, channel)
-        except changes.ChangeError as error:
-            note = f"Not done: {error}."
-        except Exception as error:
-            _log.error("a review action failed: %s", type(error).__name__)
-            note = "That did not work."
-        if not note:
-            return
-        self._show(note)
-        # Show the truth from the store, not what was hoped for.
+        async with self._window_lock:
+            if self._open is None or (change_id, digest) != (
+                str(self._open[0]),
+                self._open[1],
+            ):
+                return
+            if action == "close":
+                self._open = None
+                return
+            which = self._open[0]
+            if not counts:
+                # Shown again, because the window waits for a result after each answer.
+                note = "A spoken answer did not count. Use the buttons."
+                self._show(note)
+                await self._show_again(which, note)
+                return
+            channel = (
+                security_models.Approval.VOICE
+                if voice
+                else security_models.Approval.BUTTON
+            )
+            try:
+                note = await self._do(action, which, digest, channel)
+            except changes.ChangeError as error:
+                note = f"Not done: {error}."
+            except Exception as error:
+                _log.error("a review action failed: %s", type(error).__name__)
+                note = "That did not work."
+            if not note:
+                return
+            self._show(note)
+            await self._show_again(which, note)
+
+    async def _show_again(self, which: UUID, note: str) -> None:
+        """Show the truth from the store, not what was hoped for."""
         try:
             found, state = await asyncio.to_thread(self._store.get, which)
             text, complete = await asyncio.to_thread(
@@ -297,6 +321,10 @@ class Reviewer:
             case "always" | "ask" if by is security_models.Approval.BUTTON:
                 found, _ = await asyncio.to_thread(self._store.get, which)
                 on = action == "always"
+                if not await self._permissions().may_arrange(
+                    found.folder, self._places, on=on
+                ):
+                    raise changes.ChangeError(_NOT_ALLOWED)
                 await asyncio.to_thread(self._arrange, found.folder, on)
                 return (
                     "From now on, tested and unsuspicious changes in this project are"
@@ -306,3 +334,23 @@ class Reviewer:
                 )
             case _:
                 return ""
+
+
+def _shorten(head: dict[str, Any]) -> bool:
+    """Cut the file list until the message fits. Returns whether anything was cut.
+
+    Then speech does not count, because the user cannot see what a yes would cover.
+    """
+    cut = False
+    while (
+        len(json.dumps(head, ensure_ascii=False).encode("utf-8", "replace"))
+        > _MOST_HEAD
+        and head["files"]
+    ):
+        head["files"] = head["files"][: len(head["files"]) // 2]
+        cut = True
+    if cut:
+        head["can_hear"] = False
+        if _NOT_FITTING not in head["warnings"]:
+            head["warnings"] = [*head["warnings"][:7], _NOT_FITTING]
+    return cut
