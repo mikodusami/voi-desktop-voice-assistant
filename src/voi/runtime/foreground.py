@@ -20,6 +20,7 @@ Requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
 import asyncio
 import contextlib
 import logging
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from importlib import resources
 from typing import Any, Final
@@ -114,6 +115,8 @@ def load_instruction(
 
 
 _QUIET_SECONDS: Final[float] = 3.0
+_TICK_SLACK: Final[float] = 0.5
+"""Voi's speech is noticed every tenth of a second, so short gaps are not gaps."""
 
 
 class Foreground:
@@ -178,9 +181,10 @@ class Foreground:
         self._save_wake = save_wake
         self._seeing = seeing
         self._desk = desk
-        self._spoke_at: float | None = None
+        # When Voi was heard lately: start and end of each stretch.
+        self._speech: deque[list[float]] = deque(maxlen=50)
         if desk is not None:
-            desk.is_quiet = self.is_quiet
+            desk.was_quiet = self.was_quiet
         if tasks is not None and seeing is not None:
             tasks.remember = seeing.remember
         self._menu_jobs: set[asyncio.Task[None]] = set()
@@ -259,22 +263,27 @@ class Foreground:
             case _:
                 pass
 
-    def is_quiet(self) -> bool:
-        """Whether Voi has said nothing for three seconds, in either of its voices.
+    def was_quiet(self, began: float, ended: float) -> bool:
+        """Whether Voi was silent while a phrase was spoken, and three seconds before.
 
-        A spoken yes counts only then. Otherwise Voi could read "apply it" out loud and
-        obey itself.
+        The phrase began and ended so many seconds ago. A spoken yes counts only then.
+        Otherwise Voi could read "apply it" out loud and obey itself. An answer that Voi
+        starts after the phrase does no harm.
         """
         now = asyncio.get_running_loop().time()
         self._note_speech(now)
-        return self._spoke_at is None or now - self._spoke_at > _QUIET_SECONDS
+        first, last = now - began - _QUIET_SECONDS, now - ended
+        return not any(start <= last and end >= first for start, end in self._speech)
 
     def _note_speech(self, now: float) -> None:
-        """Remember when Voi was last heard."""
+        """Remember when Voi is heard, in either of its voices."""
         if (self._session is not None and self._session.is_speaking) or (
             self._announcer is not None and self._announcer.is_speaking
         ):
-            self._spoke_at = now
+            if self._speech and now - self._speech[-1][1] < _TICK_SLACK:
+                self._speech[-1][1] = now
+            else:
+                self._speech.append([now, now])
 
     def wake(self) -> None:
         """The app heard the phrase. Start talking, unless we already are."""
