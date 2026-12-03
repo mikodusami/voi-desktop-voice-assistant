@@ -817,7 +817,8 @@ def start(
         runtime_wake.WakeError,
         companion.CompanionError,
     ) as error:
-        logging.getLogger(__name__).error("Voi did not start: %s", error)
+        # The diary gets only the kind of problem: the message can name private paths.
+        logging.getLogger(__name__).error("Voi did not start: %s", type(error).__name__)
         typer.echo(f"Cannot start: {error}")
         raise typer.Exit(code=1) from None
     except KeyboardInterrupt:
