@@ -51,10 +51,10 @@ def check_folder(folder: str) -> str:
     Your whole home folder is refused, and so is anything above it. "Just look at
     everything I own" is not a project.
     """
-    real = os.path.realpath(Path(folder).expanduser())
+    real = files.true_path(str(Path(folder).expanduser()))
     if not os.path.isdir(real):
         raise DelegationError("the folder does not exist")
-    if Path(os.path.realpath(Path.home())).is_relative_to(real):
+    if Path(files.true_path(str(Path.home()))).is_relative_to(real):
         raise DelegationError("choose one project folder, not your whole home folder")
     if files.is_protected(real) or _is_private(real):
         raise DelegationError("the folder is a protected location")
