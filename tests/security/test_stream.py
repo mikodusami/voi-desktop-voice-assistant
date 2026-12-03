@@ -130,6 +130,7 @@ def test_the_board_forgets_old_things() -> None:
     board.note(first, "obey", "me")
     assert (board.count(first), len(changed)) == (250, 250)
     assert [step.place for step in board.of(first, 2)] == ["248", "249"]
+    assert board.of(first, 0) == ()
     assert board.describe(first, 1) == [
         {"kind": "read", "place": "249", "reported": True, "at": 7.0}
     ]
