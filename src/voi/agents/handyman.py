@@ -169,7 +169,7 @@ class Handyman(editor.ClaudeEditor):
 
         async def work(rung: config.Rung) -> claude.Try:
             """Let one model try, at a clean bench."""
-            async with workspace.empty_room() as room:
+            async with workspace.empty_room(cancellation=cancellation) as room:
                 if cancellation.is_cancelled:
                     return claude.Try(None, "stopped before Claude started")
                 async with self._counter(room, task, context, cancellation) as counter:
