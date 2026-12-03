@@ -195,12 +195,18 @@ class _Reader:
         :param limit: Maximum number of tasks.
         :returns: The stored tasks.
         """
-        rows = await self._records(
-            "SELECT record_json FROM tasks"
-            " WHERE status IN (SELECT value FROM json_each(?))"
-            " ORDER BY created_at DESC, id LIMIT ?",
-            (json.dumps([status.value for status in statuses]), limit),
-        )
+        if set(statuses) == set(TaskStatus):
+            rows = await self._records(
+                "SELECT record_json FROM tasks ORDER BY created_at DESC, id LIMIT ?",
+                (limit,),
+            )
+        else:
+            rows = await self._records(
+                "SELECT record_json FROM tasks"
+                " WHERE status IN (SELECT value FROM json_each(?))"
+                " ORDER BY created_at DESC, id LIMIT ?",
+                (json.dumps([status.value for status in statuses]), limit),
+            )
         return tuple(Task.model_validate_json(row) for row in rows)
 
     async def list_queue(self) -> tuple[Task, ...]:
@@ -382,13 +388,19 @@ class Transaction(_Reader):
         :raises ConcurrentUpdateError: If the task changed since it was read.
         """
         await self._require_current(task)
-        previous = await self.list_attempts(task.id)
+        async with self._connection.execute(
+            "SELECT COALESCE(MAX(attempt_number), 0) FROM execution_attempts"
+            " WHERE task_id = ?",
+            (str(task.id),),
+        ) as cursor:
+            row = await cursor.fetchone()
+        previous = int(row[0]) if row is not None else 0
         if (
             attempt.task_id,
             attempt.task_revision,
             attempt.attempt_number,
             attempt.status,
-        ) != (task.id, task.revision, len(previous) + 1, AttemptStatus.RUNNING):
+        ) != (task.id, task.revision, previous + 1, AttemptStatus.RUNNING):
             raise IllegalTransitionError("attempt does not match the task")
         if task.status is not TaskStatus.QUEUED:
             raise IllegalTransitionError("only a queued task can start")
@@ -468,18 +480,20 @@ class Transaction(_Reader):
                 result=result,
             )
         )
-        for artifact in result.artifacts:
-            await self._connection.execute(
-                "INSERT INTO artifacts (id, task_id, attempt_id, created_at,"
-                " record_json) VALUES (?, ?, ?, ?, ?)",
+        await self._connection.executemany(
+            "INSERT INTO artifacts (id, task_id, attempt_id, created_at,"
+            " record_json) VALUES (?, ?, ?, ?, ?)",
+            [
                 (
                     str(artifact.id),
                     str(artifact.task_id),
                     str(artifact.attempt_id),
                     _timestamp(artifact.created_at),
                     artifact.model_dump_json(),
-                ),
-            )
+                )
+                for artifact in result.artifacts
+            ],
+        )
 
         task = await self.get_task(result.task_id)
         applies = task.status is TaskStatus.RUNNING or (
