@@ -2091,6 +2091,44 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; probe output.
 
+### D-068: T11 built: editing worker, approval desk, review window
+
+- **Timestamp (UTC):** recorded 2026-12-03T02:33:10Z (`date -u`)
+- **Task/step:** T11, branch `feat/t11-edits`
+- **Status:** Built as approved in D-067. Waiting for the developer's own test and review.
+- **Decisions made while building:**
+  1. Changes to existing tests, or their deletion, are flagged and never covered by a
+     standing approval. Whoever must pass the tests must not rewrite them unseen.
+  2. A spoken answer is judged by when it was said, not when it arrives. Otherwise Gemini's
+     reply would block every real "apply it". The app reports seconds since the phrase.
+  3. A spoken phrase must be an exact, final phrase after a pause of 0.8 s. The pause is
+     worked out from word ends, because Apple counts silence before a word as part of it.
+  4. The review never opens the microphone. Without a conversation or wake listening
+     through the app, there are only buttons and the terminal.
+  5. The review window opens on request (voice or menu), not by itself when a job ends.
+  6. Reading and editing Claudes share the limit of two sessions (`counts_as`, ADR-21).
+  7. `voi` reads the standing approvals fresh each time, so removing one works at once.
+  8. Continuing needs living changes of the same folder. The earlier set is discarded
+     unless something had to be left out.
+- **Found by tests:** the untouched copy was behind macOS's `/var` link, so every file
+  looked new; comparing now refuses an unreadable untouched copy. The new setting did not
+  accept a list from the file. A stricter path check broke "what is in front of me".
+- **Evidence:** 1,260 tests, 97.9% coverage, ruff and mypy clean. Free Mac tests: the real
+  Claude Code 2.1.334 with a fake Anthropic server changed only the copy; the real app
+  understood "Apply it" with and without a conversation, and ignored "Please do not apply
+  it", "Should I apply it or should I wait?", a hesitation and a locked screen. The window
+  took no focus. Sample pictures were checked in light and dark. Nothing billed ran.
+- **Not tested:** a real Anthropic editing job, a human click, a human voice.
+- **Affected files:** `src/voi/agents/` (editor, claude, sandbox), `src/voi/execution/`
+  (changes, suite), `src/voi/runtime/` (review, delegation, foreground),
+  `src/voi/conversation/tools.py`, `src/voi/security/` (models, engine),
+  `src/voi/orchestration/`, `src/voi/ipc/companion.py`,
+  `src/voi/notifications/announcer.py`, `src/voi/cli/` (change_commands, app),
+  `src/voi/config.py`, `src/voi/core/`, `src/voi/voice/*.md`, `macos/Sources/`, tests,
+  README, SECURITY, TESTING, DECISIONS, tasks
+- **Supersedes / Superseded by:** None / None
+- **Source:** Session transcript; test output.
+
 ---
 
 ## Open items
