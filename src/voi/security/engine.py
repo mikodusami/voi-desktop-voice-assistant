@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 from voi.core.models import Task, TaskStatus
 from voi.memory.state_store import RecordNotFoundError, StateStore, Transaction
 from voi.security.models import (
+    Allowance,
     Authorization,
     Channel,
     Confirmation,
@@ -98,12 +99,20 @@ class PermissionEngine:
     # Grants
     # ------------------------------------------------------------------
 
-    def new_grant(self, task_id: UUID, folder: str | None = None) -> Grant:
+    def new_grant(
+        self,
+        task_id: UUID,
+        folder: str | None = None,
+        allowance: Allowance | None = None,
+    ) -> Grant:
         """Build the grant for a new task from the configured template.
 
         ``folder`` makes it smaller: the task may read that folder and nothing else. It
         must already lie in what the template allows, so a grant can shrink here but
         never grow. Raises ``ValueError`` if it does not.
+
+        ``allowance`` cuts it down further, to what this kind of job needs. With one and
+        without a folder, the task may read nothing.
         """
         now = self._clock()
         authority = dict(self._template)
@@ -111,6 +120,20 @@ class PermissionEngine:
             if not _within((folder,), self._template.readable_paths):
                 raise ValueError("the folder is outside the allowed places")
             authority["readable_paths"] = (folder,)
+        if allowance is not None:
+            if not (
+                set(allowance.tools) <= set(self._template.allowed_tools)
+                and set(allowance.domains) <= set(self._template.allowed_domains)
+                and allowance.risk <= self._template.maximum_risk
+            ):
+                raise ValueError("this kind of job is not allowed")
+            authority |= {
+                "allowed_tools": allowance.tools,
+                "allowed_domains": allowance.domains,
+                "maximum_risk": allowance.risk,
+                "writable_paths": (),
+                "readable_paths": () if folder is None else (folder,),
+            }
         return Grant(
             **authority,
             id=uuid4(),
