@@ -58,8 +58,9 @@ async def open_connection(
 ) -> aiosqlite.Connection:
     """Open and configure one connection.
 
-    :param path: Database file, created if missing.
-    :param read_only: Refuse writes on this connection.
+    :param path: Database file, created if missing (unless ``read_only``).
+    :param read_only: Open the file for reading only, and refuse writes on this
+        connection. The file must exist already.
     :returns: The connection. The caller must close it.
     :raises DatabaseError: If the file cannot be opened or is not a database.
 
@@ -69,9 +70,17 @@ async def open_connection(
     """
     connection: aiosqlite.Connection | None = None
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600))
-        connection = await aiosqlite.connect(path, isolation_level=None)
+        if read_only:
+            os.close(os.open(path, os.O_RDONLY | os.O_CLOEXEC))
+            connection = await aiosqlite.connect(
+                _read_only_address(path),
+                isolation_level=None,
+                uri=True,
+            )
+        else:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600))
+            connection = await aiosqlite.connect(path, isolation_level=None)
         for pragma in _PRAGMAS:
             await _execute_patiently(connection, pragma)
         if read_only:
@@ -85,6 +94,11 @@ async def open_connection(
             await connection.close()
         raise
     return connection
+
+
+def _read_only_address(path: Path) -> str:
+    """Return the address that makes SQLite open a file for reading only."""
+    return f"{Path(os.path.abspath(path)).as_uri()}?mode=ro"
 
 
 async def _execute_patiently(connection: aiosqlite.Connection, sql: str) -> None:
