@@ -126,6 +126,7 @@ class _Client:
         self.error = error
         self.options: dict[str, Any] = {}
         self.exits = 0
+        self.closed: list[str] = []
         self.aio = self
         self.live = self
 
@@ -133,6 +134,14 @@ class _Client:
         """Record the connection options."""
         self.options = options
         return self
+
+    async def aclose(self) -> None:
+        """Let go of the async connections."""
+        self.closed.append("async")
+
+    def close(self) -> None:
+        """Let go of the rest."""
+        self.closed.append("sync")
 
     async def __aenter__(self) -> _Session:
         """Open."""
@@ -150,6 +159,14 @@ def _provider(client: _Client) -> GeminiProvider:
     tool = {"name": "f", "description": "d", "parameters": {"type": "object"}}
     fake: Any = client
     return GeminiProvider(SecretStr(KEY), "m", "be brief", [tool], client=fake)
+
+
+@pytest.mark.asyncio
+async def test_closing_the_provider_closes_the_client() -> None:
+    """Both halves of Google's client hold connections."""
+    client = _Client(_Session())
+    await _provider(client).close()
+    assert client.closed == ["async", "sync"]
 
 
 @pytest.mark.asyncio
