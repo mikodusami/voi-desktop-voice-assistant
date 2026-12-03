@@ -33,7 +33,7 @@ from uuid import UUID
 
 from voi.agents import sandbox, workspace
 from voi.core import models
-from voi.execution import reports
+from voi.execution import reports, steps
 from voi.orchestration import executor
 from voi.runtime import supervisor
 from voi.security import engine, files
@@ -198,8 +198,10 @@ class SuiteRunner:
         permissions: Callable[[], engine.PermissionEngine],
         report_folder: Path,
         choose: Callable[[str], Plan] = plan_for,
+        board: steps.StepBoard | None = None,
     ) -> None:
         """Remember who starts processes, who decides, and where reports go."""
+        self._board = board or steps.StepBoard()
         self._processes = processes
         self._permissions = permissions
         self._reports = report_folder
@@ -235,10 +237,12 @@ class SuiteRunner:
                 arguments=plan.command,
             ),
         )
+        self._board.note(task.id, "copy")
         try:
             async with workspace.room(task.folder) as (room, copied):
                 if cancellation.is_cancelled:
                     return reports.failed(task, attempt, "stopped before it started")
+                self._board.note(task.id, "run", plan.name)
                 outcome = await run_plan(
                     self._processes, room, plan, context, cancellation
                 )
