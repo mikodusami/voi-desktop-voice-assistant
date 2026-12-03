@@ -36,7 +36,7 @@ from voi.runtime import supervisor
 from voi.security import engine
 from voi.security import models as security_models
 
-__all__ = ["ALLOWANCE", "EXECUTOR_ID", "TOOL", "ClaudeExecutor"]
+__all__ = ["ALLOWANCE", "EXECUTOR_ID", "TOOL", "ClaudeExecutor", "text_in"]
 
 EXECUTOR_ID: Final[str] = "claude"
 """The name tasks use to ask for this executor."""
@@ -66,7 +66,18 @@ ALLOWANCE: Final[security_models.Allowance] = security_models.Allowance(
 
 
 class ClaudeExecutor:
-    """Runs read-only Claude jobs. Follows the ``TaskExecutor`` contract."""
+    """Runs read-only Claude jobs. Follows the ``TaskExecutor`` contract.
+
+    The attributes below say what this kind of Claude may do. ``editor.ClaudeEditor``
+    changes them. Everything else, above all the walls, is shared.
+    """
+
+    tool = TOOL
+    risk = security_models.RiskLevel.READ_ONLY
+    brief = _BRIEF
+    abilities = "Read,Grep,Glob"
+    mode = "dontAsk"
+    writes = False
 
     def __init__(
         self,
@@ -115,16 +126,7 @@ class ClaudeExecutor:
         context = security_models.ExecutionContext(
             task_id=task.id, attempt_id=attempt.id, revision=attempt.task_revision
         )
-        await self._permissions().require(
-            context,
-            security_models.Operation(
-                tool=TOOL,
-                risk=security_models.RiskLevel.READ_ONLY,
-                summary="let Claude read a copy of the folder",
-                reads=(task.folder,),
-                domains=(gatekeeper.HOST,),
-            ),
-        )
+        await self._ask(task.folder, context)
         try:
             async with workspace.room(task.folder) as (room, _copied):
                 if cancellation.is_cancelled:
@@ -137,6 +139,21 @@ class ClaudeExecutor:
         if not outcome.verified:
             raise RuntimeError("Claude could not be proved to have stopped")
         return await self._conclude(task, attempt, outcome)
+
+    async def _ask(
+        self, folder: str, context: security_models.ExecutionContext
+    ) -> None:
+        """Ask the permission engine. Raises ``PermissionDeniedError`` for a no."""
+        await self._permissions().require(
+            context,
+            security_models.Operation(
+                tool=self.tool,
+                risk=self.risk,
+                summary="give Claude a copy of the folder",
+                reads=(folder,),
+                domains=(gatekeeper.HOST,),
+            ),
+        )
 
     async def interrupt(self, attempt_id: UUID) -> bool:
         """Stop whatever an attempt left running, and say whether that is proved."""
@@ -156,7 +173,7 @@ class ClaudeExecutor:
         """
         home = f"{room}/home"
         wishes = "".join(f"\n- {wish}" for wish in task.constraints)
-        brief = f"{_BRIEF}\n# The job\n\n{task.objective}\n"
+        brief = f"{self.brief}\n# The job\n\n{task.objective}\n"
         if wishes:
             brief += f"\nThe user added:\n{wishes}\n"
         (Path(home) / "brief.md").write_text(brief, encoding="utf-8")
@@ -165,15 +182,17 @@ class ClaudeExecutor:
         ) as door:
             return await self._processes.run(
                 supervisor.CommandTemplate(
-                    name=TOOL,
+                    name=self.tool,
                     executable=sandbox.SANDBOX_EXEC,
                     arguments=(
                         "-p",
-                        sandbox.profile(self._program, room, door.port),
+                        sandbox.profile(
+                            self._program, room, door.port, may_edit=self.writes
+                        ),
                         self._program,
                         *self._arguments(f"{home}/brief.md"),
                     ),
-                    risk=security_models.RiskLevel.READ_ONLY,
+                    risk=self.risk,
                     timeout_seconds=self._settings.attempt_timeout_seconds,
                     max_output_bytes=5_000_000,
                 ),
@@ -202,10 +221,10 @@ class ClaudeExecutor:
             "--safe-mode",
             "--restricted",
             "--tools",
-            "Read,Grep,Glob",
+            self.abilities,
             "--strict-mcp-config",
             "--permission-mode",
-            "dontAsk",
+            self.mode,
             "--no-session-persistence",
             "--model",
             self._settings.model,
@@ -221,29 +240,10 @@ class ClaudeExecutor:
         attempt: models.ExecutionAttempt,
         outcome: supervisor.ProcessOutcome,
     ) -> models.ExecutionResult:
-        """Turn Claude's output into a result. Anything odd is a failure."""
-        if outcome.timed_out:
-            return reports.failed(task, attempt, "Claude ran out of time")
-        if outcome.stopped:
-            return reports.failed(task, attempt, "Claude was stopped")
-        answer = _answer_in(outcome.stdout)
-        if answer.get("subtype") == "error_max_budget_usd":
-            return reports.failed(task, attempt, "Claude reached its cost limit")
-        text = answer.get("result")
-        if (
-            outcome.exit_code != 0
-            or answer.get("is_error") is not False
-            or not isinstance(text, str)
-            or not text.strip()
-        ):
-            status = answer.get("api_error_status")
-            reason = {
-                401: "Anthropic refused the API key",
-                400: "Anthropic refused the request; check the account's credit",
-                403: "a request was refused; the turn limit may be used up",
-                429: "Anthropic is limiting requests; try again later",
-            }.get(status if isinstance(status, int) else 0, "Claude did not finish")
-            return reports.failed(task, attempt, reason)
+        """Turn Claude's output into a result."""
+        text, problem = text_in(outcome)
+        if text is None:
+            return reports.failed(task, attempt, problem)
         return await reports.finished(
             task,
             attempt,
@@ -254,6 +254,32 @@ class ClaudeExecutor:
             side_effect="A copy of the folder was read by Claude at Anthropic.",
             verification="Claude's process has ended. Its findings were not checked.",
         )
+
+
+def text_in(outcome: supervisor.ProcessOutcome) -> tuple[str | None, str]:
+    """Return Claude's final text, or ``None`` and why not. Odd means failed."""
+    if outcome.timed_out:
+        return None, "Claude ran out of time"
+    if outcome.stopped:
+        return None, "Claude was stopped"
+    answer = _answer_in(outcome.stdout)
+    if answer.get("subtype") == "error_max_budget_usd":
+        return None, "Claude reached its cost limit"
+    text = answer.get("result")
+    if (
+        outcome.exit_code == 0
+        and answer.get("is_error") is False
+        and isinstance(text, str)
+        and text.strip()
+    ):
+        return text, ""
+    status = answer.get("api_error_status")
+    return None, {
+        401: "Anthropic refused the API key",
+        400: "Anthropic refused the request; check the account's credit",
+        403: "a request was refused; the turn limit may be used up",
+        429: "Anthropic is limiting requests; try again later",
+    }.get(status if isinstance(status, int) else 0, "Claude did not finish")
 
 
 def _answer_in(output: bytes) -> dict[str, Any]:
