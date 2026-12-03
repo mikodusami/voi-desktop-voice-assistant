@@ -5,7 +5,7 @@ just very creative. Everything is forbidden unless listed here:
 
 - run: the one program, and nothing else;
 - read: that program, the room and macOS's own basics;
-- write: the room's ``home``, never the copied project;
+- write: the room's ``home``, and the copied project only for editing jobs;
 - network: one port on this Mac, where the gatekeeper lives.
 
 .. warning::
@@ -37,15 +37,21 @@ def _quoted(path: str) -> str:
     return f'"{escaped}"'
 
 
-def profile(executable: str, room: str, port: int) -> str:
+def profile(executable: str, room: str, port: int, *, may_edit: bool = False) -> str:
     """Return the rules for ``executable`` working in ``room``.
 
     Both paths must be real, with no links: macOS compares real paths, and a rule for a
     link guards nothing. Raises ``ValueError`` for a path or port that cannot be used.
+
+    ``may_edit`` also opens the copied project for writing. The real one stays out of
+    reach either way.
     """
     if not 0 < port < 65_536:
         raise ValueError("the port is out of range")
     program = _quoted(executable)
+    writable = f"(subpath {_quoted(room + '/home')})"
+    if may_edit:
+        writable += f" (subpath {_quoted(room + '/work')})"
     return f"""(version 1)
 (deny default)
 (import "system.sb")
@@ -54,7 +60,7 @@ def profile(executable: str, room: str, port: int) -> str:
 (allow sysctl-read)
 (allow file-read-metadata)
 (allow file-read* (literal {program}) (subpath {_quoted(room)}))
-(allow file-write* (subpath {_quoted(room + "/home")}))
+(allow file-write* {writable})
 (allow network-outbound (remote ip "localhost:{port}"))
 """
 
