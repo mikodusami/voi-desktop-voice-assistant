@@ -876,7 +876,10 @@ _SECRET_KEY = st.from_regex(r"[A-Z0-9]{12,20}", fullmatch=True)
 
 @st.composite
 def _models_data(draw: st.DrawFn) -> dict[str, Any]:
-    """Generate a ladder of any length with any prices, and any limit."""
+    """Generate a ladder of any length with any prices, and any limit.
+
+    It is in order, and each model has one price.
+    """
     price = st.floats(min_value=0.0, max_value=1000.0)
     rung = st.fixed_dictionaries(
         {
@@ -892,8 +895,11 @@ def _models_data(draw: st.DrawFn) -> dict[str, Any]:
             "long_prompt_factor": st.floats(min_value=1.0, max_value=100.0),
         }
     )
+    rungs = draw(
+        st.lists(rung, min_size=1, max_size=3, unique_by=lambda one: one["model"])
+    )
     changes = {
-        "ladder": tuple(draw(st.lists(rung, min_size=1, max_size=3))),
+        "ladder": tuple(sorted(rungs, key=lambda one: float(str(one["output"])))),
         "limit_enabled": draw(st.booleans()),
         "monthly_limit_usd": draw(price),
     }
@@ -3359,3 +3365,14 @@ def test_valid_settings_round_trip_through_file(data: dict[str, Any]) -> None:
         result = load_settings(path)
 
     assert result.model_dump() == data
+
+
+def test_the_ladder_must_make_sense() -> None:
+    """Upwards only, and one price per model. Both mistakes would cost money quietly."""
+    haiku, low, medium, opus = ModelSettings().ladder
+    ModelSettings(ladder=(low, medium, opus))
+    with pytest.raises(ValidationError, match="cheapest to the dearest"):
+        ModelSettings(ladder=(opus, haiku))
+    cheaper = medium.model_copy(update={"input": 0.5})
+    with pytest.raises(ValidationError, match="two different prices"):
+        ModelSettings(ladder=(low, cheaper))
