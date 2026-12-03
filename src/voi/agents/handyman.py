@@ -19,6 +19,7 @@ import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, Final
+from uuid import UUID
 
 from voi import config
 from voi.agents import claude, editor, gatekeeper, toolserver, workspace
@@ -105,6 +106,10 @@ class Handyman(editor.ClaudeEditor):
         self._prices = prices
         self._search_model = search_model
         self._results = results
+        self._searched: dict[UUID, int] = {}
+        """Questions to the web so far, per attempt. All its models share the limit."""
+        self._unproved: set[UUID] = set()
+        """Attempts with a command that could not be proved to have stopped."""
 
     async def execute(
         self,
@@ -112,7 +117,29 @@ class Handyman(editor.ClaudeEditor):
         attempt: models.ExecutionAttempt,
         cancellation: executor.CancellationToken,
     ) -> models.ExecutionResult:
-        """Do one job. With a folder, it ends in the review. Without, in a folder."""
+        """Do one job. With a folder, it ends in the review. Without, in a folder.
+
+        Raises ``RuntimeError`` if a command could not be proved to have stopped. Then
+        the job was cancelled at once, so nothing it made is applied, and the
+        orchestrator treats the attempt as one that may still be running.
+        """
+        try:
+            result = await self._execute(task, attempt, cancellation)
+        finally:
+            self._searched.pop(attempt.id, None)
+            unproved = attempt.id in self._unproved
+            self._unproved.discard(attempt.id)
+        if unproved:
+            raise RuntimeError("a command could not be proved to have stopped")
+        return result
+
+    async def _execute(
+        self,
+        task: models.Task,
+        attempt: models.ExecutionAttempt,
+        cancellation: executor.CancellationToken,
+    ) -> models.ExecutionResult:
+        """Do the job, as ``execute`` says."""
         if task.folder is not None:
             return await super().execute(task, attempt, cancellation)
         context = security_models.ExecutionContext(
@@ -215,7 +242,6 @@ class _Bench:
         # Not Claude's own home: a command must not be able to change Claude's settings.
         self._scratch = f"{room}/scratch"
         os.mkdir(self._scratch, 0o700)
-        self._searches = 0
 
     @property
     def tools(self) -> tuple[toolserver.Tool, ...]:
@@ -289,7 +315,10 @@ class _Bench:
             self._cancellation,
         )
         if not outcome.verified:
-            raise toolserver.ToolError("The command could not be stopped properly.")
+            # It may still be changing the work. Nothing of this job can be trusted.
+            self._owner._unproved.add(self._context.attempt_id)
+            self._cancellation.cancel()
+            raise toolserver.ToolError("The command could not be stopped. Job ended.")
         if outcome.timed_out:
             return "The command ran out of time and was stopped."
         printed = outcome.stdout.decode("utf-8", "replace")
@@ -300,7 +329,9 @@ class _Bench:
 
     async def _document(self, given: dict[str, Any]) -> str:
         """Return a document's text."""
-        path = str(given.get("path", ""))
+        path = given.get("path")
+        if not isinstance(path, str):
+            raise toolserver.ToolError("Give a path.")
         place = _inside(self._work, path)
         if not place.startswith(f"{self._work}/"):
             raise toolserver.ToolError("Only files in the working directory.")
@@ -316,18 +347,23 @@ class _Bench:
 
     async def _web(self, given: dict[str, Any]) -> str:
         """Research one question through Voi."""
-        question = str(given.get("question", "")).strip()
+        question = given.get("question")
+        question = question.strip() if isinstance(question, str) else ""
         if not question or len(question) > 1_000:
             raise toolserver.ToolError("Ask one question of at most 1000 characters.")
-        if self._searches >= _MOST_SEARCHES:
+        searched = self._owner._searched
+        attempt = self._context.attempt_id
+        if searched.get(attempt, 0) >= _MOST_SEARCHES:
             raise toolserver.ToolError("No more questions for this job.")
+        if self._cancellation.is_cancelled:
+            raise toolserver.ToolError("The job was stopped.")
         await self._allow(
             research.TOOL,
             "search the web with Google",
             question,
             domains=(research.HOST,),
         )
-        self._searches += 1
+        searched[attempt] = searched.get(attempt, 0) + 1
         self._owner._board.note(self._task.id, "web", "Google Search")
         try:
             found = await research.search_and_settle(
@@ -340,7 +376,11 @@ class _Bench:
             )
         except (research.ResearchError, ledger.LimitReachedError) as error:
             raise toolserver.ToolError(f"That did not work: {error}.") from None
-        sources = "\n".join(f"- {s.title}: {s.url}" for s in found.sources[:20])
+        sources = "\n".join(
+            f"- {s.title}: {s.url}"
+            for s in found.sources[:20]
+            if research.is_https(s.url)
+        )
         if not sources:
             raise toolserver.ToolError("No real sources were found, so no answer.")
         return f"Unchecked answer from the web:\n{found.text}\n\nSources:\n{sources}"
