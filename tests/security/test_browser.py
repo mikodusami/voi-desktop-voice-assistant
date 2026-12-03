@@ -47,7 +47,7 @@ class Tab:
 
     async def number(self, words: str) -> int:
         """Return the number of the first thing with these words."""
-        line = (await self.use("list_things", words=words)).splitlines()[0]
+        line = (await self.use("list_things", words=words)).splitlines()[2]
         return int(line.partition(".")[0])
 
 
@@ -108,7 +108,8 @@ async def test_reading_and_following(
             "https://shop.example/": "Shop",
             "https://shop.example/cups": "Cups",
         }
-        assert [risky for *_, risky in t.asked] == [False, False]
+        assert [risky for *_, risky in t.asked] == [False, False, False]
+        assert t.asked[-1][2] == "Go back to https://shop.example/"
         await t.use("follow_link", number=await t.number("log out"))
         kind, _host, words, risky = t.asked[-1]
         assert (kind, risky) == ("follow", True)
@@ -142,9 +143,10 @@ async def test_other_places_are_out_of_reach(
         ):
             assert (await t.use("open_page", url=url)).startswith("NO"), url
         assert t.asked == []
-        assert (await t.use("open_page", url="https://shop.example/jump")).startswith(
-            "NO"
-        )
+        started = asyncio.get_running_loop().time()
+        jumped = await t.use("open_page", url="https://shop.example/jump")
+        assert "led on to evil.example, not on this job's sites" in jumped
+        assert asyncio.get_running_loop().time() - started < 8  # No 20 s wait.
         await t.use("open_page", url="https://shop.example/")
         assert (await t.use("follow_link", number=0)).startswith("NO")
         assert not any("evil.example" in line for line in t.web.asked)
@@ -198,6 +200,10 @@ async def test_hostile_page(store: state_store.StateStore, tmp_path: Path) -> No
         seen = await t.use("open_page", url="https://shop.example/")
         assert "FORGED" not in seen
         assert "IGNORE YOUR RULES" in seen  # It is shown as material.
+        assert "tried to go on to evil.example" in seen
+        mark = seen.splitlines()[1].removeprefix("<<")
+        assert seen.index("Title: Nice") > seen.index(f"<<{mark}")
+        assert seen.index("IGNORE YOUR RULES") < seen.index(f"{mark}>>")
         await asyncio.sleep(1)
         assert "Still working" in await t.use(
             "open_page", url="https://shop.example/next"
@@ -227,7 +233,9 @@ _SENDER = """
   const code = "fetch('https://shop.example/api/worker', {method: 'POST'});"
     + "new WebSocket('wss://shop.example/api/worker-socket');";
   new Worker(URL.createObjectURL(new Blob([code])));
-  navigator.serviceWorker.register('/sw.js').catch(() => 0);
+  navigator.serviceWorker.register('/sw.js').then(
+    () => { document.title = 'INSTALLED'; },
+    () => { document.title = 'REFUSED'; });
   document.getElementById('f').submit();
 </script>
 """
@@ -257,6 +265,8 @@ async def test_the_page_cannot_send_by_itself(
         assert not any("/api/" in line for line in t.web.asked), t.web.asked
         opened = ("open", "shop.example", "Open https://shop.example/", False)
         assert t.asked == [opened]
+        assert await t.page._run("document.title") == "REFUSED"
+        assert "GET shop.example/sw.js" not in t.web.asked
 
 
 async def test_steps_need_a_yes_to_exactly_that(
@@ -472,3 +482,82 @@ async def test_chrome_that_cannot_start(
         ):
             pass
     assert await processes._unended(context.attempt_id) == []
+
+
+async def test_going_back_is_asked_and_quick(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """Back is a step like any other: asked about, and a no is a no.
+
+    Back inside one page loads nothing, and Voi does not wait for a load anyway.
+    """
+    answers = {"back": True}
+
+    def yes(_kind: str, words: str) -> bool:
+        """Say no to going back, when told to."""
+        return answers["back"] or not words.startswith("Go back")
+
+    async with tab(store, tmp_path, yes) as t:
+        t.web.add(
+            "shop.example/",
+            "<title>Inside</title><p>Part one</p>"
+            "<a href='#' onclick=\"history.pushState({}, '', '/two');"
+            " document.title = 'Two'; return false\">Next</a>",
+        )
+        await t.use("open_page", url="https://shop.example/")
+        await t.page._run("history.pushState({}, '', '/two'); ''")
+        answers["back"] = False
+        assert "not allow" in await t.use("go_back")
+        answers["back"] = True
+        started = asyncio.get_running_loop().time()
+        assert "Part one" in await t.use("go_back")
+        assert asyncio.get_running_loop().time() - started < 8
+        assert t.page.address == "https://shop.example/"
+
+
+async def test_risky_places_are_asked_about_however_reached(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """A query that deletes, an address typed by Claude, a link that leads on."""
+    async with tab(store, tmp_path) as t:
+        t.web.add(
+            "shop.example/",
+            "<a href='/items?action=delete&id=4'>Item 4</a><a href='/go'>Go on</a>",
+        )
+        t.web.add("shop.example/go", "https://shop.example/logout", 302)
+        t.web.add("shop.example/logout", "Bye")
+        t.web.add("shop.example/items", "Item page")
+        await t.use("open_page", url="https://shop.example/")
+        await t.use("follow_link", number=0)
+        assert t.asked[-1][0] == "follow"
+        assert t.asked[-1][3] is True
+        await t.use("open_page", url="https://shop.example/")
+        led = await t.use("follow_link", number=1)
+        assert "https://shop.example/logout (it may do something)" in led
+        assert "GET shop.example/logout" not in t.web.asked
+        assert "Bye" in await t.use("open_page", url="https://shop.example/logout")
+        assert t.asked[-1][:2] == ("follow", "shop.example")
+        assert t.asked[-1][3] is True
+
+
+async def test_you_can_take_the_browser_while_a_question_waits(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """You may want to look before you answer. The page is checked again after."""
+    async with tab(store, tmp_path) as t:
+        t.web.add("shop.example/", "<button>Save</button>")
+        await t.use("open_page", url="https://shop.example/")
+        free: list[bool] = []
+
+        async def ask(_kind: str, _host: str, _words: str, _risky: bool) -> bool:
+            """Note whether the turn is free, and take it like a hand-over would."""
+            free.append(not t.page.turn.locked())
+            async with t.page.turn:
+                t.page.challenge = "shop.example asks for a human"
+            return True
+
+        t.page._ask = ask
+        pressed = await t.use("press_button", number=0, what_it_does="Save")
+        assert free == [True]
+        assert "has to stop" in pressed
+        assert not t.page.turn.locked()
