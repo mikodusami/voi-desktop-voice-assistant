@@ -180,7 +180,9 @@ def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> 
             command=(real, os.path.realpath(npm), "test", "--silent"),
             reads=(
                 _home_of(real),
-                _home_of(npm),
+                # npm is usually a link into its own package. The link's folder would
+                # be the whole install place, with every other program's files.
+                _home_of(os.path.realpath(npm)),
                 *((str(modules),) if has_modules else ()),
             ),
             links=(("node_modules", str(modules)),) if has_modules else (),
@@ -349,6 +351,7 @@ async def run_plan(
             "PYTHONDONTWRITEBYTECODE": "1",
             "CI": "1",
             "NO_COLOR": "1",
+            **toolbox.offline(home),
         },
     )
 
