@@ -86,6 +86,7 @@ from voi.config import (
     ConfigError,
     FilesSettings,
     LoggingSettings,
+    ModelSettings,
     NonBlankStr,
     NotificationSettings,
     OrchestrationSettings,
@@ -117,7 +118,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
             "max_turns": 25,
             "max_budget_usd": 1.0,
             "folder": None,
-            "model": "sonnet",
+            "model": "auto",
             "auto_apply": (),
         },
     },
@@ -135,6 +136,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "files": {"places": None},
     "research": {"model": "gemini-3.8-flash"},
+    "models": ModelSettings().model_dump(),
     "notifications": {
         "mode": "normal",
         "consolidation_window_seconds": 5,
@@ -153,6 +155,7 @@ _SECTION_MODELS: dict[str, type[BaseModel]] = {
     "audio": AudioSettings,
     "files": FilesSettings,
     "research": ResearchSettings,
+    "models": ModelSettings,
     "notifications": NotificationSettings,
     "logging": LoggingSettings,
 }
@@ -730,7 +733,8 @@ def _toml_string(value: str) -> str:
 def _toml_value(value: object) -> str:
     """Encode one Python value as TOML.
 
-    :param value: A ``bool``, ``int``, finite ``float``, ``str`` or a tuple of them.
+    :param value: A ``bool``, ``int``, finite ``float``, ``str``, or a
+        tuple or mapping of them.
     :type value: object
     :returns: The TOML literal.
     :rtype: str
@@ -749,6 +753,13 @@ def _toml_value(value: object) -> str:
         return _toml_string(value)
     if isinstance(value, tuple):
         return f"[{', '.join(map(_toml_value, value))}]"
+    if isinstance(value, Mapping):
+        pairs = (
+            f"{key} = {_toml_value(item)}"
+            for key, item in value.items()
+            if item is not None
+        )
+        return f"{{{', '.join(pairs)}}}"
     raise TypeError(f"unsupported TOML value type: {type(value).__name__}")
 
 
@@ -824,7 +835,14 @@ def _without_none(document: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(value, Mapping):
             result[key] = _without_none(value)
         elif value is not None:
-            result[key] = list(value) if isinstance(value, tuple) else value
+            result[key] = (
+                [
+                    _without_none(item) if isinstance(item, Mapping) else item
+                    for item in value
+                ]
+                if isinstance(value, tuple)
+                else value
+            )
     return result
 
 
@@ -854,6 +872,32 @@ _BLANK_TEXT = st.text(alphabet=st.sampled_from(_WHITESPACE), min_size=1, max_siz
 
 _SECRET_KEY = st.from_regex(r"[A-Z0-9]{12,20}", fullmatch=True)
 """An unknown TOML key that cannot be a substring of any fixed problem text."""
+
+
+@st.composite
+def _models_data(draw: st.DrawFn) -> dict[str, Any]:
+    """Generate a ladder of any length with any prices, and any limit."""
+    price = st.floats(min_value=0.0, max_value=1000.0)
+    rung = st.fixed_dictionaries(
+        {
+            "label": _NON_BLANK_TEXT,
+            "model": _NON_BLANK_TEXT,
+            "effort": st.sampled_from(["low", "medium", "high", "xhigh", "max"]),
+            "input": price,
+            "output": price,
+            "cache_write": price,
+            "cache_write_long": price,
+            "cache_read": price,
+            "long_prompt": st.none() | st.integers(1, 10_000_000),
+            "long_prompt_factor": st.floats(min_value=1.0, max_value=100.0),
+        }
+    )
+    changes = {
+        "ladder": tuple(draw(st.lists(rung, min_size=1, max_size=3))),
+        "limit_enabled": draw(st.booleans()),
+        "monthly_limit_usd": draw(price),
+    }
+    return {**ModelSettings().model_dump(), **changes}
 
 
 @st.composite
@@ -912,6 +956,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         },
         "files": {"places": None},
         "research": {"model": draw(_NON_BLANK_TEXT)},
+        "models": draw(_models_data()),
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
             "consolidation_window_seconds": draw(
@@ -2835,6 +2880,20 @@ places = ["~/Projects", "/Volumes/Work"]
 [research]
 model = "gemini-x"
 
+[models]
+limit_enabled = false
+
+[[models.ladder]]
+label = "Haiku"
+model = "claude-haiku-5-5"
+input = 0.1
+output = 0.5
+cache_write = 0.125
+cache_write_long = 0.2
+cache_read = 0.01
+long_prompt = 100_000
+long_prompt_factor = 5.0
+
 [notifications]
 mode = "silent"
 consolidation_window_seconds = 0
@@ -2893,6 +2952,9 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
         },
         "files": {"places": ("~/Projects", "/Volumes/Work")},
         "research": {"model": "gemini-x"},
+        "models": ModelSettings(
+            ladder=ModelSettings().ladder[:1], limit_enabled=False
+        ).model_dump(),
         "notifications": {"mode": "silent", "consolidation_window_seconds": 0},
         "logging": {"level": "WARNING", "retention_days": 7},
     }
