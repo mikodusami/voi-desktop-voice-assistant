@@ -68,7 +68,10 @@ def start(home: Path, settings: config.LoggingSettings) -> None:
 
 
 def last_lines(home: Path, count: int) -> tuple[str, ...]:
-    """Return the newest entries, oldest first. No diary yet means none."""
+    """Return the newest entries, oldest first. No diary yet, or a count of 0 or
+    less, means none."""
+    if count <= 0:
+        return ()
     try:
         text = (folder(home) / "voi.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
