@@ -347,6 +347,9 @@ class ProcessSupervisor:
         :param cancellation: Stops it when set.
         :returns: What happened.
         """
+        # At once, before anything else: a command can be over in a blink, and macOS
+        # only knows the start time of a process that has not been cleared away yet.
+        identity = process_start(process.pid)
         out, err = outputs
         streams = [asyncio.ensure_future(output.drain()) for output in outputs]
         ended = asyncio.ensure_future(process.wait())
@@ -355,7 +358,7 @@ class ProcessSupervisor:
         stopped = True
         verified = False
         try:
-            record = await self._record(process.pid, context)
+            record = await self._record(process.pid, identity, context)
             await asyncio.wait(
                 {ended, asked},
                 timeout=template.timeout_seconds,
@@ -365,7 +368,6 @@ class ProcessSupervisor:
         finally:
             asked.cancel()
             # Also after a normal exit: children may have been left behind.
-            identity = record.start_identity if record else None
 
             async def finish() -> bool:
                 """Stop the group and file the paperwork as one shielded job."""
@@ -482,10 +484,13 @@ class ProcessSupervisor:
         # they are reported and never signalled.
         return _group_is_empty(record.pid)
 
-    async def _record(self, pid: int, context: ExecutionContext) -> ManagedProcess:
+    async def _record(
+        self, pid: int, identity: str | None, context: ExecutionContext
+    ) -> ManagedProcess:
         """Store a new process's identity.
 
-        :param pid: The process, which has not been reaped.
+        :param pid: The process.
+        :param identity: Its start, or ``None`` if it was over too fast to tell.
         :param context: The execution that owns it.
         :returns: The stored record.
         """
@@ -493,7 +498,7 @@ class ProcessSupervisor:
             id=uuid4(),
             attempt_id=context.attempt_id,
             pid=pid,
-            start_identity=process_start(pid) or "unknown",
+            start_identity=identity or "unknown",
             started_at=self._clock(),
         )
         async with self._store.transaction("supervisor", uuid4()) as tx:
