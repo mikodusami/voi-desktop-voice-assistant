@@ -84,6 +84,8 @@ class Announcer:
         self._stopped = stopped
         self._silent = silent
         self._wakes = wakes
+        self.on_speak: Callable[[bool], None] = lambda _on: None
+        """Called with ``True`` right before speech begins, and ``False`` after it."""
         self._window = window_seconds
         self._gap = gap_seconds
         # A dict keeps the order and refuses doubles.
@@ -126,11 +128,17 @@ class Announcer:
             async for event in events:
                 if event.type not in _NEWS:
                     continue
-                task = await self._store.get_task(event.task_id)
+                try:
+                    task = await self._store.get_task(event.task_id)
+                except Exception as error:
+                    _log.warning("announcement lookup failed: %s", type(error).__name__)
+                    continue
                 if task.status in _WORDS:
-                    self._show(f"[{task.title}: {task.status.value}]")
-                    self._pending[task.id] = None
-                    self._news.set()
+                    clean = "".join(c for c in task.title if c.isprintable())
+                    self._show(f"[{clean}: {task.status.value}]")
+                    if not self._silent:
+                        self._pending[task.id] = None
+                        self._news.set()
 
     async def _talk(self) -> None:
         """Wait for news, then for a quiet moment, then say it."""
@@ -139,7 +147,11 @@ class Announcer:
             await asyncio.sleep(self._window)
             await self._free.wait()
             batch = tuple(self._pending)
-            text = await self._sentence(batch)
+            try:
+                text = await self._sentence(batch)
+            except Exception as error:
+                _log.warning("announcement failed: %s", type(error).__name__)
+                text = None
             # Checked again: reading the database took a moment, and you may have
             # started talking meanwhile. Nothing below waits before speech starts.
             if not self._free.is_set():
@@ -159,6 +171,7 @@ class Announcer:
         Interrupted by a conversation: not settled, so it is said again later. A broken
         voice: settled, because trying forever would be worse, and the line was printed.
         """
+        self.on_speak(True)
         self._speaking = asyncio.create_task(self._voice.speak(text))
         try:
             await asyncio.wait({self._speaking})
@@ -172,6 +185,7 @@ class Announcer:
                 self._speaking.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await asyncio.wait({self._speaking})
+            self.on_speak(False)
             self._speaking = None
 
     async def _news_about(self, task: models.Task) -> str:
@@ -184,7 +198,8 @@ class Announcer:
         title = task.title[:_TITLE]
         ended_well = task.status is models.TaskStatus.COMPLETED
         if task.executor_id in {"tests", "claude_edit"} and ended_well:
-            result = (await self._store.list_attempts(task.id))[-1].result
+            attempts = await self._store.list_attempts(task.id)
+            result = attempts[-1].result if attempts else None
             if result is not None:
                 return f"{title}: {result.summary.partition('.')[0]}."
         return f"{title} {_WORDS[task.status]}."
