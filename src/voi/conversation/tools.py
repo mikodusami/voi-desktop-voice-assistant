@@ -57,6 +57,41 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
         },
     },
     {
+        "name": "run_tests",
+        "description": (
+            "Run one code project's own tests in the background, on a copy without"
+            " network or secret files. Call it only when the user asks for it."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "folder_ticket": {
+                    "type": "string",
+                    "description": "The project folder's ticket from find_files.",
+                }
+            },
+            "required": ["folder_ticket"],
+        },
+    },
+    {
+        "name": "research_web",
+        "description": (
+            "Research one question on the web with Google in the background and save a"
+            " report with its sources. Call it only when the user asks for it."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "A few words."},
+                "question": {
+                    "type": "string",
+                    "description": "The whole question, without private details.",
+                },
+            },
+            "required": ["title", "question"],
+        },
+    },
+    {
         "name": "check_task",
         "description": "Get one task's real status and, if it has ended, its result.",
         "parameters": {
@@ -92,7 +127,22 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
         },
     },
 )
-"""The forms Gemini may fill in when Claude is switched on."""
+"""Every form there is. ``TaskTools.declarations`` offers only what works today."""
+
+_NEEDS: Final[Mapping[str, str]] = {
+    "delegate_to_claude": "claude",
+    "run_tests": "tests",
+    "research_web": "research",
+}
+"""Which worker a form needs. The others need none."""
+
+
+_RESULT: Final[Mapping[str, str]] = {
+    "claude": "report_from_claude_unverified",
+    "tests": "verdict_from_the_exit_code_then_output",
+    "research": "answer_from_the_web_unverified",
+}
+"""What a result is called, so that nobody mistakes an opinion for a fact."""
 
 
 class _Form(BaseModel):
@@ -107,6 +157,19 @@ class _Delegate(_Form):
     title: models.Title
     objective: models.Text
     folder_ticket: str | None = Field(default=None, max_length=50)
+
+
+class _Tests(_Form):
+    """Which project to test."""
+
+    folder_ticket: str = Field(max_length=50)
+
+
+class _Question(_Form):
+    """What to look up."""
+
+    title: models.Title
+    question: models.Text
 
 
 class _Which(_Form):
@@ -130,6 +193,7 @@ class TaskTools:
         engine: orchestrator.Orchestrator,
         places: file_map.FileMap,
         usual_folder: str | None = None,
+        workers: frozenset[str] = frozenset(_NEEDS.values()),
     ) -> None:
         """Remember the database, for facts, the orchestrator, for decisions, and the
         map.
@@ -139,12 +203,31 @@ class TaskTools:
         self._places = places
         self._usual = usual_folder
         self._run = uuid4()
-        self.names = frozenset(tool["name"] for tool in DECLARATIONS)
+        self.workers = workers
+        self.declarations = tuple(
+            tool
+            for tool in DECLARATIONS
+            if _NEEDS.get(tool["name"]) in {None, *workers}
+        )
+        self.names = frozenset(tool["name"] for tool in self.declarations)
 
     async def handle(self, call: provider.ToolCall) -> Mapping[str, Any]:
         """Do what one form asks, or explain what is wrong with it."""
         try:
-            match call.name:
+            match call.name if call.name in self.names else "":
+                case "run_tests":
+                    wanted = _Tests.model_validate(call.arguments)
+                    return await self._test(call, wanted.folder_ticket)
+                case "research_web":
+                    asked = _Question.model_validate(call.arguments)
+                    return await self._send(
+                        call,
+                        models.CreateTask(
+                            title=asked.title,
+                            objective=asked.question,
+                            preferred_executor="research",
+                        ),
+                    )
                 case "delegate_to_claude":
                     job = _Delegate.model_validate(call.arguments)
                     return await self._delegate(call, job)
@@ -189,9 +272,35 @@ class TaskTools:
             }
         answer = await self._send(
             call,
-            models.CreateTask(title=job.title, objective=job.objective, folder=folder),
+            models.CreateTask(
+                title=job.title,
+                objective=job.objective,
+                folder=folder,
+                preferred_executor="claude",
+            ),
         )
         return {**answer, "folder": PurePosixPath(folder).name}
+
+    async def _test(self, call: provider.ToolCall, ticket: str) -> Mapping[str, Any]:
+        """Ask for a test run. Voi writes the whole job, the model only picks the
+        folder.
+        """
+        entry = self._places.redeem(ticket)
+        if entry is None or not entry.is_folder:
+            return {
+                "error": "Nothing was started. Find the project with find_files first."
+            }
+        name = PurePosixPath(entry.path).name
+        answer = await self._send(
+            call,
+            models.CreateTask(
+                title=f"Tests of {name}"[:200],
+                objective="Run the project's own tests.",
+                folder=entry.path,
+                preferred_executor="tests",
+            ),
+        )
+        return {**answer, "folder": name}
 
     async def _send(
         self, call: provider.ToolCall, payload: models.CommandPayload
@@ -234,7 +343,7 @@ class TaskTools:
         if result is None:
             return answer
         if result.success and task.status is models.TaskStatus.COMPLETED:
-            answer["report_from_claude_unverified"] = result.summary
+            answer[_RESULT.get(task.executor_id or "", "result")] = result.summary
             answer["report_is_saved"] = bool(result.artifacts)
         elif not result.success:
             answer["problem"] = result.error
