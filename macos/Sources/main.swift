@@ -3,6 +3,7 @@
 //   Voi --socket PATH                 normal use, started by `voi start`
 //   Voi --socket PATH --file AUDIO    hears a file instead of the microphone (tests)
 //   Voi --self-test                   checks the parts that need no hardware
+//   Voi --menu-test                   clicks through the menu by program
 //   Voi --pictures FOLDER             draws every pill state into PNG files
 //   Voi --vitals                      prints one reading of the computer's vitals
 //   Voi --focus-test                  shows the pill and checks that focus stays put
@@ -28,6 +29,8 @@ MainActor.assumeIsolated {
 
     if CommandLine.arguments.contains("--self-test") {
         selfTest()
+    } else if CommandLine.arguments.contains("--menu-test") {
+        menuTest()
     } else if let folder = value(after: "--pictures") {
         drawPictures(into: folder)
     } else if CommandLine.arguments.contains("--vitals") {
@@ -47,7 +50,9 @@ func serve(_ path: String) {
     guard let wire = Wire(path: path) else { fail("Voi is not running.") }
     let pill = Pill()
     let dashboard = Dashboard()
-    let menu = MenuIcon(dashboard: dashboard, pill: pill)
+    let menu = MenuIcon(dashboard: dashboard, pill: pill) { action, on in
+        wire.send(["type": "menu", "action": action, "on": on])
+    }
     let file = value(after: "--file")
     let ears = Ears(
         send: wire.send, sendAudio: wire.send(audio:),
@@ -82,6 +87,11 @@ func serve(_ path: String) {
                         since: Date(timeIntervalSince1970: $0["since"] as? Double ?? 0))
                 }
                 DispatchQueue.main.async { dashboard.model.jobs = jobs }
+            case "status":
+                let talking = message["talking"] as? Bool ?? false
+                let muted = message["muted"] as? Bool ?? false
+                let wake = message["wake"] as? Bool ?? false
+                DispatchQueue.main.async { menu.status = (talking, muted, wake) }
             case "vitals":
                 // Only when somebody asked Voi about the computer.
                 DispatchQueue.global(qos: .utility).async { wire.send(["type": "vitals", "vitals": measure()]) }
@@ -116,10 +126,16 @@ func microphoneAllowed(_ isFile: Bool, _ wire: Wire) -> Bool {
     return allowed
 }
 
-/// The little icon in the menu bar: the panel, its colours and the location permission.
+/// The little icon in the menu bar: talking, muting, "Hey Voi", the panel and its looks.
+///
+/// It shows what Python last reported and sends wishes. Python decides and reports back, so
+/// a tick in this menu is always a fact.
 @MainActor
 final class MenuIcon: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let talk = NSMenuItem(title: "", action: #selector(toggleTalk), keyEquivalent: "")
+    private let mute = NSMenuItem(title: "", action: #selector(toggleMute), keyEquivalent: "")
+    private let wake = NSMenuItem(title: "Listen for Wake Phrase", action: #selector(toggleWake), keyEquivalent: "")
     private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
     private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
     private let looks: [(title: String, key: String, name: NSAppearance.Name?)] = [
@@ -129,8 +145,11 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let dashboard: Dashboard
     private let pill: Pill
     private var location: LocationPermission!
+    private let wish: (String, Bool) -> Void
+    var status = (talking: false, muted: false, wake: false) { didSet { refresh() } }
 
-    init(dashboard: Dashboard, pill: Pill) {
+    init(dashboard: Dashboard, pill: Pill, wish: @escaping (String, Bool) -> Void) {
+        self.wish = wish
         self.dashboard = dashboard
         self.pill = pill
         super.init()
@@ -138,6 +157,10 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "Voi")
         let menu = NSMenu()
         menu.delegate = self
+        menu.autoenablesItems = false
+        wake.subtitle = "The microphone stays on while waiting"
+        for entry in [talk, mute, wake] { menu.addItem(entry) }
+        menu.addItem(.separator())
         menu.addItem(panel)
         menu.addItem(.separator())
         lookItems = looks.enumerated().map { index, look in
@@ -151,14 +174,20 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         appearance.submenu = submenu
         menu.addItem(appearance)
         menu.addItem(place)
-        for entry in [panel, place] + lookItems { entry.target = self }
+        for entry in [talk, mute, wake, panel, place] + lookItems { entry.target = self }
         item.menu = menu
         refresh()
     }
 
+    var entries: [NSMenuItem] { item.menu?.items ?? [] }
+
     func menuWillOpen(_ menu: NSMenu) { refresh() }
 
     private func refresh() {
+        talk.title = status.talking ? "End Talking" : "Start Talking"
+        mute.title = status.muted ? "Unmute" : "Mute"
+        mute.isEnabled = status.talking || status.wake
+        wake.state = status.wake ? .on : .off
         panel.title = dashboard.isVisible ? "Hide Computer Panel" : "Show Computer Panel"
         place.title = location.label
         let chosen = UserDefaults.standard.string(forKey: "appearance") ?? "auto"
@@ -168,6 +197,9 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         pill.setAppearance(looks[look].name)
     }
 
+    @objc private func toggleTalk() { wish("talk", !status.talking) }
+    @objc private func toggleMute() { wish("mute", !status.muted) }
+    @objc private func toggleWake() { wish("wake", !status.wake) }
     @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
     @objc private func chooseLocation() { location.choose() }
     @objc private func chooseLook(_ sender: NSMenuItem) {
@@ -202,6 +234,34 @@ func measure() -> [String: Any] {
 func printVitals() -> Never {
     print(String(decoding: try! JSONSerialization.data(withJSONObject: measure()), as: UTF8.self))
     exit(0)
+}
+
+/// Clicks through the menu without a mouse and compares it with what was reported.
+@MainActor
+func menuTest() -> Never {
+    var wishes: [String] = []
+    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill()) { wishes.append("\($0) \($1)") }
+    let start = menu.titles
+    check(start.contains("Start Talking") && start.contains("Mute"), "titles at rest")
+    menu.click("Start Talking")
+    menu.click("Start Talking")  // Nothing reported yet, so it is still the same wish.
+    menu.status = (talking: true, muted: true, wake: true)
+    check(menu.titles.contains("End Talking") && menu.titles.contains("Unmute"), "titles follow the report")
+    for title in ["End Talking", "Unmute", "Listen for Wake Phrase"] { menu.click(title) }
+    check(
+        wishes == ["talk true", "talk true", "talk false", "mute false", "wake false"],
+        "wishes: \(wishes)")
+    print("ok")
+    exit(0)
+}
+
+extension MenuIcon {
+    var titles: [String] { entries.map(\.title) }
+    func click(_ title: String) {
+        guard let entry = entries.first(where: { $0.title == title }), entry.isEnabled, let action = entry.action
+        else { fail("FAILED: no entry \(title)") }
+        NSApp.sendAction(action, to: entry.target, from: entry)
+    }
 }
 
 func check(_ truth: Bool, _ what: String) {
