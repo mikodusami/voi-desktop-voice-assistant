@@ -18,6 +18,7 @@ from pydantic import AfterValidator, Field, model_validator
 from voi.core.models import Record, Title, UtcDatetime
 
 __all__ = [
+    "Allowance",
     "Authorization",
     "Channel",
     "Confirmation",
@@ -94,6 +95,17 @@ class GrantTemplate(Record):
         if self.maximum_risk is RiskLevel.PRIVILEGED:
             raise ValueError("privileged operations cannot be granted")
         return self
+
+
+class Allowance(Record):
+    """The most one kind of job ever needs, whatever the template would allow.
+
+    A test run needs no server, and research needs no folder. So they do not get one.
+    """
+
+    tools: Names
+    domains: Names = ()
+    risk: RiskLevel = RiskLevel.READ_ONLY
 
 
 class Grant(GrantTemplate):
