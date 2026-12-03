@@ -5,6 +5,7 @@ import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -192,6 +193,33 @@ def test_failure_halfway_is_rolled_back(
         assert project.state(found) is changes.ChangeState.WAITING
     else:
         assert calls < step
+
+
+def test_a_failed_rollback_is_not_called_nothing(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If putting back fails too, the answer says so, and undo can finish it."""
+    found = project.edit()
+    start = project.tree()
+    real, calls = files.write_file, 0
+
+    def failing(*args: Any, **options: Any) -> object:
+        """Write the first file, then fail every time, also when putting back."""
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise files.FileAccessError("disk full")
+        return real(*args, **options)
+
+    monkeypatch.setattr(files, "write_file", failing)
+    with pytest.raises(changes.ChangeError) as caught:
+        project.store.apply(found.id, found.digest)
+    assert "nothing was applied" not in str(caught.value)
+    assert "voi undo" in str(caught.value)
+    assert project.state(found) is changes.ChangeState.APPLYING
+    monkeypatch.setattr(files, "write_file", real)
+    project.store.undo(found.id)
+    assert project.tree() == start
 
 
 def _apply_and_die(root: Path, folder: Path, survive: int) -> None:
@@ -399,6 +427,12 @@ def test_continuing_from_earlier_changes(project: Project, tmp_path: Path) -> No
     assert (fresh / "src/app.py").read_text() == "mine\n"
     assert not (fresh / "old.py").exists()
     assert (fresh / "src/deep/new.py").read_text() == "new\n"
+    part = tmp_path / "part"
+    (part / "src").mkdir(parents=True)
+    (part / "src/app.py").write_text("one\ntwo\n")
+    # old.py was not copied. Its deletion cannot count as done.
+    assert project.store.overlay(found.id, part, partial=True) == ("old.py",)
+    assert (part / "src/app.py").read_text() == "one\nTWO\nthree\n"
 
 
 def test_continuing_follows_the_same_path_rules(
