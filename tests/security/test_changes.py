@@ -325,6 +325,16 @@ _RUNNING = (
     *("eslint.config.mjs", "jest.setup.js", ".eslintrc.cjs", "sub/next.config.js"),
     *("CMakeLists.txt", "Package.swift", ".mise.toml", ".gitmodules", "Taskfile.yml"),
     *(".devcontainer/devcontainer.json", ".idea/workspace.xml", ".cargo/config.toml"),
+    *("requirements.txt", "requirements-dev.txt", "constraints.in", "go.mod", "go.sum"),
+    *(
+        "uv.lock",
+        "Cargo.lock",
+        "package-lock.json",
+        "bun.lockb",
+        "BUILD.bazel",
+        "BUILD",
+    ),
+    *("AGENTS.md", "sub/CLAUDE.md", ".cursorrules", "flake.nix"),
 )
 
 
@@ -361,6 +371,17 @@ def test_files_that_run_things_are_flagged(
         ("src/app.spec.ts", "edit", False),
         ("tests/test_new.py", "add", False),
         ("src/latest.py", "edit", True),
+        ("e2e/checkout.ts", "edit", False),
+        ("src/CartTest.java", "edit", False),
+        ("src/CartIT.java", "edit", False),
+        ("src/CartTests.swift", "edit", False),
+        ("spec/cart_spec.rb", "edit", False),
+        ("src/cart_spec.rb", "edit", False),
+        ("src/cart-test.js", "edit", False),
+        ("src/tests.py", "edit", False),
+        ("src/Contest.java", "edit", True),
+        ("src/manifest.py", "edit", True),
+        ("src/Submit.kt", "edit", True),
     ],
 )
 def test_weakened_tests_are_never_calm(
@@ -554,3 +575,49 @@ def test_an_unreadable_untouched_copy_stops_everything(project: Project) -> None
     (project.before / "link").symlink_to("/etc/hosts")
     with pytest.raises(changes.ChangeError, match="untouched copy"):
         changes.compare(project.before, project.after)
+
+
+def test_a_new_spelling_keeps_the_old_name(project: Project) -> None:
+    """The Mac takes README.md and readme.md for one file. The content still changes."""
+    (project.before / "README.md").write_text("old\n")
+    (project.real / "README.md").write_text("old\n")
+    (project.after / "README.md").unlink(missing_ok=True)
+    (project.after / "readme.md").write_text("new\n")
+    found = project.propose(tests_passed=True)
+    assert [(c.path, c.kind.value) for c in found.files] == [("README.md", "modified")]
+    assert found.refused == ("readme.md (only a new spelling of README.md)",)
+    assert not found.is_calm
+    project.store.apply(found.id, found.digest)
+    assert sorted(os.listdir(project.real)) == ["README.md", "old.py", "same.py", "src"]
+    assert (project.real / "README.md").read_text() == "new\n"
+    project.store.undo(found.id)
+    assert (project.real / "README.md").read_text() == "old\n"
+
+
+def test_a_path_too_long_to_keep_is_refused(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused by name, not by a crash."""
+    (project.after / "src/a-long-name.py").write_text("x")
+    monkeypatch.setattr(changes, "_LONGEST", 10)
+    found, refused, _contents = changes.compare(project.before, project.after)
+    assert found == ()
+    assert refused == ("src/a-long-name.py... (the path is too long)",)
+
+
+def test_folders_nested_too_deep_are_named(project: Project) -> None:
+    """The Mac cannot reach them by their whole path, but a program can make them."""
+    folder = os.open(project.after, os.O_RDONLY)
+    try:
+        for _ in range(9):
+            os.mkdir("d" * 120, dir_fd=folder)
+            inner = os.open("d" * 120, os.O_RDONLY, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        os.close(os.open("x.py", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=folder))
+    finally:
+        os.close(folder)
+    found, refused, _contents = changes.compare(project.before, project.after)
+    assert found == ()
+    assert len(refused) == 1
+    assert refused[0].startswith("d" * 120)
