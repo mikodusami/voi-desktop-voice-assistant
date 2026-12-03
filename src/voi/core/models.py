@@ -56,6 +56,7 @@ __all__ = [
     "ModifyTask",
     "RetryTask",
     "Task",
+    "TaskContext",
     "TaskPriority",
     "TaskStatus",
 ]
@@ -170,6 +171,22 @@ class ExecutionBudget(Record):
     max_retries: int = Field(default=1, ge=0, le=1)
 
 
+class TaskContext(Record):
+    """What was open when a job was given. Written once and never changed (R10.3).
+
+    ``document`` is set only for a file inside the allowed places, and ``content_hash``
+    is its fingerprint at that moment, so that later changes can be noticed.
+    """
+
+    app: Title
+    title: Annotated[str, StringConstraints(max_length=300)] | None = None
+    document: Folder | None = None
+    content_hash: (
+        Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] | None
+    ) = None
+    captured_at: UtcDatetime
+
+
 class Task(Record):
     """An objective delegated by the user.
 
@@ -187,6 +204,7 @@ class Task(Record):
     :ivar context_id: Originating context. The context tables arrive with T10.
     :ivar folder: The one folder this task is about. It never changes, so the task
         cannot wander off to another one (R10.3).
+    :ivar context: What was open when the task was given. It never changes either.
 
     :invariant: ``RUNNING`` and ``CANCELLING`` have an active attempt.
     :invariant: ``QUEUED``, ``CANCELLED``, ``COMPLETED`` and ``FAILED`` have
@@ -210,6 +228,7 @@ class Task(Record):
     active_attempt_id: UUID | None = None
     redirect_pending: bool = False
     folder: Folder | None = None
+    context: TaskContext | None = None
     created_at: UtcDatetime
     updated_at: UtcDatetime
     completed_at: UtcDatetime | None = None
@@ -353,6 +372,7 @@ class CreateTask(Record):
     priority: TaskPriority = TaskPriority.NORMAL
     preferred_executor: Title | None = None
     folder: Folder | None = None
+    context: TaskContext | None = None
 
 
 class ModifyTask(Record):
@@ -405,7 +425,8 @@ class Command(Record):
     def request_hash(self) -> str:
         """Return a SHA-256 over the source and payload.
 
-        Delivery details (``correlation_id`` and ``created_at``) are excluded,
+        Delivery details (``correlation_id``, ``created_at`` and what was open at that
+        moment) are excluded,
         so a redelivered request hashes the same and a different request that
         reuses the ID does not (P04).
 
@@ -413,7 +434,7 @@ class Command(Record):
         """
         content = {
             "source": self.source.value,
-            "payload": self.payload.model_dump(mode="json"),
+            "payload": self.payload.model_dump(mode="json", exclude={"context"}),
         }
         encoded = json.dumps(content, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode()).hexdigest()
