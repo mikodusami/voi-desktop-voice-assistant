@@ -37,17 +37,27 @@ def _quoted(path: str) -> str:
     return f'"{escaped}"'
 
 
-def profile(executable: str, room: str, port: int, *, may_edit: bool = False) -> str:
+def profile(
+    executable: str,
+    room: str,
+    port: int,
+    *,
+    may_edit: bool = False,
+    tool_port: int | None = None,
+) -> str:
     """Return the rules for ``executable`` working in ``room``.
 
     Both paths must be real, with no links: macOS compares real paths, and a rule for a
     link guards nothing. Raises ``ValueError`` for a path or port that cannot be used.
 
     ``may_edit`` also opens the copied project for writing. The real one stays out of
-    reach either way.
+    reach either way. ``tool_port`` opens one more port on this Mac, for Voi's own
+    tools.
     """
-    if not 0 < port < 65_536:
+    ports = [port] if tool_port is None else [port, tool_port]
+    if not all(0 < one < 65_536 for one in ports):
         raise ValueError("the port is out of range")
+    doors = " ".join(f'(remote ip "localhost:{one}")' for one in ports)
     program = _quoted(executable)
     writable = f"(subpath {_quoted(room + '/home')})"
     if may_edit:
@@ -61,7 +71,7 @@ def profile(executable: str, room: str, port: int, *, may_edit: bool = False) ->
 (allow file-read-metadata)
 (allow file-read* (literal {program}) (subpath {_quoted(room)}))
 (allow file-write* {writable})
-(allow network-outbound (remote ip "localhost:{port}"))
+(allow network-outbound {doors})
 """
 
 
