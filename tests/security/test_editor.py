@@ -58,6 +58,7 @@ class Pencil:
         _context: Any,
         _token: Any,
         _environment: Mapping[str, str],
+        _watch: Any = None,
     ) -> supervisor.ProcessOutcome:
         """Do what the tool name says."""
         self.seen.append((template.name, *template.arguments))
