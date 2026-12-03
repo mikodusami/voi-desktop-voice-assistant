@@ -59,8 +59,7 @@ struct PillView: View {
         let color = model.state.color(in: ink)
         HStack(spacing: 10) {
             ZStack {
-                Circle().fill(color.opacity(0.18)).frame(width: 26, height: 26)
-                Circle().strokeBorder(color.opacity(0.45), lineWidth: 1).frame(width: 26, height: 26)
+                Circle().fill(color.opacity(ink.isDark ? 0.16 : 0.11)).frame(width: 28, height: 28)
                 Image(systemName: model.state.symbol)
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(color)
@@ -89,18 +88,15 @@ struct PillView: View {
                 .animation(.easeOut(duration: 0.1), value: model.level)
             }
         }
-        .padding(.leading, 9).padding(.trailing, 16)
+        .padding(.leading, 8).padding(.trailing, 16)
         .frame(height: 44)
         .background(
             ZStack(alignment: .leading) {
-                Capsule().fill(ink.isDark ? Ink.hex(0x11141B) : Ink.hex(0xFFFFFF))
-                Capsule().fill(LinearGradient(colors: [color.opacity(ink.isDark ? 0.16 : 0.10), .clear], startPoint: .leading, endPoint: .trailing))
+                Capsule().fill(ink.surface)
+                Capsule().fill(LinearGradient(colors: [color.opacity(ink.isDark ? 0.14 : 0.08), .clear], startPoint: .leading, endPoint: .trailing))
             })
-        .overlay(
-            Capsule().strokeBorder(
-                LinearGradient(colors: [ink.rim, ink.line], startPoint: .top, endPoint: .bottom),
-                lineWidth: 1))
         .clipShape(Capsule())
+        .shadow(color: .black.opacity(ink.isDark ? 0.35 : 0.10), radius: 14, y: 4)
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Voi: \(model.state.label)")
