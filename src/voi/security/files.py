@@ -314,8 +314,8 @@ def copy_file(source: str, target: str, *, limit: int = 0) -> int:
     The source gets the same checks as in ``read_file``. On the Mac's own disk this is a
     clone: both files share their content until one of them changes, so it takes no time
     and no space. Elsewhere it is an ordinary copy. Only the content comes along, not
-    the owner's permissions or flags. ``limit`` is the largest size, if it is not the
-    usual one.
+    the owner's permissions or flags: the copy is for this user alone. ``limit`` is the
+    largest size, if it is not the usual one.
 
     Raises ``FileAccessError`` if the source cannot be used safely, or if something is
     already at ``target``.
@@ -340,7 +340,12 @@ def copy_file(source: str, target: str, *, limit: int = 0) -> int:
     if len(data) > most:
         raise FileAccessError("the file is too large")
     try:
-        with open(target, "xb") as file:
+        made = os.open(
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        with os.fdopen(made, "wb") as file:
             file.write(data)
     except OSError:
         raise FileAccessError("the copy could not be written") from None
@@ -358,7 +363,7 @@ def _clone(descriptor: int, target: str) -> bool:
         return False
     # A locked original would give a locked copy that cannot be cleaned up.
     os.chflags(target, 0, follow_symlinks=False)
-    os.chmod(target, 0o644, follow_symlinks=False)
+    os.chmod(target, 0o600, follow_symlinks=False)
     return True
 
 
@@ -393,13 +398,17 @@ def list_directory(path: str) -> tuple[str, ...]:
     :raises FileAccessError: If it cannot be used safely.
     """
     _split(path)
-    with _directory(path) as directory, os.scandir(directory) as entries:
-        names: list[str] = []
-        for entry in entries:
-            if len(names) >= _MAX_ENTRIES:
-                break
-            if not is_protected(entry.name):
-                names.append(entry.name)
+    names: list[str] = []
+    with _directory(path) as directory:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if len(names) >= _MAX_ENTRIES:
+                        break
+                    if not is_protected(entry.name):
+                        names.append(entry.name)
+        except OSError:
+            raise FileAccessError("the folder could not be read") from None
     return tuple(sorted(names))
 
 
