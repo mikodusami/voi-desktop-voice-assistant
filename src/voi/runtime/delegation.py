@@ -20,7 +20,7 @@ from voi import config
 from voi.agents import claude, editor, sandbox
 from voi.conversation import tools
 from voi.execution import changes, file_map, research, suite
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.orchestration import executor, orchestrator
 from voi.runtime import review, supervisor
 from voi.security import credentials, engine, files
@@ -127,6 +127,7 @@ def make_policies(
     google_key: SecretStr,
     has_places: bool,
     report_folder: Path,
+    book: ledger.Ledger,
     desk: review.Reviewer | None = None,
     changed: changes.ChangeStore | None = None,
 ) -> dict[str, executor.ExecutorPolicy]:
@@ -146,6 +147,9 @@ def make_policies(
                 ask,
                 report_folder,
                 research.GoogleSearch(google_key, settings.research.model),
+                book,
+                settings.models,
+                settings.research.model,
             ),
             attempt_timeout_seconds=200,
             allowance=research.ALLOWANCE,
@@ -163,10 +167,18 @@ def make_policies(
         limits = settings.agents.claude
         policies[claude.EXECUTOR_ID] = executor.ExecutorPolicy(
             claude.ClaudeExecutor(
-                processes, ask, limits, helper.key, helper.program, report_folder
+                processes,
+                ask,
+                limits,
+                helper.key,
+                helper.program,
+                report_folder,
+                book=book,
+                rungs=settings.models.ladder,
             ),
             max_concurrent=limits.max_concurrent_sessions,
-            attempt_timeout_seconds=limits.attempt_timeout_seconds,
+            # Twice, because a better model may get a second try.
+            attempt_timeout_seconds=2 * limits.attempt_timeout_seconds,
             allowance=claude.ALLOWANCE,
         )
         if desk is not None and changed is not None:
@@ -180,10 +192,12 @@ def make_policies(
                     report_folder,
                     store=changed,
                     settle=desk.settle,
+                    book=book,
+                    rungs=settings.models.ladder,
                 ),
                 max_concurrent=limits.max_concurrent_sessions,
-                # Claude first, and then the tests of what it made.
-                attempt_timeout_seconds=limits.attempt_timeout_seconds + 620,
+                # Claude, the tests of what it made and of what was there. Twice.
+                attempt_timeout_seconds=2 * (limits.attempt_timeout_seconds + 1240),
                 allowance=editor.ALLOWANCE,
                 counts_as=claude.EXECUTOR_ID,
             )
@@ -199,6 +213,7 @@ async def delegation(
     places: file_map.FileMap,
     usual_folder: str | None = None,
     desk: review.Reviewer | None = None,
+    book: ledger.Ledger | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
@@ -215,7 +230,7 @@ async def delegation(
     guard = asyncio.create_task(made.watch_emergency())
     try:
         yield tools.TaskTools(
-            store, made, places, usual_folder, frozenset(policies), desk
+            store, made, places, usual_folder, frozenset(policies), desk, book
         )
     finally:
         guard.cancel()
