@@ -28,13 +28,14 @@ class Meter:
 
     def __init__(self) -> None:
         """Start before the first byte."""
-        self._raw = b""
+        # Growing byte arrays. Adding to ``bytes`` copies everything every time.
+        self._raw = bytearray()
         self._status = 0
         self._chunked = False
         self._streamed = False
         self._in_body = False
         self._left = 0
-        self._text = b""
+        self._text = bytearray()
         self._counts: dict[str, int] = {}
         self._broken = False
         self._final = False
@@ -74,7 +75,8 @@ class Meter:
             self._read_body()
         except (ValueError, TypeError, LookupError, AttributeError, RecursionError):
             self._broken = True
-            self._raw = self._text = b""
+            self._raw.clear()
+            self._text.clear()
 
     def finish(self) -> None:
         """The answer is over. An answer in one piece is read now."""
@@ -89,12 +91,12 @@ class Meter:
 
     def _read_head(self) -> bool:
         """Read the status and the two headers that matter, once they are all here."""
-        head, gap, rest = self._raw.partition(b"\r\n\r\n")
-        if not gap:
+        end = self._raw.find(b"\r\n\r\n")
+        if end < 0:
             if len(self._raw) > _MAX_LINE:
                 raise ValueError("the head is too long")
             return False
-        lines = head.decode("latin-1").lower().split("\r\n")
+        lines = self._raw[:end].decode("latin-1").lower().split("\r\n")
         self._status = int(lines[0].split(" ")[1])
         for line in lines[1:]:
             name, _, value = line.partition(":")
@@ -102,7 +104,7 @@ class Meter:
                 self._chunked = value.strip() == "chunked"
             if name == "content-type":
                 self._streamed = "event-stream" in value
-        self._raw = rest
+        del self._raw[: end + 4]
         self._in_body = True
         return True
 
@@ -110,32 +112,39 @@ class Meter:
         """Take the content out of its packaging, and read what is complete."""
         if not self._chunked:
             self._take(self._raw)
-            self._raw = b""
+            self._raw.clear()
             return
-        while self._raw:
-            if self._left == 0:
-                size, gap, rest = self._raw.partition(b"\r\n")
-                if not gap:
-                    return
-                if not size:  # The line break after a portion.
-                    self._raw = rest
-                    continue
-                self._left = int(size.split(b";")[0], 16)
-                self._raw = rest
+        # A place marker moves along, and what was read is thrown away once at the end.
+        place = 0
+        try:
+            while place < len(self._raw):
                 if self._left == 0:
-                    self._raw = b""
-                    return
-            piece = self._raw[: self._left]
-            self._raw = self._raw[len(piece) :]
-            self._left -= len(piece)
-            self._take(piece)
+                    end = self._raw.find(b"\r\n", place)
+                    if end < 0:
+                        if len(self._raw) - place > _MAX_LINE:
+                            raise ValueError("a portion has no size")
+                        return
+                    size = bytes(self._raw[place:end])
+                    place = end + 2
+                    if not size:  # The line break after a portion.
+                        continue
+                    self._left = int(size.split(b";")[0], 16)
+                    if self._left == 0:
+                        place = len(self._raw)
+                        return
+                piece = self._raw[place : place + self._left]
+                place += len(piece)
+                self._left -= len(piece)
+                self._take(piece)
+        finally:
+            del self._raw[:place]
 
-    def _take(self, content: bytes) -> None:
+    def _take(self, content: bytearray) -> None:
         """Read complete lines of a stream, or collect an answer in one piece."""
         self._text += content
         if len(self._text) > _MAX_LINE:
             raise ValueError("a line is too long")
-        if not self._streamed:
+        if not self._streamed or b"\n" not in content:
             return
         *lines, self._text = self._text.split(b"\n")
         for line in lines:
