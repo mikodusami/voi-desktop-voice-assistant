@@ -191,6 +191,7 @@ class Companion:
         self._delivering = 0
         self._state: str | None = None
         self._jobs: list[dict[str, Any]] = []
+        self._money: dict[str, Any] = {}
         self._vitals: asyncio.Future[Any] | None = None
         self._question = 0
         self._waiting: asyncio.Future[Any] | None = None
@@ -385,6 +386,13 @@ class Companion:
         except TimeoutError:
             return None
 
+    def show_money(self, known: float, held: float, limit: float | None) -> None:
+        """Update this month's costs on the panel. Only changes are sent."""
+        money = {"known": round(known, 2), "held": round(held, 2), "limit": limit}
+        if money != self._money:
+            self._money = money
+            self._send({"type": "money", **money})
+
     def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
         """Update the job list on the panel. Only changes are sent."""
         if jobs != self._jobs:
@@ -444,6 +452,8 @@ class Companion:
             self._send({"type": "state", "name": self._state})
             self._send({"type": "jobs", "jobs": self._jobs})
             self._send({"type": "status", **self._status})
+            if self._money:
+                self._send({"type": "money", **self._money})
             pinging = asyncio.create_task(self._ping())
             while True:
                 self._receive(*await protocol.read(reader))
