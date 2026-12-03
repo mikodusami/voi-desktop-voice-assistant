@@ -501,6 +501,14 @@ class TaskTools:
             answer["reason"] = result.reason
         return answer
 
+    async def _document_changed(self, context: models.TaskContext) -> bool:
+        """Whether a job's document changed, if Voi may still look at it at all."""
+        if context.document is None or not (
+            await asyncio.to_thread(self._places.covers, context.document)
+        ):
+            return False
+        return await asyncio.to_thread(screen.has_changed, context)
+
     async def _check(self, task_id: UUID) -> Mapping[str, Any]:
         """Read one task's facts from the database. No guessing.
 
@@ -509,9 +517,7 @@ class TaskTools:
         """
         task = await self._store.get_task(task_id)
         answer: dict[str, Any] = {"title": task.title, "status": task.status.value}
-        if task.context is not None and (
-            await asyncio.to_thread(screen.has_changed, task.context)
-        ):
+        if task.context is not None and await self._document_changed(task.context):
             answer["note"] = (
                 "The document that was open when this job began has changed since."
             )
