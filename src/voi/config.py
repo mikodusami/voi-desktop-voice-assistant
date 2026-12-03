@@ -95,6 +95,7 @@ __all__ = [
     "OrchestrationSettings",
     "ResearchSettings",
     "Rung",
+    "TestingSettings",
     "VoiSettings",
     "VoiceSettings",
     "default_config_path",
@@ -450,6 +451,9 @@ class AudioSettings(_SettingsSection):
     wake_word: NonBlankStr = "Hey Voi"
     wake_word_sensitivity: float = Field(default=0.5, ge=0.0, le=1.0)
     wake_enabled: bool = False
+    wake_language: Annotated[
+        str, StringConstraints(pattern=r"^[a-z]{2,3}_[A-Z]{2}$")
+    ] = "en_US"
     input_device: NonBlankStr = "default"
     output_device: NonBlankStr = "default"
 
@@ -582,6 +586,27 @@ class ResearchSettings(_SettingsSection):
     """
 
     model: NonBlankStr = "gemini-3.8-flash"
+
+
+class TestingSettings(_SettingsSection):
+    """How projects are tested that Voi does not know (TOML ``[testing]``; ADR-49).
+
+    Each line of ``commands`` is a folder, two colons and a command, such as
+    ``/Users/me/shop :: make test``. Voi adds a line when you allow a proposed command.
+    It runs only in the locked room.
+    """
+
+    commands: Annotated[
+        tuple[NonBlankStr, ...], Field(strict=False, max_length=200)
+    ] = ()
+
+    __test__ = False  # Its name starts with "Test", but it is no test.
+
+    @property
+    def by_folder(self) -> dict[str, str]:
+        """Return the commands by folder."""
+        parts = (line.partition(" :: ") for line in self.commands)
+        return {folder.strip(): command for folder, mark, command in parts if mark}
 
 
 class BrowserSettings(_SettingsSection):
@@ -721,6 +746,7 @@ class VoiSettings(_SettingsSection):
     files: FilesSettings = Field(default_factory=FilesSettings)
     research: ResearchSettings = Field(default_factory=ResearchSettings)
     browser: BrowserSettings = Field(default_factory=BrowserSettings)
+    testing: TestingSettings = Field(default_factory=TestingSettings)
     models: ModelSettings = Field(default_factory=ModelSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
