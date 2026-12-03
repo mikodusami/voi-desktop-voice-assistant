@@ -34,6 +34,7 @@ __all__ = [
     "FileAccessError",
     "FileChangedError",
     "content_hash",
+    "delete_file",
     "is_protected",
     "list_directory",
     "read_file",
@@ -341,3 +342,26 @@ def write_file(
                     "a temporary file could not be removed; check the folder"
                 ) from None
     return content_hash(data)
+
+
+def delete_file(path: str, *, expected: str) -> None:
+    """Delete one file, if it still has exactly the expected content.
+
+    The same rules as for writing: no links on the way, no protected names. The same
+    tiny gap too: macOS offers no compare-and-delete.
+
+    Raises ``FileChangedError`` if it is not as expected, and ``FileAccessError`` if it
+    cannot be used safely.
+    """
+    folder, name = _split(path)
+    with _directory(folder) as directory:
+        try:
+            current, _ = _read_at(directory, name)
+        except FileNotFoundError:
+            raise FileChangedError("the file no longer exists") from None
+        if content_hash(current) != expected:
+            raise FileChangedError("the file has changed")
+        try:
+            os.unlink(name, dir_fd=directory)
+        except OSError:
+            raise FileAccessError("the file could not be deleted") from None
