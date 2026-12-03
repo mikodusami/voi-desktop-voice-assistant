@@ -14,6 +14,8 @@ struct Problem: Error {
 }
 
 protocol SoundSource: AnyObject {
+    /// Called once if the sound stops by itself, from any thread.
+    var onBroken: (() -> Void)? { get set }
     func start(_ receive: @escaping (AVAudioPCMBuffer) -> Void) throws
     func stop()
 }
@@ -48,6 +50,8 @@ final class Converter {
 final class Microphone: SoundSource {
     private let name: String
     private var engine: AVAudioEngine?
+    private var watcher: NSObjectProtocol?
+    var onBroken: (() -> Void)?
 
     /// `name` is a device name, or "default" for the Mac's own choice.
     init(name: String) {
@@ -75,9 +79,18 @@ final class Microphone: SoundSource {
             throw Problem(text: "The microphone could not be opened.")
         }
         self.engine = engine
+        // Other headphones, or a Bluetooth headset that starts a call: macOS stops the
+        // engine and says nothing but this.
+        watcher = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            if engine?.isRunning != true { self?.onBroken?() }
+        }
     }
 
     func stop() {
+        if let watcher { NotificationCenter.default.removeObserver(watcher) }
+        watcher = nil
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
@@ -119,6 +132,7 @@ final class FileSource: SoundSource {
     private let path: String
     private let queue = DispatchQueue(label: "voi.file")
     private var timer: DispatchSourceTimer?
+    var onBroken: (() -> Void)?
 
     init(path: String) {
         self.path = path
