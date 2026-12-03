@@ -19,29 +19,24 @@ enforces it whether Claude agrees or not.
 Requirements: R09, R12.1, R13; gates F3 and F6.
 """
 
-import asyncio
-import hashlib
 import json
-import os
-import shutil
-import tempfile
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from pydantic import SecretStr
 
 from voi import config
 from voi.agents import gatekeeper, sandbox, workspace
 from voi.core import models
+from voi.execution import reports
 from voi.orchestration import executor
 from voi.runtime import supervisor
 from voi.security import engine
 from voi.security import models as security_models
 
-__all__ = ["EXECUTOR_ID", "TOOL", "ClaudeExecutor", "grant_template"]
+__all__ = ["ALLOWANCE", "EXECUTOR_ID", "TOOL", "ClaudeExecutor"]
 
 EXECUTOR_ID: Final[str] = "claude"
 """The name tasks use to ask for this executor."""
@@ -63,20 +58,11 @@ read aloud and that give the answer. Then give the details, naming files and lin
 not claim that you tested or changed anything.
 """
 
-_SUMMARY: Final[int] = 4_000
-"""How much of the report goes into the task record. The file has all of it."""
 
-
-def grant_template(*places: str) -> security_models.GrantTemplate:
-    """Return the most any Claude task can get: read the allowed places, ask one server.
-
-    Each task then gets less: only its own folder (``PermissionEngine.new_grant``).
-    """
-    return security_models.GrantTemplate(
-        allowed_tools=(TOOL,),
-        readable_paths=places,
-        allowed_domains=(gatekeeper.HOST,),
-    )
+ALLOWANCE: Final[security_models.Allowance] = security_models.Allowance(
+    tools=(TOOL,), domains=(gatekeeper.HOST,)
+)
+"""The most a Claude job can get, besides its folder: read it, and ask one server."""
 
 
 class ClaudeExecutor:
@@ -85,7 +71,7 @@ class ClaudeExecutor:
     def __init__(
         self,
         processes: supervisor.ProcessSupervisor,
-        permissions: engine.PermissionEngine,
+        permissions: Callable[[], engine.PermissionEngine],
         settings: config.ClaudeAgentSettings,
         key: SecretStr,
         program: str,
@@ -125,11 +111,11 @@ class ClaudeExecutor:
         ``interrupt`` and believes nothing until that has checked.
         """
         if task.folder is None:
-            return _failed(task, attempt, "no folder was chosen for this job")
+            return reports.failed(task, attempt, "no folder was chosen for this job")
         context = security_models.ExecutionContext(
             task_id=task.id, attempt_id=attempt.id, revision=attempt.task_revision
         )
-        await self._permissions.require(
+        await self._permissions().require(
             context,
             security_models.Operation(
                 tool=TOOL,
@@ -139,28 +125,15 @@ class ClaudeExecutor:
                 domains=(gatekeeper.HOST,),
             ),
         )
-        room = _new_room()
         try:
-            for name in ("home", "work"):
-                (Path(room) / name).mkdir(mode=0o700)
-            copying = asyncio.ensure_future(
-                asyncio.to_thread(workspace.copy_folder, task.folder, f"{room}/work")
-            )
-            try:
-                report = await asyncio.shield(copying)
-            except asyncio.CancelledError:
-                # A thread cannot be stopped, so wait before pulling down the room.
-                await asyncio.gather(copying, return_exceptions=True)
-                raise
-            except workspace.WorkspaceError as error:
-                return _failed(task, attempt, str(error))
-            if cancellation.is_cancelled:
-                return _failed(task, attempt, "stopped before Claude started")
-            if report.copied == 0:
-                return _failed(task, attempt, "the folder has no files to read")
-            outcome = await self._run(room, task, context, cancellation)
-        finally:
-            await asyncio.to_thread(shutil.rmtree, room, ignore_errors=True)
+            async with workspace.room(task.folder) as (room, _copied):
+                if cancellation.is_cancelled:
+                    return reports.failed(
+                        task, attempt, "stopped before Claude started"
+                    )
+                outcome = await self._run(room, task, context, cancellation)
+        except workspace.WorkspaceError as error:
+            return reports.failed(task, attempt, str(error))
         if not outcome.verified:
             raise RuntimeError("Claude could not be proved to have stopped")
         return await self._conclude(task, attempt, outcome)
@@ -250,12 +223,12 @@ class ClaudeExecutor:
     ) -> models.ExecutionResult:
         """Turn Claude's output into a result. Anything odd is a failure."""
         if outcome.timed_out:
-            return _failed(task, attempt, "Claude ran out of time")
+            return reports.failed(task, attempt, "Claude ran out of time")
         if outcome.stopped:
-            return _failed(task, attempt, "Claude was stopped")
+            return reports.failed(task, attempt, "Claude was stopped")
         answer = _answer_in(outcome.stdout)
         if answer.get("subtype") == "error_max_budget_usd":
-            return _failed(task, attempt, "Claude reached its cost limit")
+            return reports.failed(task, attempt, "Claude reached its cost limit")
         text = answer.get("result")
         if (
             outcome.exit_code != 0
@@ -270,42 +243,17 @@ class ClaudeExecutor:
                 403: "a request was refused; the turn limit may be used up",
                 429: "Anthropic is limiting requests; try again later",
             }.get(status if isinstance(status, int) else 0, "Claude did not finish")
-            return _failed(task, attempt, reason)
-        # A lone surrogate is legal in JSON and cannot be written as UTF-8.
-        data = text.encode("utf-8", "replace")
-        path = self._reports / f"{attempt.id}.md"
-        await asyncio.to_thread(_save, path, data)
-        now = datetime.now(UTC)
-        return models.ExecutionResult(
-            task_id=task.id,
-            attempt_id=attempt.id,
-            revision=attempt.task_revision,
-            success=True,
-            summary=data.decode("utf-8").strip()[:_SUMMARY],
-            artifacts=(
-                models.Artifact(
-                    id=uuid4(),
-                    task_id=task.id,
-                    attempt_id=attempt.id,
-                    name="Claude's report",
-                    path=str(path),
-                    media_type="text/markdown",
-                    content_hash=hashlib.sha256(data).hexdigest(),
-                    created_at=now,
-                ),
-            ),
-            side_effects=("A copy of the folder was read by Claude at Anthropic.",),
+            return reports.failed(task, attempt, reason)
+        return await reports.finished(
+            task,
+            attempt,
+            self._reports,
+            name="Claude's report",
+            text=text,
+            summary=text,
+            side_effect="A copy of the folder was read by Claude at Anthropic.",
             verification="Claude's process has ended. Its findings were not checked.",
-            finished_at=now,
         )
-
-
-def _new_room() -> str:
-    """Make an empty private folder and return its real path.
-
-    macOS compares real paths, and its temp folder is behind a link.
-    """
-    return os.path.realpath(tempfile.mkdtemp(prefix="voi-room-"))
 
 
 def _answer_in(output: bytes) -> dict[str, Any]:
@@ -315,27 +263,3 @@ def _answer_in(output: bytes) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return answer if isinstance(answer, dict) else {}
-
-
-def _save(path: Path, data: bytes) -> None:
-    """Write a new report that only this user can read. Never overwrites."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with os.fdopen(
-        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-    ) as f:
-        f.write(data)
-
-
-def _failed(
-    task: models.Task, attempt: models.ExecutionAttempt, reason: str
-) -> models.ExecutionResult:
-    """Return a failure with a reason that is fit to be read aloud."""
-    return models.ExecutionResult(
-        task_id=task.id,
-        attempt_id=attempt.id,
-        revision=attempt.task_revision,
-        success=False,
-        summary=reason,
-        error=reason,
-        finished_at=datetime.now(UTC),
-    )
