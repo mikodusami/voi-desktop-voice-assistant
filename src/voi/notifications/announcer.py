@@ -115,6 +115,11 @@ class Announcer:
         """The conversation is over. Back to popping heads in."""
         self._free.set()
 
+    @property
+    def is_speaking(self) -> bool:
+        """Whether the Mac's own voice is talking right now."""
+        return self._speaking is not None
+
     async def _collect(self, after: int) -> None:
         """Note each ended job and print it at once. Printing interrupts nobody."""
         async with aclosing(self._bus.subscribe(after)) as events:
@@ -172,12 +177,13 @@ class Announcer:
     async def _news_about(self, task: models.Task) -> str:
         """Return one sentence about an ended job.
 
-        For a test run "is done" would hide the point, so it gives Voi's own verdict,
-        which is the first sentence of the summary. Nothing that the tests printed is
-        read out.
+        For a test run or an edit, "is done" would hide the point, so it gives Voi's own
+        verdict, which is the first sentence of the summary. Nothing that the tests
+        printed or Claude wrote is read out.
         """
         title = task.title[:_TITLE]
-        if task.executor_id == "tests" and task.status is models.TaskStatus.COMPLETED:
+        ended_well = task.status is models.TaskStatus.COMPLETED
+        if task.executor_id in {"tests", "claude_edit"} and ended_well:
             result = (await self._store.list_attempts(task.id))[-1].result
             if result is not None:
                 return f"{title}: {result.summary.partition('.')[0]}."
