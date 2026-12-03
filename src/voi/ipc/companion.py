@@ -1,6 +1,7 @@
 """Python's end of the line to the Swift app, which is Voi's ears and face.
 
 The app may say "I heard the wake phrase", send microphone audio while we ask for it,
+answer questions about the computer, pass on a menu choice (talk, mute, wake listening)
 and report a problem. That is all. It cannot start tasks, approve anything, touch the
 emergency stop or see a key, because there are no messages for that.
 
@@ -29,9 +30,13 @@ from typing import Any, Final
 
 from voi.ipc import protocol
 
-__all__ = ["Companion", "CompanionError"]
+__all__ = ["MENU_ACTIONS", "Companion", "CompanionError"]
 
 _log = logging.getLogger(__name__)
+
+MENU_ACTIONS: Final[frozenset[str]] = frozenset({"talk", "mute", "wake"})
+"""What the menu may ask for. Each one is also a key or a terminal command, so the menu
+adds convenience and no power."""
 
 _LOCAL_PEERCRED: Final[int] = 1
 _HELLO_SECONDS: Final[float] = 5.0
@@ -109,6 +114,7 @@ class Companion:
         device: str,
         on_wake: Callable[[], None],
         show: Callable[[str], None],
+        on_menu: Callable[[str, bool], None] = lambda _action, _on: None,
     ) -> None:
         """Prepare the line.
 
@@ -117,12 +123,15 @@ class Companion:
         - ``device``: the microphone's name, or ``"default"``.
         - ``on_wake``: called when the phrase was heard. It must not dawdle.
         - ``show``: prints one line.
+        - ``on_menu``: called for a menu choice: what, and whether on or off.
         """
         self._path = path
         self._words = [list(word) for word in words]
         self._device = device
         self._on_wake = on_wake
         self._show = show
+        self._on_menu = on_menu
+        self._status: dict[str, Any] = {}
         self._server: asyncio.Server | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._callers: set[asyncio.Task[Any]] = set()
@@ -228,6 +237,13 @@ class Companion:
             self._state = name
             self._send({"type": "state", "name": name})
 
+    def show_status(self, *, talking: bool, muted: bool, wake: bool) -> None:
+        """Keep the menu bar icon's menu truthful. Only changes are sent."""
+        status = {"talking": talking, "muted": muted, "wake": wake}
+        if status != self._status:
+            self._status = status
+            self._send({"type": "status", **status})
+
     def show_panel(self, visible: bool) -> bool:
         """Open or close the computer panel. ``False`` means the app is not there."""
         self._send({"type": "panel", "visible": visible})
@@ -307,6 +323,7 @@ class Companion:
             self._send_standby()
             self._send({"type": "state", "name": self._state})
             self._send({"type": "jobs", "jobs": self._jobs})
+            self._send({"type": "status", **self._status})
             pinging = asyncio.create_task(self._ping())
             while True:
                 self._receive(*await protocol.read(reader))
@@ -349,6 +366,14 @@ class Companion:
                     self._on_wake()
             case "capturing":
                 self._delivering = content.get("id")
+            case "menu":
+                action, on = content.get("action"), content.get("on")
+                if (
+                    isinstance(action, str)
+                    and action in MENU_ACTIONS
+                    and isinstance(on, bool)
+                ):
+                    self._on_menu(action, on)
             case "vitals":
                 if self._vitals is not None and not self._vitals.done():
                     self._vitals.set_result(content.get("vitals"))
