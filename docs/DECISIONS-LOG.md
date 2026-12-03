@@ -1913,6 +1913,36 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** D-059; test output.
 
+### D-061: Design of knowing the app and window, written before coding
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:20:41Z (`date -u`)
+- **Task/step:** T10, branch `feat/t10-context`
+- **Status:** Approved in advance (D-058 item 3).
+- **Decision:**
+  1. **What is open:** `what_is_open` asks the Swift app for the front app's name, and, if
+     the user allowed Accessibility from the menu, the window's title and document. It is
+     asked only when the user refers to something on screen. Nothing is watched.
+  2. **A title is a hint, never proof.** A document path counts only if it lies in an
+     allowed place. It then becomes a ticket like any search result.
+  3. **A picture of the window:** `look_at_window` takes one picture of the front window,
+     on request, if the user allowed Screen Recording from the menu. It goes to Gemini,
+     is never saved, and Voi prints that it looked and at what. It shrinks to at most
+     1600 pixels. Voi's own windows are not in it. Password managers and the Keychain
+     app are refused by their identifier.
+  4. **The anchor:** a job started by voice stores what was open then (app, title,
+     document, content hash). It is never changed. Switching apps cannot retarget the job,
+     because its folder is fixed already (D-056). `check_task` says if the document has
+     changed since.
+  5. Both looks go through `may_look`, so the emergency stop blocks them.
+- **Accepted limits:** Accessibility is a strong permission: macOS would also let the app
+  control others. The app's code only reads. Without it, only the app's name is known. A
+  picture can contain private things in the visible window.
+- **Alternatives considered:** Continuous capture (rejected: R10.2); reading the selected
+  text (P1); a VS Code extension (P1).
+- **Affected files:** to be listed when built.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; R10, R12, R13; LLD section 8.
+
 ---
 
 ## Open items
