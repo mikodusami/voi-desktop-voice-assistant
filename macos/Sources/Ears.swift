@@ -272,6 +272,7 @@ final class Ears: @unchecked Sendable {
                     guard let self, self.recogniser === who else { return }
                     self.standby = false
                     self.update()
+                    self.send(["type": "menu", "action": "wake", "on": false])
                     self.report(text)
                 }
             })
@@ -309,7 +310,9 @@ final class Ears: @unchecked Sendable {
     private func answered(_ words: [HeardWord], from who: Recogniser) {
         guard approver === who else { return }
         let found = Spoken.find(in: words, after: lastSpeech)
-        lastSpeech = words.last(where: { $0.end != nil })?.end ?? lastSpeech
+        if !words.isEmpty {
+            lastSpeech = words.last(where: { $0.end != nil })?.end ?? approverHeard
+        }
         if let found {
             onAnswer(found.answer, max(0, approverHeard - found.start), max(0, approverHeard - found.end))
         }
@@ -364,7 +367,7 @@ final class Recogniser: @unchecked Sendable {
         language: String = "en_US", heard: @escaping (Recogniser, [HeardWord], Bool) -> Void, failed: @escaping (Recogniser, String) -> Void) {
         // If recognition falls behind, audio is lost, and then its clock is wrong. `feed`
         // notices, and the recogniser is replaced by a fresh one.
-        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(100))
+        let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingOldest(400))
         self.input = input
         work = Task { [self] in
             do {
@@ -388,10 +391,18 @@ final class Recogniser: @unchecked Sendable {
     }
 
     private func run(_ stream: AsyncStream<AnalyzerInput>, _ language: String, heard: @escaping ([HeardWord], Bool) -> Void) async throws {
-        let locale = Locale(identifier: language)
-        guard SpeechTranscriber.isAvailable,
-            await SpeechTranscriber.installedLocales.contains(where: { $0.identifier == locale.identifier })
-        else { throw Problem(text: "The on-device speech model for \(language) is not installed.") }
+        let wanted = Locale(identifier: language)
+        guard SpeechTranscriber.isAvailable else {
+            throw Problem(text: "The on-device speech model for \(language) is not installed.")
+        }
+        let supported = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
+        let installed = await SpeechTranscriber.installedLocales
+        let locale = supported.flatMap { match in
+            installed.first(where: { $0.identifier(.bcp47) == match.identifier(.bcp47) })
+        } ?? installed.first(where: { $0.identifier(.bcp47) == wanted.identifier(.bcp47) })
+        guard let locale else {
+            throw Problem(text: "The on-device speech model for \(language) is not installed.")
+        }
         let transcriber = SpeechTranscriber(
             locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults, .fastResults],
             attributeOptions: [.audioTimeRange])
