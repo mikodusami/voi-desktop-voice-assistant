@@ -9,9 +9,12 @@ test reads the real Keychain or configuration.
 import asyncio
 import os
 import tempfile
+import threading
+import time
 from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
@@ -21,8 +24,9 @@ from voi import config
 from voi.audio import backend, mic_check
 from voi.cli import app as app_module
 from voi.cli import diagnostics
+from voi.ipc import control
 from voi.memory import database, state_store
-from voi.runtime import delegation, wake
+from voi.runtime import commands, delegation, instance, wake
 from voi.security import credentials, engine
 
 _CANARY = "sk-test-SECRET-1234567890"
@@ -144,13 +148,14 @@ def test_help_lists_only_implemented_commands() -> None:
     assert "doctor" in top.output
     assert "version" in top.output
     assert "emergency-stop" in top.output
-    assert "cancel-all" not in top.output
+    assert "cancel-all" in top.output
+    assert "approve" not in top.output
     assert ":raises" not in doctor.output
 
 
 def test_unknown_command_is_a_usage_error() -> None:
     """An unimplemented command exits 2 instead of appearing to work."""
-    assert CliRunner().invoke(app_module.app, ["cancel-all"]).exit_code == 2
+    assert CliRunner().invoke(app_module.app, ["approve"]).exit_code == 2
 
 
 def _latch_is_engaged() -> bool:
@@ -181,9 +186,51 @@ def test_emergency_stop_and_reset() -> None:
     assert (accepted.exit_code, _latch_is_engaged()) == (0, False)
 
 
-def test_start_needs_the_foreground_option() -> None:
-    """Background operation is not pretended to exist."""
-    assert CliRunner().invoke(app_module.app, ["start"]).exit_code == 2
+def test_a_running_voi_answers_the_terminal_and_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole way: start, ask through the side door, stop, and everything is gone."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as home:
+        monkeypatch.setenv("HOME", os.path.realpath(home))
+        _configure('[voice]\nmodel = "m"\n')
+        monkeypatch.setattr(credentials, "read_credential", _key)
+
+        def wait(keyboard: commands.Keyboard) -> str:
+            """Never press a key."""
+            keyboard._over.wait(20)
+            return ""
+
+        monkeypatch.setattr(commands.Keyboard, "read", wait)
+        door = control.socket_path(Path.home())
+        answers: list[dict[str, Any] | None] = []
+
+        def visit() -> None:
+            """Be another terminal window."""
+            for _ in range(200):
+                if (answer := asyncio.run(control.ask(door, "status"))) is not None:
+                    answers.append(answer)
+                    break
+                time.sleep(0.05)
+            answers.append(asyncio.run(control.ask(door, "stop")))
+
+        visitor = threading.Thread(target=visit)
+        visitor.start()
+        result = CliRunner().invoke(app_module.app, ["start", "--foreground"])
+        visitor.join(20)
+        assert result.exit_code == 0, result.output
+        assert answers[0] is not None
+        assert answers[0]["talking"] is False
+        assert answers[1] == {"ok": True}
+        assert not door.exists()
+        assert not instance.is_running(Path.home())
+
+
+def test_only_one_voi_starts() -> None:
+    """The second one says so and leaves the first one alone."""
+    with instance.only_one(Path.home()):
+        result = CliRunner().invoke(app_module.app, ["start", "--foreground"])
+    assert result.exit_code == 1
+    assert "already running" in result.output
 
 
 def _configure(content: str) -> None:
