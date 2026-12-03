@@ -108,3 +108,50 @@ async def test_files_elsewhere_are_not_touched(
     done = await retention.forget(store, [task.id], reports)
     assert len(done.left_behind) == 1
     assert outside.read_text() == "mine"
+
+
+async def test_results_and_remembered_answers_go_too(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """Files made for a job without a folder, and answers that name it.
+
+    A link among the results is removed as a link. What it points at stays.
+    """
+    reports, results = tmp_path / "reports", tmp_path / "results"
+    reports.mkdir()
+    task, attempt_id = await _finished(store, None)
+    made = results / str(attempt_id)
+    made.mkdir(parents=True)
+    (made / "summary.csv").write_text(PRIVATE)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (results / str(uuid4())).symlink_to(mine)
+    async with store.transaction("test", uuid4()) as tx:
+        for name, text in (("a", str(task.id)), ("b", "another job")):
+            await tx.connection.execute(
+                "INSERT INTO processed_commands VALUES (?, 'h', ?, 'now')",
+                (name, f'{{"affected": ["{text}"]}}'),
+            )
+
+    done = await retention.forget(store, [task.id], reports)
+
+    assert done.left_behind == ()
+    assert not made.exists()
+    assert mine.exists()
+    assert await _rows(store, "processed_commands") == 1
+
+
+async def test_a_reader_in_the_way_is_reported(
+    store: state_store.StateStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When SQLite cannot empty its side file now, the answer says so."""
+
+    async def busy() -> bool:
+        """Be blocked by a reader."""
+        return False
+
+    monkeypatch.setattr(store, "shrink_log", busy)
+    task, _ = await _finished(store, None)
+    done = await retention.forget(store, [task.id], tmp_path)
+    assert done.side_file_kept
+    assert await state_store.StateStore.shrink_log(store) is True  # Nobody reads now.
