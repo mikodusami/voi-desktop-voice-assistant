@@ -89,6 +89,7 @@ from voi.config import (
     NonBlankStr,
     NotificationSettings,
     OrchestrationSettings,
+    ResearchSettings,
     VoiceSettings,
     VoiSettings,
     _parse_toml,
@@ -132,6 +133,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "output_device": "default",
     },
     "files": {"places": None},
+    "research": {"model": "gemini-3.8-flash"},
     "notifications": {
         "mode": "normal",
         "consolidation_window_seconds": 5,
@@ -149,6 +151,7 @@ _SECTION_MODELS: dict[str, type[BaseModel]] = {
     "voice": VoiceSettings,
     "audio": AudioSettings,
     "files": FilesSettings,
+    "research": ResearchSettings,
     "notifications": NotificationSettings,
     "logging": LoggingSettings,
 }
@@ -904,6 +907,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
             "output_device": draw(_NON_BLANK_TEXT),
         },
         "files": {"places": None},
+        "research": {"model": draw(_NON_BLANK_TEXT)},
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
             "consolidation_window_seconds": draw(
@@ -2823,6 +2827,9 @@ output_device = "External Headphones"
 [files]
 places = ["~/Projects", "/Volumes/Work"]
 
+[research]
+model = "gemini-x"
+
 [notifications]
 mode = "silent"
 consolidation_window_seconds = 0
@@ -2879,6 +2886,7 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
             "output_device": "External Headphones",
         },
         "files": {"places": ("~/Projects", "/Volumes/Work")},
+        "research": {"model": "gemini-x"},
         "notifications": {"mode": "silent", "consolidation_window_seconds": 0},
         "logging": {"level": "WARNING", "retention_days": 7},
     }
