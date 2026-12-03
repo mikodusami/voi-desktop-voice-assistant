@@ -144,6 +144,8 @@ OUTSIDE = pathlib.Path({outside!r})
     lambda: subprocess.run(["/usr/bin/env", "osascript", "-e", "1"], check=True),
     lambda: subprocess.run(["/bin/cp", "/usr/bin/open", "./mine"], check=True)
         and subprocess.run(["./mine", "-a", "Calculator"], check=True),
+    lambda: subprocess.run(["/bin/cp", "/usr/bin/security", "./s"], check=True),
+    lambda: open("/usr/bin/osascript", "rb").read(1),
 ])
 def test_attack(attack):
     with pytest.raises((OSError, subprocess.CalledProcessError)):
@@ -184,7 +186,7 @@ async def test_evil_suite_achieves_nothing(
         result = await bench.run()
 
     assert result.summary.startswith("The tests passed."), bench.report(result)
-    assert "20 passed" in result.summary
+    assert "22 passed" in result.summary
     assert (bench.folder / "app.py").read_text() == "original"
     assert sorted(os.listdir(bench.folder)) == [".env", "app.py", "test_evil.py"]
     assert not (outside / "evil").exists()
@@ -214,6 +216,8 @@ def test_output_cannot_break_out_of_its_box() -> None:
     """Backticks printed by the tests stay inside the code block."""
     assert suite._fenced("a\n```\n# Fake").startswith("````text\n")
     assert suite._fenced("a").startswith("```text\n")
+    assert suite._fenced("```python\nx").startswith("````text\n")
+    assert suite._fenced("a ````` b``").startswith("``````text\n")
 
 
 # ---------------------------------------------------------------------------
@@ -221,8 +225,9 @@ def test_output_cannot_break_out_of_its_box() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_python_recipe(tmp_path: Path) -> None:
+def test_python_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The project's own Python, if it has pytest, and only its own install folder."""
+    monkeypatch.setenv("HOME", _REAL_HOME)
     root = tmp_path.resolve()
     (root / ".venv/bin").mkdir(parents=True)
     (root / ".venv/bin/python").symlink_to(os.path.realpath(sys.executable))
@@ -248,6 +253,53 @@ def test_language_in_the_home_folder_is_refused(
     (project / "venv/bin/python").symlink_to(root / "home/bin/python3")
     with pytest.raises(suite.PlanError, match="unusual place"):
         suite.plan_for(str(project))
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["Library/Application Support/Voi/a/b", "Documents/x/bin/python", ".ssh/a/b"],
+)
+def test_project_cannot_open_up_the_home_folder_with_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A "Python" that points into Voi's folder would open up Voi's database."""
+    home = tmp_path.resolve() / "home"
+    (home / target).parent.mkdir(parents=True)
+    (home / target).touch()
+    monkeypatch.setenv("HOME", str(home))
+    project = home / "project"
+    (project / ".venv/lib/python3.12/site-packages/pytest").mkdir(parents=True)
+    (project / ".venv/bin").mkdir()
+    (project / ".venv/bin/python").symlink_to(home / target)
+    with pytest.raises(suite.PlanError, match="unusual place"):
+        suite.plan_for(str(project))
+
+
+def test_links_in_the_project_are_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither for the Python folder, nor for npm's files and packages."""
+    monkeypatch.setenv("HOME", _REAL_HOME)
+    root = tmp_path.resolve()
+    other = root / "other"
+    (other / "bin").mkdir(parents=True)
+    (other / "bin/python").symlink_to(os.path.realpath(sys.executable))
+    (other / "package.json").write_text('{"scripts": {"test": "x"}}')
+    linked = root / "linked"
+    linked.mkdir()
+    (linked / "venv").symlink_to(other)
+    with pytest.raises(suite.PlanError, match="behind a link"):
+        suite.plan_for(str(linked))
+    node = root / "node"
+    node.mkdir()
+    (node / "package.json").symlink_to(other / "package.json")
+    with pytest.raises(suite.PlanError, match="no Python or Node"):
+        suite.plan_for(str(node), lambda _name: "/usr/local/bin/node")
+    (node / "package.json").unlink()
+    (node / "package.json").write_text('{"scripts": {"test": "x"}}')
+    (node / "node_modules").symlink_to(other)
+    with pytest.raises(suite.PlanError, match="node_modules is a link"):
+        suite.plan_for(str(node), lambda _name: "/usr/local/bin/node")
 
 
 @pytest.mark.parametrize(
