@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from voi.context import screen
 from voi.core import models
 from voi.execution import file_map
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.orchestration import orchestrator
 from voi.runtime import review
 from voi.voice import provider
@@ -31,14 +31,40 @@ _ID: Final[dict[str, str]] = {
     "description": "The task_id exactly as list_tasks or delegate_to_claude gave it.",
 }
 
+_DIFFICULTY: Final[dict[str, Any]] = {
+    "type": "string",
+    "enum": ["simple", "normal", "hard"],
+    "description": (
+        "How much thinking the job needs, whatever kind of work it is. 'normal' if you"
+        " are not sure. Voi chooses a model from it."
+    ),
+}
+_IS_LONG: Final[dict[str, str]] = {
+    "type": "boolean",
+    "description": "True for many steps or a lot to read, not one quick answer.",
+}
+_HIDDEN: Final[dict[str, str]] = {
+    "type": "boolean",
+    "description": (
+        "True only if a wrong result would be costly and nobody would notice it."
+    ),
+}
+_WISH: Final[dict[str, Any]] = {
+    "type": "string",
+    "enum": ["cheapest", "strongest"],
+    "description": (
+        "Only if the user asked in so many words for the cheapest or the strongest AI."
+    ),
+}
+
 DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
     {
         "name": "delegate_to_claude",
         "description": (
             "Start one background job in which Claude reads and searches a copy of one"
-            " folder and writes a report. It cannot change files,"
-            " run anything or browse the web. Call it only when the user clearly asks"
-            " for the work to be done, once per separate job."
+            " folder, with any kind of files, and writes a report. It cannot change"
+            " files, run anything or browse the web. Call it only when the user clearly"
+            " asks for the work to be done, once per separate job."
         ),
         "parameters": {
             "type": "object",
@@ -55,17 +81,22 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
                         " user has a usual folder and means that one."
                     ),
                 },
+                "difficulty": _DIFFICULTY,
+                "is_long": _IS_LONG,
+                "hidden_mistakes": _HIDDEN,
+                "wish": _WISH,
             },
             "required": ["title", "objective"],
         },
     },
     {
-        "name": "edit_code",
+        "name": "edit_files",
         "description": (
-            "Start one background job in which Claude changes a COPY of one code"
-            " project, and Voi runs the tests on it. The project itself stays as it is"
-            " until the user approves the exact changes. You cannot approve them. Call"
-            " it only when the user clearly asks for code to be written or changed."
+            "Start one background job in which Claude writes or changes plain text"
+            " files in a COPY of one folder: code in any language, texts, notes, data."
+            " Voi runs the tests if it knows how. The real folder stays as it is until"
+            " the user approves the exact changes. You cannot approve them. Call it"
+            " only when the user clearly asks for something to be written or changed."
         ),
         "parameters": {
             "type": "object",
@@ -77,15 +108,19 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
                 },
                 "folder_ticket": {
                     "type": "string",
-                    "description": "The project folder's ticket from find_files.",
+                    "description": "The folder's ticket from find_files.",
                 },
                 "continue_task_id": {
                     "type": "string",
                     "description": (
-                        "Only to build on the changes of an earlier edit_code job: its"
+                        "Only to build on the changes of an earlier edit_files job: its"
                         " task_id."
                     ),
                 },
+                "difficulty": _DIFFICULTY,
+                "is_long": _IS_LONG,
+                "hidden_mistakes": _HIDDEN,
+                "wish": _WISH,
             },
             "required": ["title", "objective", "folder_ticket"],
         },
@@ -93,7 +128,7 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
     {
         "name": "show_changes",
         "description": (
-            "Open the review window with the changes of one edit_code job, or the"
+            "Open the review window with the changes of one edit_files job, or the"
             " newest ones that wait, and get a summary. It applies nothing. Only the"
             " user can, with the window's buttons or by saying 'apply it' to the Mac."
         ),
@@ -174,7 +209,7 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
 
 _NEEDS: Final[Mapping[str, str]] = {
     "delegate_to_claude": "claude",
-    "edit_code": "claude_edit",
+    "edit_files": "claude_edit",
     "show_changes": "claude_edit",
     "run_tests": "tests",
     "research_web": "research",
@@ -197,7 +232,26 @@ class _Form(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class _Delegate(_Form):
+class _Work(_Form):
+    """What a job demands. Nothing here names a model or an amount of money."""
+
+    difficulty: models.Difficulty = models.Difficulty.NORMAL
+    is_long: bool = False
+    hidden_mistakes: bool = False
+    wish: models.Wish | None = None
+
+    @property
+    def needs(self) -> models.Needs:
+        """Return it in the form that the task keeps."""
+        return models.Needs(
+            difficulty=self.difficulty,
+            is_long=self.is_long,
+            hidden_mistakes=self.hidden_mistakes,
+            wish=self.wish,
+        )
+
+
+class _Delegate(_Work):
     """The details of a new job."""
 
     title: models.Title
@@ -205,7 +259,7 @@ class _Delegate(_Form):
     folder_ticket: str | None = Field(default=None, max_length=50)
 
 
-class _Edit(_Form):
+class _Edit(_Work):
     """The details of a new editing job."""
 
     title: models.Title
@@ -261,11 +315,13 @@ class TaskTools:
         usual_folder: str | None = None,
         workers: frozenset[str] = frozenset(_NEEDS.values()),
         desk: review.Reviewer | None = None,
+        book: ledger.Ledger | None = None,
     ) -> None:
         """Remember the database, for facts, the orchestrator, for decisions, the map,
-        and the desk where changes wait for the user.
+        the desk where changes wait for the user, and the household book.
         """
         self._desk = desk
+        self._book = book
         self._store = store
         self._engine = engine
         self._places = places
@@ -300,7 +356,7 @@ class TaskTools:
                 case "delegate_to_claude":
                     job = _Delegate.model_validate(call.arguments)
                     return await self._delegate(call, job)
-                case "edit_code":
+                case "edit_files":
                     edit = _Edit.model_validate(call.arguments)
                     return await self._edit(call, edit)
                 case "show_changes" if self._desk is not None:
@@ -357,6 +413,7 @@ class TaskTools:
                 objective=job.objective,
                 folder=folder,
                 context=await self.remember(),
+                needs=job.needs,
                 preferred_executor="claude",
             ),
         )
@@ -382,6 +439,7 @@ class TaskTools:
                 folder=entry.path,
                 context=await self.remember(),
                 continues=earlier,
+                needs=job.needs,
                 preferred_executor="claude_edit",
             ),
         )
@@ -456,6 +514,12 @@ class TaskTools:
         ):
             answer["note"] = (
                 "The document that was open when this job began has changed since."
+            )
+        spent = None if self._book is None else await self._book.of_task(task_id)
+        if spent is not None:
+            answer["model"] = ", ".join(spent.models) or "none yet"
+            answer["estimated_cost_usd"] = (
+                "not known" if spent.cost is None else round(spent.cost, 4)
             )
         attempts = await self._store.list_attempts(task_id)
         if not attempts or attempts[-1].task_revision != task.revision:
