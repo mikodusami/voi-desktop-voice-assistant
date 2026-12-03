@@ -51,13 +51,23 @@ class Notices:
             )
 
     async def untold(self) -> tuple[models.Task, ...]:
-        """Return the tasks with news you may not have heard, oldest first."""
+        """Return the tasks with news you may not have heard, oldest first.
+
+        Tasks forgotten concurrently are skipped instead of breaking the list.
+        """
         async with self._store.connection.execute(
-            "SELECT task_id FROM notices WHERE told = 0 ORDER BY sequence LIMIT ?",
+            "SELECT n.task_id FROM notices n JOIN tasks t ON t.id = n.task_id"
+            " WHERE n.told = 0 ORDER BY n.sequence LIMIT ?",
             (_MOST,),
         ) as rows:
             found = [UUID(str(row[0])) async for row in rows]
-        return tuple([await self._store.get_task(task_id) for task_id in found])
+        tasks: list[models.Task] = []
+        for task_id in found:
+            try:
+                tasks.append(await self._store.get_task(task_id))
+            except state_store.RecordNotFoundError:
+                continue
+        return tuple(tasks)
 
     async def tick(self, task_id: UUID) -> None:
         """You have been told about this task."""
