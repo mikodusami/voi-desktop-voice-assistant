@@ -9,14 +9,15 @@ A good one waits for a pause, says it once, keeps it short and leaves. So:
 - silent mode means silent. The line in the terminal still appears;
 - an emergency stop means quiet as well.
 
-Nothing is lost if it never gets to speak: the facts stay in the database, and "is it
-done?" always works.
+Nothing is lost if it never gets to speak. Each piece of news stays on a list until you
+have been told, also while Voi is off. "What did I miss?" always works.
 
 Requirements: R15; property P09; LLD section 11.
 """
 
 import asyncio
 import contextlib
+import enum
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
@@ -25,6 +26,7 @@ from uuid import UUID
 
 from voi.core import models
 from voi.events import bus as event_bus
+from voi.memory import notices as memory_notices
 from voi.memory import state_store
 from voi.notifications import voice as local_voice
 
@@ -50,6 +52,14 @@ _MOST: Final[int] = 3
 _TITLE: Final[int] = 80
 
 
+class _Ending(enum.Enum):
+    """How an announcement ended."""
+
+    SAID = "said"
+    CUT_OFF = "cut off"
+    BROKEN = "broken"
+
+
 class Announcer:
     """Announces finished jobs. Use it from the event loop's thread."""
 
@@ -61,6 +71,7 @@ class Announcer:
         show: Callable[[str], None],
         stopped: Callable[[], Awaitable[bool]],
         *,
+        notices: memory_notices.Notices | None = None,
         silent: bool = False,
         wakes: Callable[[str], bool] = lambda _text: False,
         window_seconds: float = 5.0,
@@ -72,7 +83,8 @@ class Announcer:
         - ``voice``: says things out loud.
         - ``show``: prints one line.
         - ``stopped``: whether the emergency stop is active.
-        - ``silent``: print only, never speak.
+        - ``notices``: the list of news with tick boxes. By default, ``store`` has it.
+        - ``silent``: print only, never speak. The news stays on the list.
         - ``wakes``: whether a sentence would set off "Hey Voi". Those are never said.
         - ``window_seconds``: how long to wait for other jobs to finish too.
         - ``gap_seconds``: the least time between two announcements.
@@ -82,6 +94,7 @@ class Announcer:
         self._voice = voice
         self._show = show
         self._stopped = stopped
+        self._notices = notices or memory_notices.Notices(store)
         self._silent = silent
         self._wakes = wakes
         self.on_speak: Callable[[bool], None] = lambda _on: None
@@ -96,11 +109,15 @@ class Announcer:
         self._speaking: asyncio.Task[None] | None = None
 
     async def run(self) -> None:
-        """Announce what happens from now on, until cancelled.
+        """Announce what happens, until cancelled.
 
-        Jobs that ended before Voi started are not announced; that arrives with T12.
+        News from while Voi was off, and news you were not told last time, come first.
         """
-        start = await self._store.last_sequence()
+        start = await self._notices.seen_until()
+        if not self._silent:
+            for task in await self._notices.untold():
+                self._pending[task.id] = None
+                self._news.set()
         async with asyncio.TaskGroup() as group:
             group.create_task(self._collect(start))
             if not self._silent:
@@ -129,6 +146,7 @@ class Announcer:
                 if event.type not in _NEWS:
                     continue
                 try:
+                    await self._notices.add(event)
                     task = await self._store.get_task(event.task_id)
                 except Exception as error:
                     _log.warning("announcement lookup failed: %s", type(error).__name__)
@@ -147,8 +165,9 @@ class Announcer:
             await asyncio.sleep(self._window)
             await self._free.wait()
             batch = tuple(self._pending)
+            named: tuple[UUID, ...] = ()
             try:
-                text = await self._sentence(batch)
+                text, named = await self._sentence(batch)
             except Exception as error:
                 _log.warning("announcement failed: %s", type(error).__name__)
                 text = None
@@ -156,30 +175,40 @@ class Announcer:
             # started talking meanwhile. Nothing below waits before speech starts.
             if not self._free.is_set():
                 continue
-            spoken = text is None or await self._say(text)
-            if spoken:
+            ending = _Ending.BROKEN if text is None else await self._say(text)
+            if ending is not _Ending.CUT_OFF:
                 for task_id in batch:
                     self._pending.pop(task_id, None)
+                    if ending is _Ending.SAID and task_id in named:
+                        await self._tick(task_id)
                 if not self._pending:
                     self._news.clear()
                 if text is not None:
                     await asyncio.sleep(self._gap)
 
-    async def _say(self, text: str) -> bool:
-        """Speak, and return whether the matter is settled.
+    async def _tick(self, task_id: UUID) -> None:
+        """Note that you were told. If that fails, you may simply hear it twice."""
+        try:
+            await self._notices.tick(task_id)
+        except Exception as error:
+            _log.warning("news was not ticked: %s", type(error).__name__)
 
-        Interrupted by a conversation: not settled, so it is said again later. A broken
-        voice: settled, because trying forever would be worse, and the line was printed.
+    async def _say(self, text: str) -> "_Ending":
+        """Speak, and return how that ended.
+
+        Cut off by a conversation: it is said again later. A broken voice: not again,
+        because trying forever would be worse, but the news stays on the list.
         """
         self.on_speak(True)
         self._speaking = asyncio.create_task(self._voice.speak(text))
         try:
             await asyncio.wait({self._speaking})
             if self._speaking.cancelled():
-                return False
+                return _Ending.CUT_OFF
             if (error := self._speaking.exception()) is not None:
                 _log.error("announcement failed: %s", type(error).__name__)
-            return True
+                return _Ending.BROKEN
+            return _Ending.SAID
         finally:
             if not self._speaking.done():
                 self._speaking.cancel()
@@ -204,20 +233,29 @@ class Announcer:
                 return f"{title}: {result.summary.partition('.')[0]}."
         return f"{title} {_WORDS[task.status]}."
 
-    async def _sentence(self, batch: tuple[UUID, ...]) -> str | None:
-        """Return what to say about these jobs now, or ``None`` if it is not news."""
+    async def _sentence(
+        self, batch: tuple[UUID, ...]
+    ) -> tuple[str | None, tuple[UUID, ...]]:
+        """Return what to say about these jobs now, and which ones it names.
+
+        ``None`` if it is not news, for example because you asked about it meanwhile.
+        "Five jobs have ended" names none of them, so they stay on the list.
+        """
         if await self._stopped():
-            return None
+            return None, ()
+        untold = {task.id for task in await self._notices.untold()}
         ended = [
             task
             for task in [await self._store.get_task(task_id) for task_id in batch]
-            if task.status in _WORDS
+            if task.status in _WORDS and task.id in untold
         ]
         if not ended:
-            return None
+            return None, ()
         if len(ended) > _MOST:
-            return f"{len(ended)} jobs have ended. Ask me about them."
+            return f"{len(ended)} jobs have ended. Ask me about them.", ()
         parts = [await self._news_about(task) for task in ended]
         text = " ".join(["Voi here.", *parts])
         # A job called "Hey Voi bug" would have Voi waking itself up. Awkward.
-        return "A job has ended. Ask me about it." if self._wakes(text) else text
+        if self._wakes(text):
+            return "A job has ended. Ask me about it.", ()
+        return text, tuple(task.id for task in ended)
