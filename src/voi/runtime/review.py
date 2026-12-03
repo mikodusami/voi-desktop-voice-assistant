@@ -72,9 +72,9 @@ class Reviewer:
         self._can_hear = True
         self._jobs: set[asyncio.Task[None]] = set()
         self.window: Window | None = None
-        self.is_quiet: Callable[[], bool] = lambda: False
-        """Whether Voi has been silent for a while. If nobody knows, the answer is no,
-        because Voi's own voice must never approve anything."""
+        self.was_quiet: Callable[[float, float], bool] = lambda _began, _ended: False
+        """Whether Voi was silent around a moment, given as seconds ago. If nobody
+        knows, the answer is no, because Voi's own voice must never approve anything."""
 
     # ------------------------------------------------------------------
     # Saying yes and no
@@ -216,9 +216,23 @@ class Reviewer:
             self._open = None
         return shown
 
-    def hear(self, action: str, change_id: str, digest: str, by: str) -> None:
-        """Take a wish from the window. Returns at once; the work follows."""
-        job = asyncio.create_task(self._hear(action, change_id, digest, by))
+    def hear(
+        self,
+        action: str,
+        change_id: str,
+        digest: str,
+        spoken: tuple[float, float] | None,
+    ) -> None:
+        """Take a wish from the window. Returns at once; the work follows.
+
+        ``spoken`` is ``None`` for a button. For speech it says how many seconds ago the
+        phrase began and ended. Whether it counts is decided right here, because a
+        moment later the seconds would be wrong.
+        """
+        counts = spoken is None or (self._can_hear and self.was_quiet(*spoken))
+        job = asyncio.create_task(
+            self._hear(action, change_id, digest, spoken is not None, counts)
+        )
         self._jobs.add(job)
         job.add_done_callback(self._jobs.discard)
 
@@ -226,7 +240,9 @@ class Reviewer:
         """Let work that has begun come to its end. Half an apply helps nobody."""
         await asyncio.gather(*self._jobs, return_exceptions=True)
 
-    async def _hear(self, action: str, change_id: str, digest: str, by: str) -> None:
+    async def _hear(
+        self, action: str, change_id: str, digest: str, voice: bool, counts: bool
+    ) -> None:
         """Do what the window asked, if it is about what the window shows."""
         if self._open is None or (change_id, digest) != (
             str(self._open[0]),
@@ -236,8 +252,7 @@ class Reviewer:
         if action == "close":
             self._open = None
             return
-        voice = by == "voice"
-        if voice and not (self.is_quiet() and self._can_hear):
+        if not counts:
             self._show("A spoken answer did not count. Use the buttons.")
             return
         which = self._open[0]
