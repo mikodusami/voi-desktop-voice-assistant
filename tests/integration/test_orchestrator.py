@@ -191,6 +191,27 @@ async def test_executor_limit_does_not_block_other_executors(
 
 
 @pytest.mark.asyncio
+async def test_two_executors_can_share_one_limit(store: StateStore) -> None:
+    """Reading and editing Claudes count together."""
+    other = FakeExecutor()
+    shared = ExecutorPolicy(other, max_concurrent=1, counts_as="fake")
+    async with _harness(
+        store, policy={"max_concurrent": 1}, others={"other": shared}
+    ) as h:
+        await h.create("work 1")
+        await h.running("work 1")
+        waiting = await h.create("work 2", preferred_executor="other")
+        assert (await store.get_task(waiting)).status is TaskStatus.QUEUED
+        h.executor.release("work 1")
+
+        async def other_started() -> bool:
+            """Check the second executor."""
+            return other.running == ["work 2"]
+
+        await h.until(other_started)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("queue", [0, 2])
 async def test_full_queue_is_refused(store: StateStore, queue: int) -> None:
     """Running slots plus the queue limit are accepted; the next is refused."""
