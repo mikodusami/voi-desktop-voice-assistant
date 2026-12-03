@@ -2610,6 +2610,52 @@ Verified time sources:
 - **Supersedes / Superseded by:** Settles the open question of D-080 / None
 - **Source:** Developer message, after an explanation of what the limit does.
 
+### D-087: Inside Voi outline and layout review
+
+- **Timestamp (UTC):** recorded 2026-12-03T18:50:52Z (`date -u`)
+- **Task/step:** Technical textbook outline and design review.
+- **Status:** Outline and previews approved for creation. Layout selection pending.
+- **Decision:** Keep the approved seven-part, 27-chapter outline in `book/voi.tex`.
+  Use one source for three 7-by-10-inch preview PDFs, Classic, Systems, and Field Guide.
+  Systems is the default build. Add one sample page from chapter 6 with a frame diagram,
+  a source excerpt from `ipc/protocol.py`, and an example JSON frame. Repository commit
+  `06d1215` identifies the code baseline for the preview.
+- **Rationale:** The same outline and sample let the developer compare typography,
+  heading hierarchy, diagrams, and code listings before chapter drafting begins.
+- **Alternatives considered:** Separate source files for each design and cover-only
+  mockups. One source keeps the outline synchronized. The technical page shows how
+  each design handles material the chapters will contain.
+- **Evidence:** Compiled and visually checked all three six-page PDFs. Matched the
+  listing to the source and verified the sample frame with `pack` locally.
+- **Affected files:** `book/voi.tex`, `book/outline-classic.pdf`,
+  `book/outline-systems.pdf`, `book/outline-field-guide.pdf`, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer approval of the outline and request for layout variations.
+
+### D-088: Compare three textbook layouts for Inside Voi
+
+- **Timestamp (UTC):** recorded 2026-12-03T18:59:39Z (`date -u`)
+- **Task/step:** Revise the textbook layout previews.
+- **Status:** Preview revision approved for creation. Layout selection pending.
+- **Decision:** Replace the first three layout choices with CS:APP, a plain
+  manuscript inspired by Antti Laaksonen's handbook, and an Algorithm Design
+  Manual-inspired layout. Keep the 27 chapter entries in one LaTeX source.
+  Use the plain manuscript as the default build while the developer reviews
+  the three options.
+- **Rationale:** The developer named three textbook references. The same Voi
+  material makes it possible to compare the contents hierarchy, chapter opening,
+  figure, source listing, and treatment of a failure case in each style.
+- **Alternatives considered:** The Classic, Systems, and Field Guide previews
+  from D-087, which the developer declined.
+- **Evidence:** Compiled all three PDFs with pdfLaTeX, visually inspected the
+  six pages in each, and checked the 27 chapter entries and exact source listing.
+- **Affected files:** `book/voi.tex`, `book/outline-csapp.pdf`,
+  `book/outline-manuscript.pdf`, `book/outline-algorithm-design-manual.pdf`,
+  and this log. The earlier PDFs were moved out of `book/`.
+- **Supersedes / Superseded by:** Layout choices in D-087 / None.
+- **Source:** Developer request and public book samples from Carnegie Mellon,
+  CSES, and Springer.
+
 ### D-089: Review fixes: the critical findings
 
 - **Timestamp (UTC):** recorded 2026-12-03T20:56:14Z (`date -u`)
@@ -2766,6 +2812,24 @@ Verified time sources:
 - **Affected files:** None.
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Code review pasted by the developer.
+
+### D-095: Preserve the current Voi work on main
+
+- **Timestamp (UTC):** recorded 2026-12-03T23:00:20Z (`date -u`).
+- **Task/step:** Commit the remaining files, merge `feat/supervision-and-quota` into
+  `main`, and push to `origin`.
+- **Status:** Approved for this push by the developer.
+- **Decision:** Include the textbook source and all three preview PDFs with the current
+  branch. Commit one file at a time and fast-forward `main` through the checked commits.
+- **Rationale:** Preserve the current source, tests, decisions and book previews together
+  on the repository's main branch.
+- **Alternatives considered:** None. The developer asked to commit everything and push.
+- **Evidence:** Ruff and mypy passed. The standard offline suite passed 1,731 tests
+  with 90.53% coverage.
+- **Affected files:** `book/voi.tex`, `book/outline-csapp.pdf`,
+  `book/outline-manuscript.pdf`, `book/outline-algorithm-design-manual.pdf`, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer message.
 
 ---
 
