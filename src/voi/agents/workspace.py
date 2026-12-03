@@ -34,6 +34,7 @@ __all__ = [
     "CopyReport",
     "WorkspaceError",
     "copy_folder",
+    "empty_room",
     "room",
 ]
 
@@ -126,6 +127,18 @@ async def room(source: str) -> AsyncIterator[tuple[str, CopyReport]]:
         if report.copied == 0:
             raise WorkspaceError("the folder has no files to read")
         yield place, report
+    finally:
+        await asyncio.to_thread(shutil.rmtree, place, ignore_errors=True)
+
+
+@asynccontextmanager
+async def empty_room() -> AsyncIterator[str]:
+    """Build a private room without any copy, and demolish it afterwards."""
+    place = _new_room()
+    try:
+        for name in ("home", "work"):
+            (Path(place) / name).mkdir(mode=0o700)
+        yield place
     finally:
         await asyncio.to_thread(shutil.rmtree, place, ignore_errors=True)
 
