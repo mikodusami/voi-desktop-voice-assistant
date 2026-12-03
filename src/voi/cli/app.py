@@ -51,6 +51,7 @@ from voi.cli import (
     control_commands,
     diagnostics,
     money_commands,
+    project_commands,
     settings_file,
 )
 from voi.memory import database, ledger, state_store
@@ -85,6 +86,7 @@ app = typer.Typer(
 change_commands.register(app)
 control_commands.register(app)
 money_commands.register(app)
+project_commands.register(app)
 
 
 @app.command()
@@ -497,12 +499,12 @@ def start(
     from voi.context import screen
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
-    from voi.execution import file_map, steps
+    from voi.execution import documents, file_map, steps, suite
     from voi.ipc import companion, control, sockets
     from voi.memory import notices
     from voi.notifications import announcer
     from voi.notifications import voice as local_voice
-    from voi.runtime import asking, commands, delegation, switchboard
+    from voi.runtime import asking, commands, delegation, supervisor, switchboard
     from voi.runtime import foreground as runtime_foreground
     from voi.runtime import wake as runtime_wake
     from voi.voice import gemini
@@ -574,6 +576,7 @@ def start(
             board,
             asks,
             hands,
+            suite.chooser(project_commands.remembered),
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
@@ -592,6 +595,9 @@ def start(
                         desk,
                         book,
                         hands,
+                        project_commands.proposer(
+                            asks, lambda: keeper[0], allowed.places, typer.echo
+                        ),
                     )
                 )
                 bus = event_bus.EventBus(store.events_after)
@@ -617,7 +623,11 @@ def start(
                 )
                 looking: file_tools.FileTools | None = None
                 if allowed.places:
-                    looking = file_tools.FileTools(allowed, permissions)
+                    looking = file_tools.FileTools(
+                        allowed,
+                        permissions,
+                        documents.Reader(supervisor.ProcessSupervisor(store)),
+                    )
                     offered += file_tools.DECLARATIONS
                 microphone: backend.AudioBackend = backend.SoundDeviceBackend(
                     settings.audio.input_device, settings.audio.output_device
@@ -641,6 +651,7 @@ def start(
                             ),
                             desk.hear,
                             asks.hear,
+                            settings.audio.wake_language,
                         )
                         async with contextlib.AsyncExitStack() as trying:
                             await trying.enter_async_context(line)
