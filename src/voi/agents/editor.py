@@ -323,8 +323,10 @@ class ClaudeEditor(claude.ClaudeExecutor):
         return (
             suite.judge(plan, outcome),
             ended and outcome.exit_code == 0,
-            # Only a code that the recipe knows. Otherwise the tests did not run at all.
-            ended and outcome.exit_code != 0 and outcome.exit_code in plan.verdicts,
+            # Any failure, also one the recipe has no words for, such as a command of
+            # the user's own or a test run that broke while loading. The caller compares
+            # with the untouched copy, so a project that was red before costs nothing.
+            ended and outcome.exit_code not in (None, 0),
         )
 
 
