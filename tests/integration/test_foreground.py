@@ -12,7 +12,7 @@ from store_builders import start
 
 from voi.conversation import tools
 from voi.execution import changes, file_map
-from voi.memory import state_store
+from voi.memory import ledger, state_store
 from voi.runtime import foreground, review
 from voi.security import engine
 from voi.voice import provider
@@ -463,6 +463,7 @@ async def test_panel_shows_real_jobs(
                 "title": "Login bug",
                 "status": "running",
                 "since": stored.updated_at.timestamp(),
+                "cost": "",
             }
         ]
         with monkeypatch.context() as patch:
@@ -652,3 +653,38 @@ async def test_menu_opens_the_review(
         d.app._desk = review.Reviewer(kept, lambda: d.permissions, ())
         d.app.menu("review", True)
         await d.saw("There are no changes yet.")
+
+
+async def test_costs_on_the_panel() -> None:
+    """Nothing to say, about so much, or honestly unknown."""
+    assert foreground._cost(None) == ""
+    assert foreground._cost(ledger.Entry((), 0, 0.0)) == ""
+    assert foreground._cost(ledger.Entry(("m",), 5, 0.123)) == "about $0.12"
+    assert foreground._cost(ledger.Entry(("m",), 5, None)) == "cost unknown"
+
+
+async def test_conversations_are_written_down(store: state_store.StateStore) -> None:
+    """Counted during the talk, in the book afterwards, and told when asked."""
+    book = ledger.Ledger(store, lambda: 20.0)
+    async with desk(store) as d:
+        assert (
+            "no such"
+            in (await d.app._handle_tool(provider.ToolCall("1", "check_spending")))[
+                "error"
+            ]
+        )
+        d.app._book = book
+        d.app._voice_price = lambda used: used.audio_in / 100
+        d.type("\n")
+        await d.saw("connected")
+        d.provider.connections[0].emit(
+            provider.TokensUsed(audio_in=50), provider.TokensUsed(audio_in=25)
+        )
+        await eventually(lambda: d.app._voice_tokens == 75)
+        d.type("\n")
+        await d.saw("Conversation over")
+        await eventually(lambda: d.app._voice_tokens == 0)
+        await asyncio.sleep(0.05)
+        told = await d.app._handle_tool(provider.ToolCall("1", "check_spending"))
+        assert told["this_month_estimated_usd"] == 0.75
+        assert told["left_for_background_jobs_usd"] == 19.25
