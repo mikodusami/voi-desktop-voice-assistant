@@ -209,6 +209,7 @@ async def test_silent_mode_and_emergency_stop(store: state_store.StateStore) -> 
         await eventually(lambda: len(s.shown) == 1)
         await asyncio.sleep(0.05)
         assert s.voice.said == []
+        assert s.herald._pending == {}
     async with scene(store) as s:
         s.emergency = True
         await s.finish("Docs")
