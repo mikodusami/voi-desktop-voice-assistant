@@ -496,7 +496,7 @@ def start(
     from voi.context import screen
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
-    from voi.execution import file_map
+    from voi.execution import file_map, steps
     from voi.ipc import companion, control, sockets
     from voi.memory import notices
     from voi.notifications import announcer
@@ -553,6 +553,7 @@ def start(
         store = await state_store.StateStore.open(location)
         keeper: list[engine.PermissionEngine] = []
         book = ledger.Ledger(store, money_commands.monthly_limit)
+        board = steps.StepBoard()
         desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
         policies = delegation.make_policies(
             store,
@@ -565,6 +566,7 @@ def start(
             book,
             desk,
             changed,
+            board,
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
@@ -641,6 +643,7 @@ def start(
                         offered += (
                             runtime_foreground.PANEL_TOOL,
                             runtime_foreground.VITALS_TOOL,
+                            runtime_foreground.MAP_TOOL,
                             *screen.DECLARATIONS,
                         )
                         seeing = screen.ScreenTools(
@@ -696,6 +699,7 @@ def start(
                     voice_price=lambda used: _voice_cost(settings.models, used),
                     voice_model=model,
                     notices=news,
+                    board=board,
                     save_wake=lambda on: settings_file.save_setting(
                         config.default_config_path(Path.home()),
                         "audio",
@@ -711,11 +715,11 @@ def start(
                     refresh()
 
                 store.set_commit_listener(committed)
-                board = switchboard.Switchboard(stage, tasks, stop)
+                answers = switchboard.Switchboard(stage, tasks, stop)
                 try:
                     await running.enter_async_context(
                         control.ControlServer(
-                            control.socket_path(Path.home()), board.handle
+                            control.socket_path(Path.home()), answers.handle
                         )
                     )
                 except sockets.SocketError as error:
