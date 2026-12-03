@@ -10,7 +10,9 @@ These are estimates from token counts and list prices. The bill is made by the p
 Requirements: R19.3, R19.4, R19.5; property P17.
 """
 
-from collections.abc import Callable
+import asyncio
+import json
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -89,12 +91,31 @@ class Ledger:
 
         Raises ``LimitReachedError`` if it does not fit into this month. Checking and
         writing happen in one transaction, so nobody can slip in between.
+
+        If the caller is cancelled meanwhile, nothing stays set aside.
         """
         entry = uuid4()
-        month = self._month_now()
+        setting_aside = asyncio.ensure_future(
+            self._reserve(entry, kind, task_id, budget)
+        )
+        try:
+            await asyncio.shield(setting_aside)
+        except asyncio.CancelledError:
+            await asyncio.gather(setting_aside, return_exceptions=True)
+            if setting_aside.exception() is None:
+                await self._settle(entry, (), 0, 0.0)
+            raise
+        return entry
+
+    async def _reserve(
+        self, entry: UUID, kind: Kind, task_id: UUID | None, budget: float
+    ) -> None:
+        """Check the limit and write the entry. See ``reserve``."""
+        now = self._clock()
+        month = now.strftime("%Y-%m")
         amount = round(budget * _DOLLAR)
         try:
-            limit = self._limit()
+            limit = await asyncio.to_thread(self._limit)
         except Exception:
             raise LimitReachedError("the spending limit cannot be read") from None
         async with self._store.transaction("ledger", uuid4()) as tx:
@@ -116,24 +137,24 @@ class Ledger:
                     month,
                     kind,
                     str(task_id) if task_id else None,
-                    self._clock().isoformat(),
+                    now.isoformat(),
                     amount,
                 ),
             )
-        return entry
 
     async def record(
         self, kind: Kind, models: tuple[str, ...], tokens: int, cost: float
     ) -> None:
         """Write down something that already happened. No limit applies."""
+        now = self._clock()
         async with self._store.transaction("ledger", uuid4()) as tx:
             await tx.connection.execute(
                 "INSERT INTO spending VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?)",
                 (
                     str(uuid4()),
-                    self._month_now(),
+                    now.strftime("%Y-%m"),
                     kind,
-                    self._clock().isoformat(),
+                    now.isoformat(),
                     ", ".join(models),
                     tokens,
                     round(cost * _DOLLAR),
@@ -143,7 +164,22 @@ class Ledger:
     async def settle(
         self, entry: UUID, models: tuple[str, ...], tokens: int, cost: float | None
     ) -> None:
-        """Write down what it really cost. ``None`` keeps the whole budget counted."""
+        """Write down what it really cost. ``None`` keeps the whole budget counted.
+
+        This finishes even if the caller is cancelled meanwhile. Otherwise the whole
+        budget would stay counted for the rest of the month.
+        """
+        writing = asyncio.ensure_future(self._settle(entry, models, tokens, cost))
+        try:
+            await asyncio.shield(writing)
+        except asyncio.CancelledError:
+            await asyncio.gather(writing, return_exceptions=True)
+            raise
+
+    async def _settle(
+        self, entry: UUID, models: tuple[str, ...], tokens: int, cost: float | None
+    ) -> None:
+        """Write the cost into the entry. See ``settle``."""
         async with self._store.transaction("ledger", uuid4()) as tx:
             await tx.connection.execute(
                 "UPDATE spending SET models = ?, tokens = ?, cost = ? WHERE id = ?",
@@ -165,22 +201,37 @@ class Ledger:
         ) as rows:
             row = await rows.fetchone()
         known, held, unknown = row if row is not None else (0, 0, 0)
-        return Month(known / _DOLLAR, held / _DOLLAR, unknown, self._limit())
+        limit = await asyncio.to_thread(self._limit)
+        return Month(known / _DOLLAR, held / _DOLLAR, unknown, limit)
 
     async def of_task(self, task_id: UUID) -> Entry | None:
         """Return what one task cost in all its attempts, if anything was recorded."""
+        return (await self.of_tasks((task_id,))).get(task_id)
+
+    async def of_tasks(self, task_ids: Sequence[UUID]) -> dict[UUID, Entry]:
+        """Return what each task in ``task_ids`` cost, in one database query."""
+        if not task_ids:
+            return {}
         async with self._store.connection.execute(
-            "SELECT models, tokens, cost FROM spending WHERE task_id = ?"
+            "SELECT task_id, models, tokens, cost FROM spending"
+            " WHERE task_id IN (SELECT value FROM json_each(?))"
             " ORDER BY started_at",
-            (str(task_id),),
+            (json.dumps([str(task_id) for task_id in task_ids]),),
         ) as rows:
-            found = list(await rows.fetchall())
-        if not found:
-            return None
-        names = [name for row in found for name in row[0].split(", ") if name]
-        costs = [row[2] for row in found]
-        return Entry(
-            models=tuple(dict.fromkeys(names)),
-            tokens=sum(row[1] for row in found),
-            cost=None if None in costs else sum(costs) / _DOLLAR,
-        )
+            grouped: dict[UUID, list[tuple[str, int, int | None]]] = {}
+            async for row in rows:
+                grouped.setdefault(UUID(str(row[0])), []).append(
+                    (str(row[1]), int(row[2]), row[3])
+                )
+        result: dict[UUID, Entry] = {}
+        for task_id, found in grouped.items():
+            names = [name for row in found for name in row[0].split(", ") if name]
+            costs = [row[2] for row in found]
+            result[task_id] = Entry(
+                models=tuple(dict.fromkeys(names)),
+                tokens=sum(row[1] for row in found),
+                cost=None
+                if None in costs
+                else sum(c for c in costs if c is not None) / _DOLLAR,
+            )
+        return result
