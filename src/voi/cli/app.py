@@ -353,10 +353,14 @@ def _ask_about_places() -> tuple[str, ...]:
         chosen = []
         for place in filter(None, (part.strip() for part in answer.split(","))):
             try:
-                delegation.check_folder(place)
-                chosen.append(place)
+                # The real path, or "work" would mean another folder tomorrow.
+                chosen.append(delegation.check_folder(place))
             except delegation.DelegationError as error:
                 typer.echo(f"Left out {place}: {error}")
+        if not chosen:
+            typer.echo("None of that can be used, so nothing was saved. Try again with")
+            typer.echo("voi places, or answer n if Voi should look nowhere.")
+            return ()
     path = config.default_config_path(Path.home())
     try:
         first_time = config.load_settings(path).files.places is None
@@ -505,7 +509,10 @@ def start(
         ).agents.claude
     else:
         spots = delegation.check_places(settings.files.places)
-    usual = delegation.check_places([limits.folder] if limits.folder else [])
+    # With Claude off, its folder is nobody's business either.
+    usual = delegation.check_places(
+        [limits.folder] if limits.folder and limits.enabled else []
+    )
     allowed = file_map.FileMap(tuple(dict.fromkeys(spots + usual)))
     if allowed.places:
         typer.echo(f"Voi may look in: {', '.join(allowed.places)}")
@@ -588,21 +595,24 @@ def start(
                     try:
                         bundle = runtime_wake.find_app()
                         socket = runtime_wake.socket_path(Path.home())
-                        line = await running.enter_async_context(
-                            companion.Companion(
-                                socket,
-                                phrase.words,
-                                settings.audio.input_device,
-                                lambda: stage.wake() if stage else None,
-                                typer.echo,
-                                lambda action, on: (
-                                    stage.menu(action, on) if stage else None
-                                ),
-                                desk.hear,
-                            )
+                        line = companion.Companion(
+                            socket,
+                            phrase.words,
+                            settings.audio.input_device,
+                            lambda: stage.wake() if stage else None,
+                            typer.echo,
+                            lambda action, on: (
+                                stage.menu(action, on) if stage else None
+                            ),
+                            desk.hear,
                         )
+                        async with contextlib.AsyncExitStack() as trying:
+                            await trying.enter_async_context(line)
+                            await runtime_wake.start_app(bundle, socket)
+                            # It works, so the line stays open until the end. If it had
+                            # not, it would be closed right here.
+                            running.push_async_exit(trying.pop_all().__aexit__)
                         desk.window = line
-                        await runtime_wake.start_app(bundle, socket)
                         offered += (
                             runtime_foreground.PANEL_TOOL,
                             runtime_foreground.VITALS_TOOL,
@@ -625,18 +635,20 @@ def start(
                         typer.echo(
                             f"No pill, panel or wake phrase. Enter works: {error}"
                         )
+                talker = gemini.GeminiProvider(
+                    key,
+                    model,
+                    runtime_foreground.load_instruction(
+                        workers=tasks.workers,
+                        can_look=looking is not None,
+                        can_see=seeing is not None,
+                    ),
+                    offered,
+                )
+                running.push_async_callback(talker.close)
                 stage = runtime_foreground.Foreground(
                     store,
-                    gemini.GeminiProvider(
-                        key,
-                        model,
-                        runtime_foreground.load_instruction(
-                            workers=tasks.workers,
-                            can_look=looking is not None,
-                            can_see=seeing is not None,
-                        ),
-                        offered,
-                    ),
+                    talker,
                     microphone,
                     permissions,
                     typer.echo,
@@ -660,6 +672,14 @@ def start(
                         on,
                     ),
                 )
+                announce, refresh = bus.notify, stage.note_commit
+
+                def committed() -> None:
+                    """Something was saved: tell the bus and the panel."""
+                    announce()
+                    refresh()
+
+                store.set_commit_listener(committed)
                 await stage.run(runtime_foreground.typed_commands(sys.stdin.readline))
         finally:
             await store.close()
