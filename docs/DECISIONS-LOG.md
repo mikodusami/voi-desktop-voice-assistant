@@ -2467,6 +2467,49 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; test output; pictures.
 
+### D-082: T17 built: the background browser
+
+- **Timestamp (UTC):** recorded 2026-12-03T05:55:53Z (`date -u`)
+- **Task/step:** T17, branch `feat/t17-browser`
+- **Status:** Built as approved in D-079. Waiting for the developer's own test.
+- **Decisions made while building:**
+  1. The browser is offered to the same sandboxed Claude as a few tools, over a second port of
+     this Mac with its own throwaway pass (`agents/toolserver.py`, the MCP protocol). So the cost
+     limits, the model ladder, the walls and the live map are shared, and T19 can use it too.
+  2. Claude Code's safe mode forbids such tools. Jobs that use them run in `--bare` instead,
+     together with `--restricted` and `--strict-mcp-config`. A planted CLAUDE.md, settings, hook
+     and tool server in the folder were all ignored. Other jobs keep safe mode.
+  3. Reading within the job's sites is free. Typing, pressing and links with risky words need
+     the user's click on that exact step, once, through the engine's confirmations. The app's
+     window ignores a yes in its first 0.7 seconds. Speech does not count here.
+  4. Never, not even with a yes: passwords, codes, card numbers, uploads, downloads, dialogs,
+     pop-ups. Whole pages may only be fetched from the sites, and forms are sent only while an
+     approved button is pressed.
+  5. The gate looks names up itself and connects to exactly that address, so a site cannot
+     point at the home network. Some sites need other hosts; those are data in the settings.
+  6. A challenge, 401, 403 or 429 ends the job for all its tools, and no better model tries.
+  7. Signing in, watching and taking over use an ordinary Chrome window with Voi's profile and
+     no connection to Voi. A running job is paused, and continues when the window is closed.
+     Pages that live only in the browser's memory are loaded again then.
+  8. Sites whose terms are known to forbid automation are asked about before every job. The
+     list is data and not complete.
+  9. The supervisor refuses shells, so a small Python starter puts Chrome's pipes in place.
+- **Found by tests:** one unexpected report from Chrome silenced the whole connection; a
+  forbidden form submit made Chrome replace the page with an error. Both fixed.
+- **Evidence:** 1,529 tests and 43 free Mac tests pass, 92% coverage. The browser's own code is
+  tested only by the Mac tests, because it needs a real Chrome, so the normal figure fell from
+  97%. Hostile pages on a local internet could not leak, reach this Mac or the network, pop up,
+  download, send forms, forge what Claude reads, or swap a button after the yes.
+- **Not tested:** any real website, a real login, a real Anthropic job, and Chrome after its next
+  update.
+- **Affected files:** `src/voi/browser/`, `src/voi/agents/` (toolserver, sandbox, claude,
+  workspace), `src/voi/runtime/` (asking, supervisor, delegation, foreground),
+  `src/voi/security/` (models, engine), `src/voi/core/`, `src/voi/conversation/tools.py`,
+  `src/voi/config.py`, `src/voi/ipc/companion.py`, `src/voi/cli/app.py`, `macos/Sources/`,
+  tests and documents
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; probes and test output.
+
 ---
 
 ## Open items
