@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import struct
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -186,3 +187,56 @@ async def test_the_switchboard_offers_only_keyboard_things(
     assert not stopped.is_set()
     assert await ask({"type": "stop"}) == {"ok": True}
     assert stopped.is_set()
+
+
+async def test_the_folder_is_made_private() -> None:
+    """An existing folder open to others is closed. A link in its place is refused."""
+    async with short_folder() as folder:
+        place = folder / "open"
+        place.mkdir(mode=0o755)
+        place.chmod(0o755)
+        async with control.ControlServer(place / "control.sock", Door(place).handle):
+            assert _modes(place / "control.sock") == (0o600, 0o700)
+        (folder / "elsewhere").mkdir(mode=0o700)
+        (folder / "linked").symlink_to(folder / "elsewhere")
+        with pytest.raises(sockets.SocketError, match="not a private folder"):
+            await control.ControlServer(
+                folder / "linked" / "control.sock", Door(folder).handle
+            ).__aenter__()
+
+
+class _Socket:
+    """Answers the question "who is there?" with a made-up answer."""
+
+    def __init__(self, version: int, user: int) -> None:
+        """Remember the answer."""
+        self.raw = struct.pack("=II", version, user) + bytes(68)
+
+    def getsockopt(self, *_parts: int) -> bytes:
+        """Give the answer."""
+        return self.raw
+
+
+class _Writer:
+    """Only knows its socket."""
+
+    def __init__(self, sock: _Socket | None) -> None:
+        """Remember it."""
+        self.sock = sock
+
+    def get_extra_info(self, _name: str) -> _Socket | None:
+        """Return the socket."""
+        return self.sock
+
+
+@pytest.mark.parametrize(
+    ("version", "user", "same"),
+    [(0, os.getuid(), True), (1, os.getuid(), False), (0, os.getuid() + 1, False)],
+)
+async def test_an_answer_in_an_unknown_layout_is_doubt(
+    version: int, user: int, same: bool
+) -> None:
+    """Any doubt means no."""
+    writer: Any = _Writer(_Socket(version, user))
+    assert sockets.is_same_user(writer) is same
+    assert not sockets.is_same_user(_Writer(None))  # type: ignore[arg-type]
