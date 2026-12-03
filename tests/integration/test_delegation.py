@@ -428,7 +428,7 @@ def test_who_is_hired(store: state_store.StateStore, tmp_path: Path) -> None:
     assert hire(places=False, helper=ready) == {"research"}
     assert hire(places=True, helper=None) == {"research", "tests"}
     assert hire(places=True, helper=ready) == {"research", "tests", "claude"}
-    everyone = {"research", "tests", "claude", "claude_edit"}
+    everyone = {"research", "tests", "claude", "claude_edit", "worker"}
     assert hire(places=True, helper=ready, desk=desk) == everyone
     some = tools.TaskTools(
         store,
