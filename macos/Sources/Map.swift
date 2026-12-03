@@ -114,20 +114,17 @@ struct MapView: View {
                         legendDot(filled: true, label: "Voi fact", ink: ink)
                         legendDot(filled: false, label: "Worker report", ink: ink)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
                     .background(Capsule().fill(ink.card))
-                    .overlay(Capsule().strokeBorder(ink.line, lineWidth: 0.75))
                     Button(action: close) {
                         Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(ink.secondary)
                             .frame(width: 28, height: 28)
                             .background(Circle().fill(ink.card))
-                            .overlay(Circle().strokeBorder(ink.line, lineWidth: 1))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("Close")
                 }
-                .padding(.horizontal, 18).frame(height: 58)
-                Rectangle().fill(ink.line).frame(height: 1)
+                .padding(.horizontal, 22).frame(height: 60)
                 ZStack {
                     Canvas { context, area in
                         // Architectural blueprint dot grid.
@@ -186,7 +183,6 @@ struct MapView: View {
                             .foregroundStyle(ink.secondary)
                             .padding(.horizontal, 12).padding(.vertical, 5)
                             .background(Capsule().fill(ink.card))
-                            .overlay(Capsule().strokeBorder(ink.line, lineWidth: 1))
                             .position(x: 480, y: 534)
                     }
                 }
@@ -212,15 +208,13 @@ struct MapView: View {
     private func center(_ ink: Ink, working: Int) -> some View {
         ZStack {
             Circle()
-                .fill(RadialGradient(colors: [ink.accent.opacity(working > 0 ? 0.30 : 0.14), .clear], center: .center, startRadius: 20, endRadius: 82))
-                .frame(width: 164, height: 164)
-            Circle().fill(ink.card).frame(width: 108, height: 108)
-                .overlay(Circle().strokeBorder(ink.line, lineWidth: 1))
+                .fill(RadialGradient(colors: [ink.accent.opacity(working > 0 ? 0.28 : 0.14), .clear], center: .center, startRadius: 20, endRadius: 88))
+                .frame(width: 176, height: 176)
+            Circle().fill(ink.accent.opacity(ink.isDark ? 0.14 : 0.08)).frame(width: 104, height: 104)
             Circle()
-                .fill(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xD93B14)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 86, height: 86)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.32), lineWidth: 1))
-                .shadow(color: ink.accent.opacity(0.35), radius: 14, y: 4)
+                .fill(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xE04118)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 84, height: 84)
+                .shadow(color: ink.accent.opacity(0.32), radius: 16, y: 5)
             VStack(spacing: 4) {
                 HStack(spacing: 4) {
                     Capsule().fill(.white.opacity(0.9)).frame(width: 4, height: 12)
@@ -235,7 +229,7 @@ struct MapView: View {
     private func card(_ job: MapJob, _ ink: Ink) -> some View {
         let look = job.look(ink)
         let selected = model.chosen == job.id
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
@@ -243,8 +237,8 @@ struct MapView: View {
                     Text(look.word.uppercased()).font(.system(size: 9.5, weight: .bold, design: .monospaced)).tracking(0.8)
                 }
                 .foregroundStyle(look.color)
-                .padding(.horizontal, 7).padding(.vertical, 2.5)
-                .background(Capsule().fill(look.color.opacity(0.14)))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(look.color.opacity(0.11)))
                 Spacer()
                 Text(duration(model.now.timeIntervalSince(job.since)))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -265,13 +259,16 @@ struct MapView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(.leading, 15).padding(.trailing, 12).padding(.vertical, 11)
+        .padding(.leading, 18).padding(.trailing, 14).padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(ink.card))
-        .overlay(alignment: .leading) { Rectangle().fill(look.color).frame(width: 3.5) }
+        .background(shape.fill(ink.isDark ? ink.card : Color.white))
+        .overlay(alignment: .leading) {
+            Capsule().fill(look.color).frame(width: 3.5).padding(.vertical, 12).padding(.leading, 6)
+        }
         .clipShape(shape)
-        .overlay(shape.strokeBorder(selected ? ink.accent : ink.line, lineWidth: selected ? 1.8 : 1))
-        .shadow(color: .black.opacity(ink.isDark ? 0.28 : 0.06), radius: 10, y: 4)
+        .shadow(
+            color: selected ? look.color.opacity(0.28) : Color.black.opacity(ink.isDark ? 0.35 : 0.08),
+            radius: selected ? 20 : 14, y: selected ? 6 : 5)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
@@ -304,8 +301,7 @@ struct MapView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Rectangle().fill(ink.line).frame(height: 1)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 7) {
                 ForEach(Array(job.steps.suffix(16).enumerated()), id: \.offset) { _, step in
                     HStack {
                         line(step, ink, color: look.color)
@@ -317,12 +313,12 @@ struct MapView: View {
                 }
                 if job.steps.isEmpty { Text("No steps reported yet").font(.system(size: 12)).foregroundStyle(ink.secondary) }
             }
+            .padding(.top, 4)
         }
-        .padding(18).frame(width: 440, alignment: .leading)
-        .background(shape.fill(ink.card))
-        .overlay(shape.strokeBorder(look.color.opacity(0.55), lineWidth: 1.25))
+        .padding(20).frame(width: 440, alignment: .leading)
+        .background(shape.fill(ink.isDark ? ink.card : Color.white))
         .clipShape(shape)
-        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+        .shadow(color: .black.opacity(ink.isDark ? 0.45 : 0.16), radius: 28, y: 12)
         .position(x: 480, y: 280)
     }
 }
