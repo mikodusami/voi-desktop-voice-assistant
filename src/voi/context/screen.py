@@ -95,7 +95,9 @@ class ScreenTools:
             return {"error": "This function takes no arguments."}
         if call.name == "what_is_open":
             return await self._what_is_open()
-        return await self._look(send_picture)
+        if call.name == "look_at_window":
+            return await self._look(send_picture)
+        return {"error": "There is no such function."}
 
     async def remember(self) -> models.TaskContext | None:
         """Return what is open now, for a job that starts now, or ``None``.
@@ -118,9 +120,15 @@ class ScreenTools:
 
     async def _ask(self) -> dict[str, Any]:
         """Ask the app, if the permission engine lets us."""
-        if not await self._permissions.may_look("screen.context", (), ()):
+        if not await self._permissions.may_glance("screen.context"):
             return {}
-        return await self._line.ask_context() or {}
+        facts = await self._line.ask_context(REFUSED_APPS) or {}
+        bundle = (facts.get("bundle") or "").casefold()
+        if any(bundle.startswith(refused.casefold()) for refused in REFUSED_APPS):
+            # The app leaves these out already. Two locks: a window title of a password
+            # manager can be the name of an account.
+            return facts | {"title": None, "document": None}
+        return facts
 
     async def _what_is_open(self) -> Mapping[str, Any]:
         """Describe the front window, with tickets for the document and its project."""
@@ -150,7 +158,7 @@ class ScreenTools:
         self, send_picture: Callable[[bytes], Awaitable[None]]
     ) -> Mapping[str, Any]:
         """Take one picture, show it to Gemini, and say so on the terminal."""
-        if not await self._permissions.may_look("screen.picture", (), ()):
+        if not await self._permissions.may_glance("screen.picture"):
             return {"error": "Voi does not allow this now."}
         app, picture = await self._line.ask_picture(REFUSED_APPS)
         if picture is None:
