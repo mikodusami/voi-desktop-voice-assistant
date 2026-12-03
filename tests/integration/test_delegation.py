@@ -360,6 +360,9 @@ def test_folder_rules(tmp_path: Path) -> None:
         ("~", "home"),
         ("/", "home"),
         (str(Path.home().parent), "home"),
+        # The disk ignores case, so this is the home folder too.
+        (str(Path.home()).upper(), "home"),
+        (str(Path.home().parent).lower(), "home"),
         ("~/gone", "not exist"),
         ("~/.ssh", "protected"),
         ("~/Library", "protected"),
