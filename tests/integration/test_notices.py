@@ -57,3 +57,23 @@ async def test_asking_what_is_new(store: state_store.StateStore) -> None:
     assert (news["title"], news["status"]) == ("One", "completed")
     assert (await stage._handle_tool(call))["news"] == []
     assert [task.id for task in await listed.untold()] == [running.id]
+
+
+async def test_untold_skips_forgotten_tasks(
+    store: state_store.StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A task removed concurrently does not break untold()."""
+    listed = notices.Notices(store)
+    gone = await _end(store, "Gone")
+    kept = await _end(store, "Kept")
+    await listed.add(gone)
+    await listed.add(kept)
+    real_get = store.get_task
+
+    async def get_task(task_id: object) -> models.Task:
+        if task_id == gone.task_id:
+            raise state_store.RecordNotFoundError("gone")
+        return await real_get(task_id)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store, "get_task", get_task)
+    assert [task.title for task in await listed.untold()] == ["Kept"]
