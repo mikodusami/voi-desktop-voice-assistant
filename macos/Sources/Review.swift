@@ -115,75 +115,120 @@ struct ReviewView: View {
 
     var body: some View {
         let ink = Ink.of(scheme)
-        VStack(alignment: .leading, spacing: 0) {
-            header(ink)
-            Rectangle().fill(ink.line).frame(height: 1)
-            summary(ink).padding(20)
-            Rectangle().fill(ink.line).frame(height: 1)
-            if forPicture {
-                diff(Array(model.lines.prefix(16)), ink)
-            } else {
-                ScrollView([.vertical]) { diff(model.lines, ink) }.frame(height: 340)
+        let stateColor = model.review.state == "applied" ? ink.mint : model.review.state == "waiting" ? ink.accent : ink.secondary
+        WindowShell(width: 800, ink: ink, glow: stateColor) {
+            VStack(alignment: .leading, spacing: 0) {
+                header(ink, stateColor: stateColor)
+                Rectangle().fill(ink.line).frame(height: 1)
+                summary(ink).padding(18)
+                Rectangle().fill(ink.line).frame(height: 1)
+                Group {
+                    if forPicture {
+                        diff(Array(model.lines.prefix(16)), ink)
+                    } else {
+                        ScrollView([.vertical]) { diff(model.lines, ink) }.frame(height: 340)
+                    }
+                }
+                .background(ink.well)
+                Rectangle().fill(ink.line).frame(height: 1)
+                footer(ink).padding(.horizontal, 18).padding(.vertical, 14)
             }
-            Rectangle().fill(ink.line).frame(height: 1)
-            footer(ink).padding(.horizontal, 20).padding(.vertical, 14)
         }
-        .frame(width: 780)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ink.surface))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.line))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func header(_ ink: Ink) -> some View {
-        HStack(spacing: 8) {
-            Text("Review").font(.system(size: 16, weight: .bold)).foregroundStyle(ink.primary)
-            Text(model.review.state.capitalized).font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink.accent).padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Capsule().fill(ink.track))
+    private func header(_ ink: Ink, stateColor: Color) -> some View {
+        HStack(spacing: 10) {
+            VoiMark(size: 26, tint: stateColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Eyebrow(text: "Change Review", ink: ink)
+                Text("Proposed Patch").font(.system(size: 14, weight: .bold)).foregroundStyle(ink.primary)
+            }
+            StatusPill(label: model.review.state.capitalized, color: stateColor)
+                .padding(.leading, 4)
             Spacer()
+            if !model.review.folder.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "folder.fill").font(.system(size: 10)).foregroundStyle(ink.secondary)
+                    Text(model.review.folder).font(.system(size: 11, design: .monospaced)).foregroundStyle(ink.secondary)
+                        .lineLimit(1).truncationMode(.head)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(Capsule().fill(ink.card))
+                .overlay(Capsule().strokeBorder(ink.line, lineWidth: 0.75))
+            }
             Button { answer("close") } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(ink.secondary)
-                    .frame(width: 26, height: 26).background(Circle().fill(ink.line)).contentShape(Circle())
+                Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(ink.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(ink.card))
+                    .overlay(Circle().strokeBorder(ink.line, lineWidth: 1))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
+        .padding(.horizontal, 18)
+        .frame(height: 58)
     }
 
     private func summary(_ ink: Ink) -> some View {
         let review = model.review
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(review.title).font(.system(size: 22, weight: .semibold)).foregroundStyle(ink.primary).lineLimit(2)
-            Text(review.folder).font(.system(size: 12)).foregroundStyle(ink.secondary).lineLimit(1).truncationMode(.middle)
-            HStack(spacing: 6) {
-                Image(systemName: review.passed ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(review.passed ? Ink.hex(0x12805C) : Ink.hex(0xFBB315))
-                Text(review.verdict).foregroundStyle(ink.primary)
-            }
-            .font(.system(size: 13, weight: .semibold))
-            ForEach(review.warnings, id: \.self) { warning in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.hex(0xFBB315))
-                    Text(warning).foregroundStyle(ink.primary)
+        let verdictColor = review.passed ? ink.mint : ink.amber
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(review.title).font(.system(size: 20, weight: .bold)).foregroundStyle(ink.primary).lineLimit(2)
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: review.passed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(verdictColor)
+                    Text(review.verdict).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(ink.primary)
                 }
-                .font(.system(size: 13))
-            }
-            VStack(spacing: 4) {
-                ForEach(Array(review.files.prefix(6).enumerated()), id: \.offset) { _, file in
-                    HStack {
-                        Text(file.path).lineLimit(1).truncationMode(.middle).foregroundStyle(ink.primary)
-                        Spacer()
-                        Text("\(file.kind), +\(file.added) \u{2212}\(file.removed)").monospacedDigit().foregroundStyle(ink.secondary)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(verdictColor.opacity(ink.isDark ? 0.14 : 0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(verdictColor.opacity(0.32), lineWidth: 0.75))
+                ForEach(review.warnings, id: \.self) { warning in
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ink.amber)
+                        Text(warning).font(.system(size: 12, weight: .medium)).foregroundStyle(ink.primary).lineLimit(1)
                     }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ink.amber.opacity(ink.isDark ? 0.14 : 0.11)))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ink.amber.opacity(0.35), lineWidth: 0.75))
+                }
+            }
+            VStack(spacing: 5) {
+                ForEach(Array(review.files.prefix(6).enumerated()), id: \.offset) { _, file in
+                    let tag = file.kind == "added" ? "ADD" : file.kind == "deleted" ? "DEL" : "MOD"
+                    let tagColor = file.kind == "added" ? ink.mint : file.kind == "deleted" ? ink.crimson : ink.steel
+                    HStack(spacing: 8) {
+                        Text(tag)
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(tagColor)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tagColor.opacity(0.15)))
+                        Text(file.path)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .lineLimit(1).truncationMode(.middle).foregroundStyle(ink.primary)
+                        Spacer()
+                        HStack(spacing: 6) {
+                            if file.added > 0 {
+                                Text("+\(file.added)").foregroundStyle(ink.mint)
+                            }
+                            if file.removed > 0 {
+                                Text("\u{2212}\(file.removed)").foregroundStyle(ink.crimson)
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced)).monospacedDigit()
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ink.card))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ink.line, lineWidth: 0.75))
                 }
                 if review.total > 6 {
-                    Text("and \(review.total - 6) more, all listed below").foregroundStyle(ink.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("+\(review.total - 6) MORE FILES IN DIFF BELOW")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced)).tracking(0.8)
+                        .foregroundStyle(ink.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 2)
                 }
             }
-            .font(.system(size: 12)).padding(.top, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -192,21 +237,28 @@ struct ReviewView: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(lines.indices, id: \.self) { index in
                 let line = lines[index]
-                let (color, back) = Self.look(of: line, ink)
-                Text(line.isEmpty ? " " : line).font(.system(size: 11, design: .monospaced)).foregroundStyle(color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.vertical, 1).background(back)
+                let (color, back, stripe) = Self.look(of: line, ink)
+                HStack(spacing: 0) {
+                    Rectangle().fill(stripe).frame(width: 3)
+                    Text(line.isEmpty ? " " : line)
+                        .font(.system(size: 11.5, weight: line.hasPrefix("=== ") ? .semibold : .regular, design: .monospaced))
+                        .foregroundStyle(color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.vertical, line.hasPrefix("=== ") ? 5 : 1.5)
+                }
+                .background(back)
             }
         }
         .padding(.vertical, 8)
     }
 
     /// The + and - stay visible, so nothing depends on seeing colours.
-    static func look(of line: String, _ ink: Ink) -> (Color, Color) {
-        if line.hasPrefix("=== ") { return (ink.accent, ink.track) }
-        if line.hasPrefix("+") { return (ink.primary, Ink.hex(0x12A06E).opacity(0.18)) }
-        if line.hasPrefix("-") { return (ink.primary, Ink.hex(0xDC3C3D).opacity(0.16)) }
-        return (ink.secondary, .clear)
+    static func look(of line: String, _ ink: Ink) -> (Color, Color, Color) {
+        if line.hasPrefix("=== ") { return (ink.accent, ink.accentSoft, ink.accent) }
+        if line.hasPrefix("@@ ") { return (ink.steel, ink.steel.opacity(0.08), .clear) }
+        if line.hasPrefix("+") { return (ink.primary, ink.mint.opacity(ink.isDark ? 0.15 : 0.14), ink.mint) }
+        if line.hasPrefix("-") { return (ink.primary, ink.crimson.opacity(ink.isDark ? 0.15 : 0.12), ink.crimson) }
+        return (ink.secondary, .clear, .clear)
     }
 
     private func footer(_ ink: Ink) -> some View {
@@ -215,43 +267,61 @@ struct ReviewView: View {
         let undoable = review.state == "applied" || review.state == "applying"
         return VStack(alignment: .leading, spacing: 10) {
             if !review.note.isEmpty {
-                Text(review.note).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.primary)
+                Text(review.note).font(.system(size: 12.5, weight: .medium)).foregroundStyle(ink.primary)
             }
             HStack(spacing: 10) {
                 if waiting {
-                    button("Apply", strong: true, ink) { answer("apply") }
+                    button("Apply changes", strong: true, ink) { answer("apply") }
                     button("Discard", strong: false, ink) { answer("discard") }
                 }
-                if undoable { button("Undo", strong: false, ink) { answer("undo") } }
-                Text(hint(waiting: waiting, undoable: undoable)).font(.system(size: 12)).foregroundStyle(ink.secondary)
+                if undoable { button("Undo changes", strong: false, ink) { answer("undo") } }
+                let spokenHint = hint(waiting: waiting, undoable: undoable)
+                if !spokenHint.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform").font(.system(size: 10)).foregroundStyle(ink.mint)
+                        Text(spokenHint).font(.system(size: 11.5)).foregroundStyle(ink.secondary)
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Capsule().fill(ink.card))
+                    .overlay(Capsule().strokeBorder(ink.line, lineWidth: 0.75))
+                }
                 Spacer()
                 Button { answer(review.always ? "ask" : "always") } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: review.always ? "checkmark.square.fill" : "square").foregroundStyle(ink.accent)
-                        Text("Always apply here if tests pass").foregroundStyle(ink.primary)
+                        Image(systemName: review.always ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(review.always ? ink.accent : ink.secondary)
+                        Text("Auto-apply if tests pass").foregroundStyle(ink.primary)
                     }
-                    .font(.system(size: 12)).contentShape(Rectangle())
+                    .font(.system(size: 12, weight: .medium)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(review.always ? "on" : "off")
             }
             .disabled(!model.ready)
-            .opacity(model.ready ? 1 : 0.5)
+            .opacity(model.ready ? 1 : 0.45)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func hint(waiting: Bool, undoable: Bool) -> String {
         guard model.hears, model.review.canHear, waiting || undoable else { return "" }
-        return waiting ? "or say \u{201C}apply it\u{201D} or \u{201C}discard it\u{201D}" : "or say \u{201C}undo that\u{201D}"
+        return waiting ? "say \u{201C}apply it\u{201D} or \u{201C}discard it\u{201D}" : "say \u{201C}undo that\u{201D}"
     }
 
     private func button(_ title: String, strong: Bool, _ ink: Ink, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 13, weight: .semibold))
+            Text(title).font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(strong ? Color.white : ink.primary)
-                .padding(.horizontal, 18).frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: 8).fill(strong ? Ink.hex(0x0052FF) : ink.line))
+                .padding(.horizontal, 16).frame(height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            strong
+                                ? AnyShapeStyle(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xD93B14)], startPoint: .top, endPoint: .bottom))
+                                : AnyShapeStyle(ink.card)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(strong ? Color.white.opacity(0.24) : ink.line, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
