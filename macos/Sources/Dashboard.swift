@@ -53,6 +53,14 @@ struct Money: Equatable {
     }
 }
 
+/// The parts of the panel that can change its height. Everything else fits in fixed space.
+struct DashboardLayoutShape: Equatable {
+    let busiestRows: Int
+    let jobRows: Int
+    let hasBattery: Bool
+    let hasMoney: Bool
+}
+
 @MainActor
 final class DashboardModel: ObservableObject {
     @Published var vitals = Vitals()
@@ -64,9 +72,23 @@ final class DashboardModel: ObservableObject {
     @Published var voice: PillState?
     @Published var now = Date()
 
-    func take(_ new: Vitals) {
+    /// Whether the panel's row count or optional sections changed since last layout.
+    var layoutShape: DashboardLayoutShape {
+        DashboardLayoutShape(
+            busiestRows: max(1, vitals.busiest.count),
+            jobRows: max(1, min(jobs.count, 3)),
+            hasBattery: vitals.battery != nil,
+            hasMoney: money != nil
+        )
+    }
+
+    func take(_ new: Vitals, at time: Date = Date()) {
         vitals = new
-        now = Date()
+        // The clock in the header shows minutes only. Updating `now` on every tick makes
+        // SwiftUI re-format it for nothing unless a job needs its seconds counter updated.
+        if !jobs.isEmpty || floor(time.timeIntervalSince1970 / 60) != floor(now.timeIntervalSince1970 / 60) {
+            now = time
+        }
         func add(_ value: Double?, to list: inout [Double]) {
             guard let value else { return }
             list = list.suffix(59) + [value]
@@ -278,8 +300,7 @@ struct DashboardView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text("Processor").font(.system(size: 13)).foregroundStyle(ink.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(percent(vitals.cpu)).font(.system(size: 44, weight: .semibold)).foregroundStyle(ink.primary)
-                    .contentTransition(.numericText()).animation(.smooth(duration: 0.5), value: vitals.cpu)
+                Text(percent(vitals.cpu)).font(.system(size: 44, weight: .semibold)).monospacedDigit().foregroundStyle(ink.primary)
                 Text(vitals.cpu == nil ? "" : word(for: state)).font(.system(size: 13, weight: .medium)).foregroundStyle(ink.secondary)
             }
             Trend(values: model.cpuHistory, color: Ink.color(of: state, or: ink.accent), ceiling: 1, filled: true).frame(height: 92)
@@ -418,6 +439,7 @@ final class Dashboard {
     private let queue = DispatchQueue(label: "voi.vitals", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var placed = false
+    private var lastShape: DashboardLayoutShape?
 
     init() {
         host = ClickableHost(rootView: DashboardView(model: model) { [weak self] in self?.show(false) })
@@ -439,9 +461,11 @@ final class Dashboard {
         if !visible {
             timer?.cancel()
             timer = nil
+            lastShape = nil
             panel.orderOut(nil)
             return
         }
+        model.now = Date()
         model.cpuHistory = []
         model.downHistory = []
         model.upHistory = []
@@ -457,12 +481,16 @@ final class Dashboard {
         }
         timer.resume()
         self.timer = timer
-        fit()
+        fit(force: true)
         panel.orderFrontRegardless()
     }
 
     /// Keeps the top left corner where it is, so that a new row does not make it jump.
-    private func fit() {
+    /// Skips measuring SwiftUI when the row count and optional sections did not change.
+    private func fit(force: Bool = false) {
+        let shape = model.layoutShape
+        if !force && placed && shape == lastShape { return }
+        lastShape = shape
         let size = host.fittingSize
         if !placed, let screen = NSScreen.main?.visibleFrame {
             placed = true
