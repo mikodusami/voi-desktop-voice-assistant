@@ -111,7 +111,9 @@ async def test_what_is_no_yes(case: Case) -> None:
     case.window.click = lambda _number: case.desk.hear(str(uuid4()), True)
     assert not await case.ask("b")
     case.answer(True)
+    before = len(case.window.asked)
     assert not await case.ask("x" * 2000)
+    assert len(case.window.asked) == before  # Not even shown for a moment.
     case.window.there = False
     assert not await case.ask("c")
     case.desk.window = None
@@ -151,6 +153,35 @@ async def test_the_engine_decides_first(case: Case) -> None:
 async def test_questions_queue_and_tricks_are_cleaned(case: Case) -> None:
     """Two steps at once are two questions, one after the other."""
     case.answer(True)
-    await asyncio.gather(case.ask("a\x1b[2J‮b"), case.ask("second"))
-    assert len(case.window.asked) == 2
-    assert case.window.asked[0][2] == "a[2Jb"
+    tricks = ("a\x1b[2J‮b", "rm\t-rf", "a\u00a0b")
+    results = await asyncio.gather(*(case.ask(t) for t in tricks), case.ask("second"))
+    assert results == [False, False, False, True]
+    assert [detail for *_, detail in case.window.asked] == ["second"]
+    assert "invisible" in " ".join(case.shown)
+
+
+async def test_a_closed_app_is_a_no(case: Case) -> None:
+    """When the app goes away mid-question, the answer is no at once, not later."""
+    case.desk = asking.ApprovalDesk(lambda: case.permissions, case.shown.append)
+    case.desk.window = case.window
+    case.window.click = lambda _number: setattr(case.window, "is_connected", False)
+    async with asyncio.timeout(3):
+        assert not await case.ask()
+    assert "the app closed" in " ".join(case.shown)
+
+
+async def test_a_cancelled_question_is_closed(case: Case) -> None:
+    """A job that ends while asking leaves no open question behind."""
+    shown = asyncio.Event()
+    case.window.click = lambda _number: shown.set()
+    asking_now = asyncio.ensure_future(case.ask())
+    await shown.wait()
+    asking_now.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking_now
+    async with case.store.connection.execute(
+        "SELECT count(*) FROM confirmations WHERE open = 1"
+    ) as rows:
+        row = await rows.fetchone()
+    assert row is not None
+    assert row[0] == 0
