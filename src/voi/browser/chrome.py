@@ -16,6 +16,7 @@ Requirements: R13.2, R18.1, R18.4.
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import logging
 import os
@@ -91,14 +92,52 @@ def is_open(profile: Path) -> bool:
     """Return whether some Chrome is using the profile right now.
 
     Chrome leaves a link named after its process. After a crash, the link stays and the
-    process does not.
+    process does not, and later another program may get the same number. So the
+    process must be older than the link, and be one of yours.
     """
+    lock = profile / "SingletonLock"
     try:
-        number = int(os.readlink(profile / "SingletonLock").rpartition("-")[2])
-        os.kill(number, 0)
+        number = int(os.readlink(lock).rpartition("-")[2])
+        made = os.lstat(lock).st_mtime
     except (OSError, ValueError):
         return False
-    return True
+    # 0 and below would mean a group of processes, Voi's own among them.
+    if number <= 0:
+        return False
+    started = _started(number)
+    return started is not None and started <= made + 1
+
+
+class _ProcessInfo(ctypes.Structure):
+    """The start of macOS's ``struct proc_bsdinfo``, up to when the process started."""
+
+    _fields_ = (
+        ("_numbers", ctypes.c_uint32 * 12),
+        ("_short_name", ctypes.c_char * 16),
+        ("_name", ctypes.c_char * 32),
+        ("_more", ctypes.c_uint32 * 5),
+        ("_nice", ctypes.c_int32),
+        ("seconds", ctypes.c_uint64),
+        ("_microseconds", ctypes.c_uint64),
+    )
+
+
+def _started(number: int) -> float | None:
+    """Return when a process of yours started, or None if there is none."""
+    if sys.platform != "darwin":  # pragma: no cover (Voi runs on macOS)
+        return None
+    info = _ProcessInfo()
+    found = _LIBPROC.proc_pidinfo(
+        number, _BSD_INFO, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info)
+    )
+    return float(info.seconds) if found == ctypes.sizeof(info) else None
+
+
+_BSD_INFO: Final[int] = 3
+"""``PROC_PIDTBSDINFO``: the basic facts about a process."""
+_LIBPROC: Final[Any] = (
+    ctypes.CDLL("/usr/lib/libproc.dylib") if sys.platform == "darwin" else None
+)
 
 
 class Chrome:
