@@ -646,6 +646,28 @@ func drawPictures(into folder: String) -> Never {
             (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
         else { fail("could not draw \(name)") }
     }
+    let askModel = AskModel()
+    askModel.title = "Answer the club: a step on club.example"
+    askModel.detail = "Type into 'Message': I am coming on Friday and bringing a cake.\nClaude says it will: fill in the RSVP message."
+    for (name, scheme) in [("ask-light", ColorScheme.light), ("ask-dark", .dark)] {
+        let renderer = ImageRenderer(
+            content: AskView(model: askModel, forPicture: true).padding(16).background(Color.gray).environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+            (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
+        else { fail("could not draw \(name)") }
+    }
+    let darkPill = PillModel()
+    darkPill.state = .listening
+    darkPill.level = 0.25
+    let darkPillRenderer = ImageRenderer(
+        content: PillView(model: darkPill).padding(14).background(Ink.hex(0x1D2028)).environment(\.colorScheme, .dark))
+    darkPillRenderer.scale = 2
+    guard let image = darkPillRenderer.nsImage, let tiff = image.tiffRepresentation,
+        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+        (try? png.write(to: URL(fileURLWithPath: folder + "/listening-dark.png"))) != nil
+    else { fail("could not draw listening-dark") }
     print("ok")
     exit(0)
 }
