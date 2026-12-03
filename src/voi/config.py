@@ -84,6 +84,7 @@ __all__ = [
     "NonBlankStr",
     "NotificationSettings",
     "OrchestrationSettings",
+    "ResearchSettings",
     "VoiSettings",
     "VoiceSettings",
     "default_config_path",
@@ -437,6 +438,16 @@ class AudioSettings(_SettingsSection):
     output_device: NonBlankStr = "default"
 
 
+class ResearchSettings(_SettingsSection):
+    """Web research (TOML ``[research]``).
+
+    ``model`` must support Google Search. The default was listed as stable by Google on
+    2026-12-02 (ADR-38).
+    """
+
+    model: NonBlankStr = "gemini-3.8-flash"
+
+
 class FilesSettings(_SettingsSection):
     """Where Voi may look for files (TOML ``[files]``).
 
@@ -502,6 +513,8 @@ class VoiSettings(_SettingsSection):
     :vartype audio: AudioSettings
     :ivar files: Where Voi may look for files.
     :vartype files: FilesSettings
+    :ivar research: Web research.
+    :vartype research: ResearchSettings
     :ivar notifications: Spoken notification preferences.
     :vartype notifications: NotificationSettings
     :ivar logging: Log verbosity and retention.
@@ -545,6 +558,7 @@ class VoiSettings(_SettingsSection):
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
     audio: AudioSettings = Field(default_factory=AudioSettings)
     files: FilesSettings = Field(default_factory=FilesSettings)
+    research: ResearchSettings = Field(default_factory=ResearchSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
 
