@@ -1,28 +1,51 @@
-# Voi — Stay in your flow.
+# Voi: stay in your flow
 
-Voi is a voice-native macOS intelligence layer for concurrent human–AI work. Speak naturally, delegate independent assignments, continue working, and receive verified results without opening a chat interface.
+Voi is a voice assistant for the Mac that does work in the background while you keep yours. You talk to it like a colleague: "find out why the totals in the shop project are wrong", "make a spreadsheet of these receipts", "look up the opening hours on the club's website". Voi starts the job, tells you what it is doing and carries on talking. You keep your mouse, keyboard and browser. When a job ends, it tells you between conversations.
 
-**Status:** v1.0 planning baseline, 2026-12-01 (America/New_York). The specifications are complete; the task engine, permission engine, process supervisor and voice session (T01, T03–T06) are implemented and tested with fakes. A real Gemini Live conversation works with generated speech; a real microphone, real executors and acceptance tests are not verified yet (see docs/TESTING.md). Do not claim implemented features in the submission until verified.
+The AI never gets your real files, keys or browser. It works on copies, in a locked room, and every change waits for your yes.
 
-## Start here
-1. Extract this directory into the root of a new or existing Voi repository; preserve `.kiro/`. Review existing files before overwriting anything.
-2. Open the repository in Kiro. Load `.kiro/specs/voi-mvp/requirements.md`, `design.md`, and `tasks.md`; ask Kiro to analyze contradictions, traceability and the feasibility gates. Keep edits in version control.
-3. Begin tasks T01 and T02. Verify runtime credentials, OS version and audio devices on the actual Mac. Never commit keys or raw audio/screen captures.
-4. Implement the smallest real voice-to-Claude workflow in T03–T08. Enable actual external execution only after its permission and containment gates pass. Use mock providers in tests, never as undisclosed demo substitutes.
-5. Complete the remaining P0 tasks; validate the golden workflow before adding enhancements.
+## What it can do
 
-## Documentation map
-- [Vision](docs/VISION.md): problem, target experience and non-goals.
-- [PRD](docs/PRD.md): scope, priorities and product metrics.
-- [Requirements](.claude/specs/voi-mvp/requirements.md): normative acceptance criteria (R01–R19).
-- [Architecture](docs/ARCHITECTURE.md) and [LLD](docs/LLD.md): technical contracts.
-- [Design](.claude/specs/voi-mvp/design.md): correctness properties and traceability.
-- [Tasks](.claude/specs/voi-mvp/tasks.md): implementation sequence and gates.
-- [Security](docs/SECURITY.md), [Testing](docs/TESTING.md), [Roadmap](docs/ROADMAP.md), [Demo](docs/DEMO.md), [Decisions](docs/DECISIONS.md), [Feasibility](docs/FEASIBILITY.md).
-- [CLAUDE.md](CLAUDE.md): engineering instructions for Claude Code.
+| You say | What happens |
+|---|---|
+| "Hey Voi" | Wakes it, listening on this Mac only. Nothing is sent before the phrase. |
+| "What is in my Projects folder about invoices?" | Finds and reads files in the places you allowed: text, PDF and office documents. |
+| "Have Claude look at why the login fails" | Claude reads a copy of that folder and reports. |
+| "Fix it" | Claude edits a copy. Voi runs the project's tests and shows you the changes. Nothing changes until you say "apply it" or click. |
+| "Turn these notes into a spreadsheet" | The general worker: any job, any language, any installed program, run in the locked room. |
+| "Check the club's website for Friday" | A separate, invisible Chrome with its own profile reads the site. Typing or pressing needs your click on that exact step. |
+| "Research which note app is best" | A web search with sources, saved as a report. |
+| "Show me the work map" | A live map of every job and the steps each worker reports. |
+| "Stop" / the STOP button | Stops everything, even if Voi itself is stuck. |
 
-## Intended setup (partly implemented)
-Python 3.12, uv, Git, macOS 14+ provisional, supported microphone and headphones, runtime Gemini and Anthropic credentials, an on-device wake engine that needs no access key (ADR-22). `uv sync`, `uv run voi doctor`, `uv run voi version` and `uv run pytest` work today; `uv run voi emergency-stop`, `uv run voi emergency-reset`, `uv run voi mic-check`, `uv run voi choose-mic`, `uv run voi claude-on FOLDER`, `uv run voi claude-off`, `uv run voi wake-on`, `uv run voi wake-off` and `uv run voi start --foreground` exist; the last needs a Gemini key in the Keychain, API credit and `[voice] model` in config.toml. Claude jobs (off by default) also need Claude Code and an Anthropic API key in the Keychain; no job with the real Anthropic service has run yet. Between conversations, the Mac's own voice says when a job has ended (`[notifications] mode = "silent"` turns that off). "Hey Voi" and the floating pill are off by default and need macOS 26 and Apple's command line tools: run `scripts/build_companion.sh`, then `uv run voi wake-on`. The same app shows a live computer panel: ask Voi to show it, or use the menu bar icon, which also starts and ends talking, mutes, switches wake listening and asks for the optional window permissions behind "this file" and "look at my screen". They are tested with generated speech, not yet with a real microphone. The first `voi start` asks once where Voi may look for files (`voi places` changes it); after that it finds projects and files by voice, read only. Claude can also change code in a copy; nothing reaches the project until you approve it in the review window, by saying "apply it" while that window is open and the app's microphone is in use, or with `uv run voi changes`, `uv run voi apply`, `uv run voi discard` and `uv run voi undo`. `uv run voi auto-apply FOLDER` applies tested, unsuspicious changes in one project at once (off by default). Voi never commits or pushes. Voi picks a cheaper or stronger Claude model by how hard and long a job is, and estimates every cost from the provider's token counts: `uv run voi costs`. Background jobs stop at a monthly limit, 20 dollars unless you change it with `uv run voi spending-limit`. It can also run a project's tests on a sandboxed copy (Python with pytest, or npm) and research the web with sources (uses the Gemini key and is billed by Google). A local demo with simulated work needs no key: `uv run python experiments/voice_demo/demo.py`.
+## Set it up
 
-## Specification precedence
-Security policy and formal requirements govern enabled capabilities; the design defines implementation details; task list establishes sequence. Product docs explain intent. Resolve conflicts explicitly in docs/DECISIONS.md and update requirements/design/tests together. Prior conversation snippets are illustrative, not normative executable code. `.claude/` holds the authoritative rules and specifications; `.kiro/` is kept as the record of the original Kiro planning and is not updated.
+Needs macOS 26 on Apple silicon, Python 3.12 with [uv](https://docs.astral.sh/uv/), Apple's command line tools, and API keys for Google Gemini (voice and research) and Anthropic (Claude). Claude jobs also need [Claude Code](https://claude.com/claude-code). The browser needs Google Chrome.
+
+```sh
+sh scripts/setup.sh        # exact versions from uv.lock, builds the Mac app, runs voi doctor
+uv run voi doctor          # says what is still missing, such as keys in the Keychain
+uv run voi start           # Voi moves to the menu bar
+```
+
+The first start asks where Voi may look for files. After that, everything is voice first. The menu bar icon and the terminal are there for everything else: `voi status`, `voi stop`, `voi tasks`, `voi news`, `voi changes`, `voi costs`, `voi forget`, `voi emergency-stop` and more (`voi --help`).
+
+## How it keeps you safe
+
+- **Copies, not your files.** Every job works on a copy without secret files. Changes come back as a list you approve, once, for exactly what you saw.
+- **A locked room.** Claude and anything it runs are inside macOS's sandbox: no network except one guarded door to Anthropic, no keys, no other apps.
+- **A separate browser.** Its own profile and no window; only the job's sites, at public addresses. It never types passwords and stops at "are you a human?".
+- **Money.** A cheap model first and a stronger one only when needed, a budget per job, and a monthly limit (`voi spending-limit`). Costs are estimates; the bill comes from the providers.
+- **Stopping.** STOP works without Voi's cooperation. Nothing is called stopped until that is proved.
+
+Details and the risks that remain: [docs/SECURITY.md](docs/SECURITY.md).
+
+## Where it stands
+
+Built and tested: 1,593 automated tests, including 48 on a real Mac with the real Claude Code, Chrome and Swift app against fake services. What has and has not been proved with the real services and a real person is listed in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md). In short: real conversations with Gemini work; real billed Claude jobs, real web searches and real websites have not been run yet.
+
+Not built: acting in your Mac's apps (calendar, mail), starting at login, and Windows or Linux.
+
+## For developers
+
+`uv run pytest` runs the standard tests; `uv run pytest -m "macos and not real_provider"` adds the free tests that need this Mac. Tests that would cost money are skipped unless `VOI_SPEND_MONEY=yes` is set by a person who means it. Rules for contributors are in [AGENTS.md](AGENTS.md), decisions in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DECISIONS-LOG.md](docs/DECISIONS-LOG.md), requirements in [.claude/specs/voi-mvp/](.claude/specs/voi-mvp/). `.kiro/` keeps the original Kiro planning as it was.
