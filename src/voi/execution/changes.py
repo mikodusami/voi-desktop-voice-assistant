@@ -52,6 +52,7 @@ __all__ = [
     "diff_of",
     "facts_about",
     "visible",
+    "warnings_about",
 ]
 
 _MAX_FILES: Final[int] = 500
@@ -185,7 +186,20 @@ def _is_test(path: str) -> bool:
     )
 
 
-def facts_about(found: ChangeSet) -> str:
+def warnings_about(found: ChangeSet) -> tuple[str, ...]:
+    """Return what deserves a second look, one short sentence each."""
+    parts = []
+    if found.changes_tests:
+        parts.append("Careful: existing tests were changed or deleted.")
+    if any(change.runs for change in found.files):
+        parts.append("Careful: files that make something run were changed.")
+    if found.refused:
+        names = ", ".join(found.refused[:5])
+        parts.append(f"{len(found.refused)} refused, never applied: {names}")
+    return tuple(parts)
+
+
+def facts_about(found: ChangeSet, *, applied: bool = False) -> str:
     """Describe changes in Voi's own words. The first sentence can be read aloud."""
     if not found.files:
         return "Claude changed nothing."
@@ -196,17 +210,11 @@ def facts_about(found: ChangeSet) -> str:
     added = sum(change.added for change in found.files)
     removed = sum(change.removed for change in found.files)
     parts = [
-        f"{count} {files_word} changed, and {verdict}.",
-        f"{added} lines added, {removed} removed. Nothing is applied yet.",
+        f"{count} {files_word} changed{' and applied' if applied else ''}, and"
+        f" {verdict}.",
+        f"{added} lines added, {removed} removed.",
+        *warnings_about(found),
     ]
-    if found.changes_tests:
-        parts.append("Careful: existing tests were changed or deleted.")
-    if any(change.runs for change in found.files):
-        parts.append("Careful: files that make something run were changed.")
-    if found.refused:
-        parts.append(
-            f"{len(found.refused)} things were refused and will not be applied."
-        )
     return " ".join(parts)
 
 
