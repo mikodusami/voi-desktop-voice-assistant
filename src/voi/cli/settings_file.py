@@ -8,6 +8,7 @@ anything is written. A layout the edit cannot handle is refused, not guessed.
 """
 
 import json
+import math
 import os
 import re
 import tomllib
@@ -23,7 +24,28 @@ __all__ = ["save_microphone", "save_setting", "save_settings"]
 Value = str | bool | float | list[str]
 """What a setting saved by Voi can be."""
 
-_TABLE: Final[re.Pattern[str]] = re.compile(r"\s*\[")
+_TABLE: Final[re.Pattern[str]] = re.compile(r"\s*\[\[?[^\[\]]+\]\]?\s*(#.*)?\r?")
+"""A line that starts a table. A line inside an array, such as ``  ["a"],``, does
+not."""
+
+
+def _toml(value: Value) -> str:
+    """Return a value as TOML writes it.
+
+    JSON is nearly TOML, but not quite: TOML wants DEL escaped and spells odd numbers
+    ``nan`` and ``inf``.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "nan"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+    return f"[{', '.join(_toml(item) for item in value)}]"
 
 
 def _with_setting(text: str, table: str, key: str, value: Value) -> str:
@@ -34,21 +56,22 @@ def _with_setting(text: str, table: str, key: str, value: Value) -> str:
     """
     header = re.compile(rf"\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?")
     existing = re.compile(rf"\s*{re.escape(key)}\s*=")
-    # A JSON string, boolean, number or list of strings is also a TOML one.
-    setting = f"{key} = {json.dumps(value, ensure_ascii=False)}"
-    lines = text.split("\n")
+    setting = f"{key} = {_toml(value)}"
+    # Files written on Windows end their lines differently. They keep their way.
+    end = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(end)
     found = next((i for i, line in enumerate(lines) if header.fullmatch(line)), None)
     if found is None:
-        before = f"{text.rstrip()}\n\n" if text.strip() else ""
-        return f"{before}[{table}]\n{setting}\n"
+        before = f"{text.rstrip()}{end}{end}" if text.strip() else ""
+        return f"{before}[{table}]{end}{setting}{end}"
     for index in range(found + 1, len(lines)):
-        if _TABLE.match(lines[index]):
+        if _TABLE.fullmatch(lines[index]):
             break
         if existing.match(lines[index]):
             lines[index] = setting
-            return "\n".join(lines)
+            return end.join(lines)
     lines.insert(found + 1, setting)
-    return "\n".join(lines)
+    return end.join(lines)
 
 
 def save_microphone(path: Path, name: str) -> None:
