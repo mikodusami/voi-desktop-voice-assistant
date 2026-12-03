@@ -22,14 +22,11 @@ import asyncio
 import contextlib
 import logging
 import math
-import os
-import stat
-import struct
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from voi.ipc import protocol
+from voi.ipc import protocol, sockets
 
 __all__ = ["MENU_ACTIONS", "Companion", "CompanionError"]
 
@@ -39,11 +36,9 @@ MENU_ACTIONS: Final[frozenset[str]] = frozenset({"talk", "mute", "wake", "review
 """What the menu may ask for. Each one is also a key or a terminal command, so the menu
 adds convenience and no power."""
 
-_LOCAL_PEERCRED: Final[int] = 1
 _HELLO_SECONDS: Final[float] = 5.0
 _PING_SECONDS: Final[float] = 2.0
 _MAX_UNSENT: Final[int] = 256 * 1024
-_MAX_PATH: Final[int] = 103
 _VITALS_SECONDS: Final[float] = 5.0
 _MAX_PICTURE: Final[int] = 4 * 1024 * 1024
 _JPEG: Final[bytes] = b"\xff\xd8\xff"
@@ -71,19 +66,6 @@ _NUMBERS: Final[tuple[str, ...]] = (
 
 class CompanionError(Exception):
     """The line cannot be opened. The message is safe to show."""
-
-
-def _is_same_user(writer: asyncio.StreamWriter) -> bool:
-    """Ask macOS which user is at the other end. Any doubt means no."""
-    sock = writer.get_extra_info("socket")
-    if sock is None:
-        return False
-    try:
-        raw = sock.getsockopt(0, _LOCAL_PEERCRED, 76)
-        _version, user = struct.unpack_from("=II", raw)
-    except (OSError, struct.error):
-        return False
-    return bool(user == os.getuid())
 
 
 def _line(value: Any, limit: int) -> str | None:
@@ -218,15 +200,10 @@ class Companion:
 
         Raises ``CompanionError`` if another Voi has it, or if the path will not do.
         """
-        if len(os.fsencode(self._path)) > _MAX_PATH:
-            raise CompanionError("the path to Voi's folder is too long for a socket")
-        await self._clear_old_socket()
         try:
-            self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self._server = await asyncio.start_unix_server(self._answer, self._path)
-            self._path.chmod(0o600)
-        except OSError:
-            raise CompanionError("the private socket cannot be opened") from None
+            self._server = await sockets.open_private(self._path, self._answer)
+        except sockets.SocketError as error:
+            raise CompanionError(str(error)) from None
         return self
 
     async def __aexit__(self, *_error: object) -> None:
@@ -240,25 +217,6 @@ class Companion:
         await asyncio.gather(*self._callers, return_exceptions=True)
         with contextlib.suppress(OSError):
             self._path.unlink()
-
-    async def _clear_old_socket(self) -> None:
-        """Remove what a crashed Voi left, but never a socket in use or a file."""
-        try:
-            mode = self._path.lstat().st_mode
-        except FileNotFoundError:
-            return
-        except OSError:
-            raise CompanionError("the private socket cannot be checked") from None
-        if not stat.S_ISSOCK(mode):
-            raise CompanionError("something else is in the socket's place")
-        try:
-            _reader, writer = await asyncio.open_unix_connection(self._path)
-        except OSError:
-            with contextlib.suppress(OSError):
-                self._path.unlink()
-            return
-        writer.close()
-        raise CompanionError("another Voi is already listening")
 
     # ------------------------------------------------------------------
     # What Python wants
@@ -467,7 +425,7 @@ class Companion:
             caller.add_done_callback(self._callers.discard)
         pinging: asyncio.Task[None] | None = None
         try:
-            if not _is_same_user(writer):
+            if not sockets.is_same_user(writer):
                 _log.warning("a caller from another user was refused")
                 return
             async with asyncio.timeout(_HELLO_SECONDS):
