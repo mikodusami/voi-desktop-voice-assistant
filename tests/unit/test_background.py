@@ -4,6 +4,7 @@ import asyncio
 import io
 import logging
 import os
+import select
 import stat
 import threading
 import time
@@ -59,6 +60,7 @@ def test_the_diary_is_private_and_discreet() -> None:
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     assert logs.last_lines(home, 1) == lines[1:]
+    assert logs.last_lines(home, 0) == ()
 
 
 def test_keyboard_lines_and_the_end() -> None:
@@ -75,6 +77,34 @@ def test_keyboard_lines_and_the_end() -> None:
         fresh = commands.Keyboard(stream)
         os.close(writing)
         assert fresh.read() == ""
+
+
+def test_a_huge_line_is_thrown_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Something pasted by mistake is dropped up to its end. The next line counts."""
+    monkeypatch.setattr(commands, "_LONGEST", 100)
+    reading, writing = os.pipe()
+    with os.fdopen(reading) as stream:
+        keyboard = commands.Keyboard(stream)
+        os.write(writing, b"x" * 300)
+        os.write(writing, b"y" * 50 + b"\nstatus\n")
+        assert keyboard.read() == "status\n"
+        assert len(keyboard._rest) <= 100
+        os.close(writing)
+        assert keyboard.read() == ""
+
+
+def test_a_terminal_that_breaks_while_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting for a key can fail too. That is the end, not a crash."""
+    reading, writing = os.pipe()
+    with os.fdopen(reading) as stream:
+
+        def broken(*_parts: object) -> None:
+            """Be a terminal window that was closed."""
+            raise OSError("gone")
+
+        monkeypatch.setattr(select, "select", broken)
+        assert commands.Keyboard(stream).read() == ""
+    os.close(writing)
 
 
 def test_keyboard_without_a_real_file() -> None:
