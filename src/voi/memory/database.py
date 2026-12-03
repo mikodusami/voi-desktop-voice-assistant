@@ -25,7 +25,7 @@ __all__ = [
     "open_connection",
 ]
 
-SCHEMA_VERSION: Final[int] = 2
+SCHEMA_VERSION: Final[int] = 3
 """The schema version this code reads and writes."""
 
 _PRAGMAS: Final[tuple[str, ...]] = (
