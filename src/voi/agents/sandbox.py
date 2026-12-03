@@ -20,9 +20,10 @@ Requirements: R09, R13.2.
 """
 
 import unicodedata
+from collections.abc import Sequence
 from typing import Final
 
-__all__ = ["SANDBOX_EXEC", "profile"]
+__all__ = ["SANDBOX_EXEC", "code_profile", "profile"]
 
 SANDBOX_EXEC: Final[str] = "/usr/bin/sandbox-exec"
 """The macOS program that builds the wall."""
@@ -55,4 +56,57 @@ def profile(executable: str, room: str, port: int) -> str:
 (allow file-read* (literal {program}) (subpath {_quoted(room)}))
 (allow file-write* (subpath {_quoted(room + "/home")}))
 (allow network-outbound (remote ip "localhost:{port}"))
+"""
+
+
+_SYSTEM: Final[tuple[str, ...]] = (
+    "/bin",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/share",
+    "/System",
+    "/Library/Frameworks",
+    "/Library/Developer/CommandLineTools",
+)
+
+_BARRED: Final[tuple[str, ...]] = (
+    "/usr/bin/osascript",
+    "/usr/bin/open",
+    "/usr/bin/security",
+    "/bin/launchctl",
+    "/usr/bin/crontab",
+    "/usr/bin/at",
+)
+"""Programs whose whole point is to make something else act. They already achieve
+nothing in here. This is the second lock, and the last matching rule wins."""
+
+
+def code_profile(room: str, reads: Sequence[str]) -> str:
+    """Return the rules for a project's own code, which may start programs but not call.
+
+    Unlike Claude, tests need to start other programs and write files. So they may run
+    what they can read, and write anywhere in the room. In exchange they get no network
+    at all, not even this Mac's own.
+
+    ``reads`` are extra folders, such as installed packages. All paths must be real.
+    Raises ``ValueError`` for one that cannot be used.
+    """
+    inside = f"(subpath {_quoted(room)})"
+    usable = " ".join(
+        f"(subpath {_quoted(path)})" for path in dict.fromkeys((*_SYSTEM, *reads))
+    )
+    barred = " ".join(f"(literal {_quoted(path)})" for path in _BARRED)
+    return f"""(version 1)
+(deny default)
+(import "system.sb")
+(allow process-fork)
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+(allow ipc-posix-sem)
+(allow file-read-metadata)
+(allow file-read* process-exec* {inside} {usable})
+(allow file-write* {inside})
+(deny appleevent-send)
+(deny process-exec* {barred})
 """
