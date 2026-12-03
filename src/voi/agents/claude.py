@@ -30,7 +30,7 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import gatekeeper, sandbox, stream, workspace
+from voi.agents import gatekeeper, sandbox, stream, toolserver, workspace
 from voi.core import models
 from voi.execution import ladder, reports, steps
 from voi.execution import purse as purses
@@ -273,8 +273,11 @@ class ClaudeExecutor:
         cancellation: executor.CancellationToken,
         rung: config.Rung,
         purse: purses.Purse,
+        counter: toolserver.ToolServer | None = None,
     ) -> supervisor.ProcessOutcome:
         """Start Claude behind the wall and wait for it to finish or be stopped.
+
+        ``counter`` offers tools of Voi's own, behind one more port of this Mac.
 
         The job description goes in a file, because other users of this Mac can see a
         program's arguments.
@@ -286,6 +289,17 @@ class ClaudeExecutor:
             brief += f"\nThe user added:\n{wishes}\n"
         brief += TOO_HARD_RULE
         (Path(home) / "brief.md").write_text(brief, encoding="utf-8")
+        tools: tuple[str, ...] = ("--safe-mode",)
+        if counter is not None:
+            place = Path(home) / "tools.json"
+            place.write_text(counter.config, encoding="utf-8")
+            # Safe mode would forbid our own tools too. Bare mode ignores everything
+            # that a folder or a home could smuggle in, and was tested with exactly
+            # that.
+            tools = (
+                *("--bare", "--mcp-config", str(place)),
+                *("--allowedTools", ",".join(counter.names)),
+            )
         reader = stream.StreamReader(
             lambda kind, place: self._board.note(task.id, kind, place, reported=True),
             f"{room}/work",
@@ -307,10 +321,14 @@ class ClaudeExecutor:
                     arguments=(
                         "-p",
                         sandbox.profile(
-                            self._program, room, door.port, may_edit=self.writes
+                            self._program,
+                            room,
+                            door.port,
+                            may_edit=self.writes,
+                            tool_port=counter.port if counter else None,
                         ),
                         self._program,
-                        *self._arguments(f"{home}/brief.md", rung, purse.left),
+                        *self._arguments(f"{home}/brief.md", rung, purse.left, tools),
                     ),
                     risk=self.risk,
                     timeout_seconds=self._settings.attempt_timeout_seconds,
@@ -338,7 +356,11 @@ class ClaudeExecutor:
         return outcome.evolve(stdout=reader.final)
 
     def _arguments(
-        self, brief: str, rung: config.Rung, dollars: float
+        self,
+        brief: str,
+        rung: config.Rung,
+        dollars: float,
+        tools: tuple[str, ...] = ("--safe-mode",),
     ) -> tuple[str, ...]:
         """Return Claude Code's own "look, do not touch" flags. This is lock one."""
         return (
@@ -346,7 +368,7 @@ class ClaudeExecutor:
             "Do the job in your instructions.",
             "--system-prompt-file",
             brief,
-            "--safe-mode",
+            *tools,
             "--restricted",
             "--tools",
             self.abilities,
