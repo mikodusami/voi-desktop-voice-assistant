@@ -36,9 +36,11 @@ class App:
         self.facts: dict[str, Any] | None = {}
         self.picture: tuple[str | None, bytes | None] = ("Code", JPEG)
         self.refused: tuple[str, ...] = ()
+        self.context_refused: tuple[str, ...] = ()
 
-    async def ask_context(self) -> dict[str, Any] | None:
+    async def ask_context(self, refused: Any = ()) -> dict[str, Any] | None:
         """Say what is in front."""
+        self.context_refused = tuple(refused)
         return self.facts
 
     async def ask_picture(self, refused: Any) -> tuple[str | None, bytes | None]:
@@ -103,6 +105,26 @@ async def test_this_file_and_this_project(glance: Glance) -> None:
     assert project is not None
     assert (entry.path, project.path) == (str(glance.file), f"{glance.base}/shop")
     assert seen["project"]["kind"] == "code project"
+    assert "com.apple.Passwords" in glance.app.context_refused
+    assert "no such function" in (await glance.ask("unknown_tool"))["error"].lower()
+    assert glance.sent == []
+
+
+@pytest.mark.parametrize("bundle", ["com.1password.1password", "COM.APPLE.Passwords"])
+async def test_password_managers_have_no_titles(glance: Glance, bundle: str) -> None:
+    """Even if the app sent them, they stop here: for Gemini and for the database."""
+    glance.app.facts = {
+        "app": "Vault",
+        "bundle": bundle,
+        "title": "Bank account of Tish",
+        "document": str(glance.file),
+        "titles_allowed": True,
+    }
+    seen = await glance.ask("what_is_open")
+    assert seen == {"app": "Vault"}
+    remembered = await glance.tools.remember()
+    assert remembered is not None
+    assert (remembered.title, remembered.document) == (None, None)
 
 
 async def test_documents_outside_or_private_give_no_ticket(glance: Glance) -> None:
@@ -248,6 +270,7 @@ async def test_context_answers_are_cleaned(monkeypatch: pytest.MonkeyPatch) -> N
             "title": "x" * 300,
             "document": None,
             "titles_allowed": False,
+            "bundle": None,
         }
         assert await end.ask_context() is None  # Nobody answered.
 
