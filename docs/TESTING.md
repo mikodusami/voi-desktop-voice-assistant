@@ -40,7 +40,7 @@ All enabled P0 features pass relevant automated and real tests; no known critica
 | Context and source-backed report | Research with a fake Google: reports need attached sources (D-060). No real search yet. Front window, pictures and anchors pass with a pretend app (D-062); F5 with real permissions not run | PARTIAL |
 | Containment and emergency | Emergency latch, process stopping and file access pass automated tests on macOS 26.6.2 (D-038). F6 for read-only Claude: attacks on the sandbox, gatekeeper and folder copier pass on this Mac (D-049). Escaped descendants that leave the process group and Claude with write access are not covered | PARTIAL |
 | Visual companion (R17) | Indicator and private socket built: focus check, attacks on the socket and app exit pass on this Mac (D-052). Not seen in a real conversation. Panel with computer vitals: readings agree with macOS, focus stays put, 0% CPU hidden and 0.65% of one core open on this Mac after the redesign (D-055). Location permission, dragging and the close button not tried by hand. Mute and STOP controls are not built | PARTIAL |
-| Background browser (R18) | Planned for T17 | NOT RUN |
-| Model choice and cost (R19) | Planned for T18 | NOT RUN |
+| Background browser (R18) | 2026-12-03: hostile pages on a local internet and whole jobs with the real Chrome, the real Claude Code and a fake Anthropic pass (D-082). No real website, login or billed job yet | PARTIAL |
+| Model choice and cost (R19) | Passes with fakes and with the real Claude Code on every rung (D-072). No comparison with a real bill | PARTIAL |
 | Review hardening (ADR-44) | 2026-12-03: 1,408 tests and all 20 free Mac tests pass (D-073). Headphone changes, sleep, locking by hand and the first microphone question not tried | PARTIAL |
 | Golden workflow | Pending | NOT RUN |
