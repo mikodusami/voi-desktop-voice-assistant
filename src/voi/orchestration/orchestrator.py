@@ -28,6 +28,7 @@ retry command or a user's redirection.
 import asyncio
 import json
 import logging
+import sqlite3
 from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
@@ -87,6 +88,9 @@ _UNFINISHED: Final[frozenset[TaskStatus]] = frozenset(
 _MAX_CONSTRAINTS: Final[int] = 50
 _MOST_UNREADABLE: Final[int] = 8
 _RECORD_SECONDS: Final[float] = 0.5
+_RETRY_SECONDS: Final[tuple[float, ...]] = (0.2, 1.0, 5.0)
+"""Pauses before recording an end again. A busy database is usually free again soon,
+and until the end is recorded, the task keeps its place among the running ones."""
 """How long an emergency stop waits for the database before it stops work anyway."""
 
 
@@ -678,14 +682,7 @@ class Orchestrator:
             if not ended:
                 await self._mark_unverified(attempt)
                 return
-            try:
-                await self._settle(attempt, result)
-            except Exception as error:
-                if result is None:
-                    raise
-                # The result itself may be unusable; the stop is still a fact.
-                _log.error("result rejected: %s", type(error).__name__)
-                await self._settle(attempt, None)
+            await self._record_end(attempt, result)
         except Exception as error:
             _log.error("attempt not recorded: %s", type(error).__name__)
         finally:
@@ -744,6 +741,36 @@ class Orchestrator:
     # ------------------------------------------------------------------
     # Recording how executions end
     # ------------------------------------------------------------------
+
+    async def _record_end(
+        self, attempt: ExecutionAttempt, result: ExecutionResult | None
+    ) -> None:
+        """Record a verified end, waiting out a busy database for a while.
+
+        A result that cannot be stored for another reason is dropped, and the end is
+        recorded without it: the stop is still a fact. If the end can never be
+        recorded, the next ``reconcile`` finds the task and frees its place.
+
+        :param attempt: The attempt, which has verifiably ended.
+        :param result: What it reported, if anything.
+        """
+        for pause in (*_RETRY_SECONDS, None):
+            try:
+                try:
+                    await self._settle(attempt, result)
+                except sqlite3.Error:
+                    raise  # Busy or broken. The result may be fine.
+                except Exception as error:
+                    if result is None:
+                        raise
+                    _log.error("result rejected: %s", type(error).__name__)
+                    await self._settle(attempt, None)
+                return
+            except Exception as error:
+                if pause is None:
+                    raise
+                _log.warning("end not recorded yet: %s", type(error).__name__)
+                await asyncio.sleep(pause)
 
     async def _settle(
         self, attempt: ExecutionAttempt, result: ExecutionResult | None
