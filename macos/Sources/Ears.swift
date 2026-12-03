@@ -15,6 +15,8 @@ final class Ears: @unchecked Sendable {
     private let send: ([String: Any]) -> Void
     private let sendAudio: (Data) -> Void
     private let onLevel: (Float) -> Void
+    private let onAnswer: (Spoken, Double, Double) -> Void
+    private let onApproving: (Bool) -> Void
     private let makeSource: (String) -> SoundSource
 
     private var device = "default"
@@ -28,6 +30,12 @@ final class Ears: @unchecked Sendable {
     private var source: SoundSource?
     private var round = 0
     private var recogniser: Recogniser?
+    /// Listens for "apply it" while the review window is open. It never opens the microphone
+    /// by itself: no conversation and no wake listening means buttons only.
+    private var approver: Recogniser?
+    private var reviewing = false
+    private var approverHeard = 0.0
+    private var lastSpeech: Double?
     /// Recent standby audio, so that words after the phrase are not lost.
     private var recent = Data()
     private var recentStart = 0
@@ -37,11 +45,14 @@ final class Ears: @unchecked Sendable {
 
     init(
         send: @escaping ([String: Any]) -> Void, sendAudio: @escaping (Data) -> Void,
-        onLevel: @escaping (Float) -> Void, makeSource: @escaping (String) -> SoundSource
+        onLevel: @escaping (Float) -> Void, onAnswer: @escaping (Spoken, Double, Double) -> Void = { _, _, _ in },
+        onApproving: @escaping (Bool) -> Void = { _ in }, makeSource: @escaping (String) -> SoundSource
     ) {
         self.send = send
         self.sendAudio = sendAudio
         self.onLevel = onLevel
+        self.onAnswer = onAnswer
+        self.onApproving = onApproving
         self.makeSource = makeSource
     }
 
@@ -55,6 +66,14 @@ final class Ears: @unchecked Sendable {
             matcher = words.flatMap(WakeMatcher.init)
             standby = matcher != nil
             if !standby { backlog = nil }
+            update()
+        }
+    }
+
+    /// The review window opened or closed.
+    func setReviewing(_ on: Bool) {
+        queue.async { [self] in
+            reviewing = on
             update()
         }
     }
@@ -87,9 +106,17 @@ final class Ears: @unchecked Sendable {
         let recognising = waiting && !capturing && backlog == nil
         if !recognising { stopRecognising() }
         if waiting || capturing {
-            if source == nil && !openSource() { return }
+            if source == nil && !openSource() {
+                stopApproving()
+                return
+            }
         } else {
             closeSource()
+        }
+        if reviewing && !locked && source != nil {
+            if approver == nil { startApproving() }
+        } else {
+            stopApproving()
         }
         if recognising && recogniser == nil { startRecognising() }
     }
@@ -126,6 +153,14 @@ final class Ears: @unchecked Sendable {
     private func received(_ buffer: AVAudioPCMBuffer, round: Int) {
         guard round == self.round, let samples = buffer.int16ChannelData else { return }
         let data = Data(bytes: samples[0], count: Int(buffer.frameLength) * 2)
+        if let approver {
+            approverHeard += Double(buffer.frameLength) / 16_000
+            approver.feed(buffer)
+            if approver.isOld {
+                stopApproving()
+                startApproving()
+            }
+        }
         if capturing {
             sendAudio(data)
             let loudest = (0..<Int(buffer.frameLength)).reduce(0) { max($0, abs(Int(samples[0][$1]))) }
@@ -156,7 +191,7 @@ final class Ears: @unchecked Sendable {
         recent = Data()
         recentStart = 0
         recogniser = Recogniser(
-            heard: { [weak self] who, words in self?.queue.async { self?.heard(words, from: who) } },
+            heard: { [weak self] who, words, _ in self?.queue.async { self?.heard(words, from: who) } },
             failed: { [weak self] who, text in
                 self?.queue.async {
                     guard let self, self.recogniser === who else { return }
@@ -165,6 +200,42 @@ final class Ears: @unchecked Sendable {
                     self.report(text)
                 }
             })
+    }
+
+    private func startApproving() {
+        approverHeard = 0
+        lastSpeech = nil
+        approver = Recogniser(
+            heard: { [weak self] who, words, isFinal in
+                guard isFinal else { return }
+                self?.queue.async { self?.answered(words, from: who) }
+            },
+            failed: { [weak self] who, text in
+                self?.queue.async {
+                    guard let self, self.approver === who else { return }
+                    // The buttons still work. Trying again and again would not help.
+                    self.reviewing = false
+                    self.stopApproving()
+                    self.report(text)
+                }
+            })
+        onApproving(true)
+    }
+
+    private func stopApproving() {
+        guard let running = approver else { return }
+        running.stop()
+        approver = nil
+        onApproving(false)
+    }
+
+    private func answered(_ words: [HeardWord], from who: Recogniser) {
+        guard approver === who else { return }
+        let found = Spoken.find(in: words, after: lastSpeech)
+        lastSpeech = words.last(where: { $0.end != nil })?.end ?? lastSpeech
+        if let found {
+            onAnswer(found.answer, max(0, approverHeard - found.start), max(0, approverHeard - found.end))
+        }
     }
 
     private func stopRecognising() {
@@ -197,13 +268,13 @@ final class Recogniser: @unchecked Sendable {
     /// Replaced now and then, so that a whole day of standby does not pile up in memory.
     var isOld: Bool { started.duration(to: .now) > .seconds(600) }
 
-    init(heard: @escaping (Recogniser, [HeardWord]) -> Void, failed: @escaping (Recogniser, String) -> Void) {
+    init(heard: @escaping (Recogniser, [HeardWord], Bool) -> Void, failed: @escaping (Recogniser, String) -> Void) {
         // If recognition falls behind, the oldest audio is dropped.
         let (stream, input) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingNewest(100))
         self.input = input
         work = Task { [self] in
             do {
-                try await run(stream) { heard(self, $0) }
+                try await run(stream) { heard(self, $0, $1) }
             } catch is CancellationError {
             } catch {
                 failed(self, (error as? Problem)?.text ?? "Speech recognition stopped working.")
@@ -220,7 +291,7 @@ final class Recogniser: @unchecked Sendable {
         work?.cancel()
     }
 
-    private func run(_ stream: AsyncStream<AnalyzerInput>, heard: @escaping ([HeardWord]) -> Void) async throws {
+    private func run(_ stream: AsyncStream<AnalyzerInput>, heard: @escaping ([HeardWord], Bool) -> Void) async throws {
         let locale = Locale(identifier: "en_US")
         guard SpeechTranscriber.isAvailable,
             await SpeechTranscriber.installedLocales.contains(where: { $0.identifier == locale.identifier })
@@ -239,9 +310,10 @@ final class Recogniser: @unchecked Sendable {
                 heard(
                     text.runs.flatMap { run in
                         String(text[run.range].characters).split(separator: " ").map {
-                            HeardWord(text: String($0), end: run.audioTimeRange?.end.seconds)
+                            HeardWord(
+                                text: String($0), end: run.audioTimeRange?.end.seconds, start: run.audioTimeRange?.start.seconds)
                         }
-                    })
+                    }, result.isFinal)
             }
         } catch {
             await analyzer.cancelAndFinishNow()
