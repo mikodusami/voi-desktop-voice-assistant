@@ -39,7 +39,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from importlib import metadata
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -57,6 +57,9 @@ from voi.cli import (
 from voi.memory import database, ledger, state_store
 from voi.security import credentials, engine, files
 from voi.voice import provider as voice_provider
+
+if TYPE_CHECKING:
+    from voi.runtime import asking
 
 __all__ = [
     "app",
@@ -432,6 +435,25 @@ def _save_wake(*, enabled: bool) -> None:
     )
 
 
+async def _may_open(
+    asks: "asking.ApprovalDesk",
+    permissions: Callable[[], engine.PermissionEngine],
+    where: str,
+) -> bool:
+    """Ask the user whether Voi's own browser window may open, unless STOP is on."""
+
+    async def calm() -> bool:
+        """Return whether the emergency stop is off."""
+        return not await permissions().emergency_engaged()
+
+    return await calm() and await asks.ask_arrangement(
+        "Open Voi's browser window",
+        f"Voi's own browser would open at: {where}\n\nIt is signed in wherever you"
+        " signed in before. No AI watches it.",
+        calm,
+    )
+
+
 async def _cancelled(job: asyncio.Task[None]) -> None:
     """Stop a background job and wait until it really has stopped."""
     job.cancel()
@@ -560,7 +582,10 @@ def start(
         asks = asking.ApprovalDesk(lambda: keeper[0], typer.echo)
         hands: by_hand.BrowserDesk | None = None
         if settings.browser.enabled and chrome.is_installed():
-            hands = by_hand.BrowserDesk(chrome.profile_folder(Path.home()))
+            hands = by_hand.BrowserDesk(
+                chrome.profile_folder(Path.home()),
+                may_open=lambda where: _may_open(asks, lambda: keeper[0], where),
+            )
         desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
         policies = delegation.make_policies(
             store,
