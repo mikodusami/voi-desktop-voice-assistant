@@ -198,7 +198,7 @@ class Orchestrator:
         permissions: PermissionEngine,
         *,
         grace_seconds: float = 5.0,
-        force_seconds: float = 2.0,
+        force_seconds: float = 6.0,
         clock: Callable[[], datetime] = _utc_now,
     ) -> None:
         """Create an orchestrator.
@@ -210,7 +210,10 @@ class Orchestrator:
         :param permissions: Issues each task's grant and holds the emergency
             latch.
         :param grace_seconds: How long an execution may take to stop by itself.
-        :param force_seconds: How long a forced, verified stop may take.
+        :param force_seconds: How long a forced, verified stop may take. It must be
+            longer than the process supervisor's polite wait plus its forced wait
+            (2 + 2 seconds), or the waiting would end just before the forced stop
+            and leave a stubborn program running.
         :param clock: Returns the current aware time; replaced in tests.
         :raises ValueError: If ``default_executor`` is not in ``executors``.
         """
