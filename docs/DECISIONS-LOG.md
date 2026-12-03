@@ -2599,6 +2599,17 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-086: The monthly limit stays
+
+- **Timestamp (UTC):** recorded 2026-12-03T18:41:23Z (`date -u`)
+- **Task/step:** Settings, branch `docs/limit-decision`
+- **Status:** Decided by the developer ("no i dont want the limit gone, ill rather keep it").
+- **Decision:** The monthly limit for background jobs stays on, at 20 dollars. Only its row on
+  the panel was removed (D-080). `voi spending-limit` and `voi costs` stay as they are.
+- **Affected files:** this log
+- **Supersedes / Superseded by:** Settles the open question of D-080 / None
+- **Source:** Developer message, after an explanation of what the limit does.
+
 ---
 
 ## Open items
