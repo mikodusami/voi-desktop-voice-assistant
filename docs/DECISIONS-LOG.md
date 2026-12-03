@@ -2559,6 +2559,30 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer messages; probes and test output.
 
+### D-084: T13 repeated, T14 prepared; the hackathon rules checked
+
+- **Timestamp (UTC):** recorded 2026-12-03T18:28:56Z (`date -u`)
+- **Task/step:** T13 and T14, branch `feat/t19-anything`
+- **Status:** T13 repeated over everything. T14 prepared as far as it can be without the
+  developer: the decisions and the recording are theirs.
+- **Decisions made:**
+  1. README rewritten for judges and users: what Voi does, setup, safety and an honest status.
+  2. `docs/DEMO.md` is a script for a video under three minutes with real services. Nothing is
+     recorded.
+  3. `docs/SUBMISSION.md` lists the rules and Voi's state. The official rules page refused
+     automated reading, so a third-party summary was used and marked as such. Its main points:
+     submissions close on 4 December 2026 at 22:00 UTC; a public repository with an open-source
+     license and the `.kiro` folder; a public video under three minutes; a write-up of how Kiro
+     was used. Whether this is the developer's hackathon was not confirmed by them.
+  4. No license was added and the repository stays private: both are the developer's decisions.
+     No tag was set, because nothing has been validated with the real services yet.
+  5. The Kiro write-up draft says that hooks were described but never installed.
+- **Evidence:** 1,593 free tests pass, the 48 Mac tests among them, 95% coverage with them.
+- **Affected files:** `README.md`, `docs/DEMO.md`, `docs/SUBMISSION.md`, `docs/ACCEPTANCE.md`,
+  this log, `tasks.md`
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message (D-075); test output; a summary of the rules.
+
 ---
 
 ## Open items
