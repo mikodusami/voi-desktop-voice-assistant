@@ -324,6 +324,9 @@ class ClaudeAgentSettings(_SettingsSection):
     :vartype folder: str | None
     :ivar model: Model name or alias passed to Claude Code.
     :vartype model: str
+    :ivar auto_apply: Project folders in which tested and unsuspicious changes are
+        applied without asking. Empty unless the user adds one (D-067).
+    :vartype auto_apply: tuple[str, ...]
 
     :invariant: ``1 <= max_concurrent_sessions <= 2``,
         ``1 <= attempt_timeout_seconds <= 86400`` and
@@ -360,6 +363,9 @@ class ClaudeAgentSettings(_SettingsSection):
     max_budget_usd: float = Field(default=1.0, gt=0.0, le=100.0)
     folder: NonBlankStr | None = None
     model: NonBlankStr = "sonnet"
+    auto_apply: Annotated[
+        tuple[NonBlankStr, ...], Field(strict=False, max_length=100)
+    ] = ()
 
 
 class AgentsSettings(_SettingsSection):
