@@ -597,3 +597,52 @@ async def test_cancelling_the_session_closes_everything() -> None:
             await t.running
         assert t.audio.push is None
         assert t.line.closed
+
+
+async def test_ended_before_run_never_opens_hardware_or_network() -> None:
+    """Ending a session before run() starts never opens the mic, speaker or line."""
+    audio, provider = FakeAudio(), FakeProvider()
+    session = voice_session.VoiceSession(provider, audio, Talk().handle)
+    session.end()
+    assert await session.run() is voice_session.EndReason.REQUESTED
+    assert (audio.push, audio.pull, provider.handles) == (None, None, [])
+
+
+async def test_unmute_during_mute_does_not_send_stale_end_audio() -> None:
+    """Unmuting while mute() waits on the send lock suppresses stale end_audio()."""
+    async with talk() as t:
+        await t.connected()
+        gate = asyncio.Event()
+        sending = asyncio.Event()
+
+        async def slow_audio(frame: bytes) -> None:
+            sending.set()
+            await gate.wait()
+            t.line.audio.append(frame)
+
+        ended_audio = 0
+
+        async def count_end_audio() -> None:
+            nonlocal ended_audio
+            ended_audio += 1
+
+        t.line.send_audio = slow_audio  # type: ignore[method-assign]
+        t.line.end_audio = count_end_audio  # type: ignore[method-assign]
+        t.audio.speak()
+        await sending.wait()
+        muting = asyncio.ensure_future(t.session.mute())
+        await asyncio.sleep(0)
+        t.session.unmute()
+        gate.set()
+        await muting
+        assert ended_audio == 0
+
+
+async def test_reconnect_clears_input_incomplete() -> None:
+    """Audio lost before a dropped turn does not poison tool calls after reconnect."""
+    async with talk() as t:
+        await t.connected()
+        t.session._input_incomplete = True
+        t.line.emit(None)
+        await t.connected(2)
+        assert not t.session._input_incomplete
