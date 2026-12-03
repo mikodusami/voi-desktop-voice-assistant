@@ -239,3 +239,17 @@ async def test_network_trouble_is_always_retried(error: OSError) -> None:
         await _provider(_Client(_Session([]), error)).connect(None)
 
     assert raised.value.retryable
+
+
+@pytest.mark.asyncio
+async def test_sending_a_picture() -> None:
+    """It goes out as one JPEG frame, and errors stay safe."""
+    session = _Session([])
+    connection = await _provider(_Client(session, None)).connect(None)
+    await connection.send_picture(b"jpeg")
+    blob = session.sent[-1]["video"]
+    assert (blob.data, blob.mime_type) == (b"jpeg", "image/jpeg")
+    session.error = RuntimeError(KEY)
+    with pytest.raises(ProviderError) as raised:
+        await connection.send_picture(b"jpeg")
+    assert KEY not in str(raised.value)
