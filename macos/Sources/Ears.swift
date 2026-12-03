@@ -20,6 +20,8 @@ final class Ears: @unchecked Sendable {
     private var device = "default"
     private var matcher: WakeMatcher?
     private var standby = false
+    /// While the screen is locked, whoever is talking may not be the owner of this Mac.
+    private var locked = false
     private var capturing = false
     /// Speech since the wake phrase, while Python gets ready. Nil when not just woken.
     private var backlog: Data?
@@ -57,6 +59,15 @@ final class Ears: @unchecked Sendable {
         }
     }
 
+    /// A locked Mac does not listen for the wake phrase, and its microphone closes.
+    func setLocked(_ on: Bool) {
+        queue.async { [self] in
+            locked = on
+            if on { backlog = nil }
+            update()
+        }
+    }
+
     /// `id` goes back to Python before the first audio, so that old audio still in the
     /// pipe can never be mistaken for new.
     func setCapture(_ on: Bool, id: Int) {
@@ -72,9 +83,10 @@ final class Ears: @unchecked Sendable {
     /// Makes reality match the wishes: microphone open only if needed, recogniser only in
     /// standby.
     private func update() {
-        let recognising = standby && !capturing && backlog == nil
+        let waiting = standby && !locked
+        let recognising = waiting && !capturing && backlog == nil
         if !recognising { stopRecognising() }
-        if standby || capturing {
+        if waiting || capturing {
             if source == nil && !openSource() { return }
         } else {
             closeSource()
