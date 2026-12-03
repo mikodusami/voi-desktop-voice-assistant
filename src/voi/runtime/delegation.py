@@ -18,10 +18,10 @@ from typing import Final
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import claude, editor, sandbox
+from voi.agents import claude, editor, handyman, sandbox
 from voi.browser import by_hand, worker
 from voi.conversation import tools
-from voi.execution import changes, file_map, research, steps, suite
+from voi.execution import changes, documents, file_map, research, steps, suite
 from voi.memory import ledger, state_store
 from voi.orchestration import executor, orchestrator
 from voi.runtime import asking, review, supervisor
@@ -167,6 +167,7 @@ def make_policies(
     board: steps.StepBoard | None = None,
     asks: asking.ApprovalDesk | None = None,
     hands: by_hand.BrowserDesk | None = None,
+    choose: Callable[[str], suite.Plan] = suite.plan_for,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -222,13 +223,43 @@ def make_policies(
             ),
             # One profile, one browser.
             max_concurrent=1,
+            max_tool_calls=300,
             attempt_timeout_seconds=2 * limits.attempt_timeout_seconds + 120,
             allowance=worker.ALLOWANCE,
+        )
+    if helper is not None and desk is not None and changed is not None:
+        limits = settings.agents.claude
+        search = research.GoogleSearch(google_key, settings.research.model)
+        policies[handyman.EXECUTOR_ID] = executor.ExecutorPolicy(
+            handyman.Handyman(
+                processes,
+                ask,
+                limits,
+                helper.key,
+                helper.program,
+                report_folder,
+                store=changed,
+                settle=desk.settle,
+                choose=choose,
+                book=book,
+                board=board,
+                rungs=settings.models.ladder,
+                reader=documents.Reader(processes),
+                search=search,
+                prices=settings.models,
+                search_model=settings.research.model,
+                results=report_folder.parent / "results",
+            ),
+            max_concurrent=limits.max_concurrent_sessions,
+            attempt_timeout_seconds=2 * (limits.attempt_timeout_seconds + 1240),
+            allowance=handyman.ALLOWANCE,
+            counts_as=claude.EXECUTOR_ID,
+            max_tool_calls=300,
         )
     if not has_places:
         return policies
     policies[suite.EXECUTOR_ID] = executor.ExecutorPolicy(
-        suite.SuiteRunner(processes, ask, report_folder, board=board),
+        suite.SuiteRunner(processes, ask, report_folder, choose, board),
         attempt_timeout_seconds=620,
         allowance=suite.ALLOWANCE,
     )
@@ -262,6 +293,7 @@ def make_policies(
                     report_folder,
                     store=changed,
                     settle=desk.settle,
+                    choose=choose,
                     book=book,
                     board=board,
                     rungs=settings.models.ladder,
@@ -286,6 +318,7 @@ async def delegation(
     desk: review.Reviewer | None = None,
     book: ledger.Ledger | None = None,
     hands: by_hand.BrowserDesk | None = None,
+    propose: Callable[[str, str], None] | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
@@ -302,7 +335,15 @@ async def delegation(
     guard = asyncio.create_task(made.watch_emergency())
     try:
         yield tools.TaskTools(
-            store, made, places, usual_folder, frozenset(policies), desk, book, hands
+            store,
+            made,
+            places,
+            usual_folder,
+            frozenset(policies),
+            desk,
+            book,
+            hands,
+            propose,
         )
     finally:
         guard.cancel()
