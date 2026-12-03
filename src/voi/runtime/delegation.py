@@ -17,12 +17,12 @@ from pathlib import Path
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import claude, sandbox
+from voi.agents import claude, editor, sandbox
 from voi.conversation import tools
-from voi.execution import file_map, research, suite
+from voi.execution import changes, file_map, research, suite
 from voi.memory import state_store
 from voi.orchestration import executor, orchestrator
-from voi.runtime import supervisor
+from voi.runtime import review, supervisor
 from voi.security import credentials, engine, files
 from voi.security import models as security_models
 
@@ -127,11 +127,15 @@ def make_policies(
     google_key: SecretStr,
     has_places: bool,
     report_folder: Path,
+    desk: review.Reviewer | None = None,
+    changed: changes.ChangeStore | None = None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
     Research needs only Google. Tests and Claude need places to look in, and Claude also
-    needs its program and key.
+    needs its program and key. An editing Claude also needs ``changed``, where changes
+    are kept, and ``desk``, where the user approves them. Both kinds of Claude share one
+    limit.
 
     ``ask`` returns the permission engine. The engine needs the workers' allowances
     first, and the workers need the engine, so they get a way to find it later.
@@ -165,6 +169,24 @@ def make_policies(
             attempt_timeout_seconds=limits.attempt_timeout_seconds,
             allowance=claude.ALLOWANCE,
         )
+        if desk is not None and changed is not None:
+            policies[editor.EXECUTOR_ID] = executor.ExecutorPolicy(
+                editor.ClaudeEditor(
+                    processes,
+                    ask,
+                    limits,
+                    helper.key,
+                    helper.program,
+                    report_folder,
+                    store=changed,
+                    settle=desk.settle,
+                ),
+                max_concurrent=limits.max_concurrent_sessions,
+                # Claude first, and then the tests of what it made.
+                attempt_timeout_seconds=limits.attempt_timeout_seconds + 620,
+                allowance=editor.ALLOWANCE,
+                counts_as=claude.EXECUTOR_ID,
+            )
     return policies
 
 
@@ -176,6 +198,7 @@ async def delegation(
     policies: Mapping[str, executor.ExecutorPolicy],
     places: file_map.FileMap,
     usual_folder: str | None = None,
+    desk: review.Reviewer | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
@@ -191,8 +214,12 @@ async def delegation(
     await made.reconcile()
     guard = asyncio.create_task(made.watch_emergency())
     try:
-        yield tools.TaskTools(store, made, places, usual_folder, frozenset(policies))
+        yield tools.TaskTools(
+            store, made, places, usual_folder, frozenset(policies), desk
+        )
     finally:
         guard.cancel()
         await asyncio.gather(guard, return_exceptions=True)
         await made.shutdown()
+        if desk is not None:
+            await desk.finish()
