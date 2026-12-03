@@ -85,5 +85,16 @@ async def test_proposed_by_voice(
     )
     propose(str(project), "make test")
     await asyncio.sleep(0.2)
-    assert "make test" in window.detail
+    assert ("make test" in window.detail) is not stopped  # Not even shown during STOP.
     assert (str(project) in project_commands.remembered()) is saved
+
+
+def test_what_cannot_be_remembered(project: Path) -> None:
+    """A folder with the separator in its name, and an empty command."""
+    odd = project.parent / "a :: b"
+    odd.mkdir()
+    for folder, command in ((str(odd), "make"), (str(project), "  ")):
+        with pytest.raises(config.ConfigError):
+            project_commands.remember(folder, command)
+    assert _run(str(odd), "make").exit_code == 1
+    assert project_commands.remembered() == {}
