@@ -271,6 +271,7 @@ class Foreground:
         self._speech: deque[list[float]] = deque(maxlen=50)
         if announcer is not None:
             announcer.on_speak = self._announcing
+            announcer.deliver_live = self._deliver_live
         if desk is not None:
             desk.was_quiet = self.was_quiet
         if tasks is not None and seeing is not None:
@@ -794,18 +795,42 @@ class Foreground:
             case _:
                 return {"error": "There is no such function."}
 
+    async def _deliver_live(self, text: str, _tasks: tuple[models.Task, ...]) -> bool:
+        """Deliver a background-job update into the active voice conversation."""
+        session = self._session
+        if session is None or not session.is_connected or self._blocked:
+            return False
+        deadline = asyncio.get_running_loop().time() + 8.0
+        while session.is_speaking:
+            if (
+                self._session is not session
+                or not session.is_connected
+                or self._blocked
+            ):
+                return False
+            if asyncio.get_running_loop().time() >= deadline:
+                break
+            await asyncio.sleep(0.1)
+        if self._session is not session or not session.is_connected or self._blocked:
+            return False
+        return await session.send_note(text)
+
     async def _whats_new(self, notices: memory_notices.Notices) -> Mapping[str, Any]:
-        """Hand over the news, and tick it as told."""
+        """Hand over the news, with failure reasons, and tick it as told."""
         news = []
         for task in await notices.untold():
             if task.status in _ENDED:
-                news.append(
-                    {
-                        "task_id": str(task.id),
-                        "title": task.title,
-                        "status": task.status.value,
-                    }
-                )
+                item: dict[str, Any] = {
+                    "task_id": str(task.id),
+                    "title": task.title,
+                    "status": task.status.value,
+                }
+                if task.status is models.TaskStatus.FAILED:
+                    attempts = await self._store.list_attempts(task.id)
+                    result = attempts[-1].result if attempts else None
+                    if result is not None and result.error:
+                        item["problem"] = result.error
+                news.append(item)
                 await notices.tick(task.id)
         return {"news": news}
 
