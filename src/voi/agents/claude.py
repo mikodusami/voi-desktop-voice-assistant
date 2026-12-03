@@ -30,9 +30,9 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import gatekeeper, sandbox, workspace
+from voi.agents import gatekeeper, sandbox, stream, workspace
 from voi.core import models
-from voi.execution import ladder, reports
+from voi.execution import ladder, reports, steps
 from voi.execution import purse as purses
 from voi.memory import ledger
 from voi.orchestration import executor
@@ -116,6 +116,7 @@ class ClaudeExecutor:
         ] = gatekeeper.connect_to_anthropic,
         *,
         book: ledger.Ledger,
+        board: steps.StepBoard | None = None,
         rungs: tuple[config.Rung, ...] = config.ModelSettings().ladder,
     ) -> None:
         """Remember the parts.
@@ -128,6 +129,7 @@ class ClaudeExecutor:
         - ``reports``: where finished reports are kept.
         - ``connect``: how the gatekeeper gets out. Tests bring a fake.
         - ``book``: where the money is set aside and written down.
+        - ``board``: where steps are pinned for the live map.
         - ``rungs``: the models, cheapest first.
         """
         self._processes = processes
@@ -138,6 +140,7 @@ class ClaudeExecutor:
         self._reports = reports
         self._connect = connect
         self._book = book
+        self._board = board or steps.StepBoard()
         self._ladder = rungs
 
     async def execute(
@@ -162,6 +165,7 @@ class ClaudeExecutor:
 
         async def work(rung: config.Rung) -> Try:
             """Let one model try."""
+            self._board.note(task.id, "copy")
             async with workspace.room(folder) as (room, _copied):
                 if cancellation.is_cancelled:
                     return Try(None, "stopped before Claude started")
@@ -282,6 +286,11 @@ class ClaudeExecutor:
             brief += f"\nThe user added:\n{wishes}\n"
         brief += TOO_HARD_RULE
         (Path(home) / "brief.md").write_text(brief, encoding="utf-8")
+        reader = stream.StreamReader(
+            lambda kind, place: self._board.note(task.id, kind, place, reported=True),
+            f"{room}/work",
+        )
+        self._board.note(task.id, "think", rung.label)
         async with gatekeeper.Gatekeeper(
             self._key,
             self._settings.max_turns,
@@ -291,7 +300,7 @@ class ClaudeExecutor:
             if self._settings.model == "auto"
             else None,
         ) as door:
-            return await self._processes.run(
+            outcome = await self._processes.run(
                 supervisor.CommandTemplate(
                     name=self.tool,
                     executable=sandbox.SANDBOX_EXEC,
@@ -320,7 +329,13 @@ class ClaudeExecutor:
                     "DISABLE_AUTOUPDATER": "1",
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 },
+                reader.feed,
             )
+        reader.finish()
+        if reader.final is None:
+            return outcome
+        # The kept output may be cut. The final line was read as it came.
+        return outcome.evolve(stdout=reader.final)
 
     def _arguments(
         self, brief: str, rung: config.Rung, dollars: float
@@ -346,7 +361,8 @@ class ClaudeExecutor:
             "--max-budget-usd",
             f"{dollars:.4f}",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
         )
 
 
