@@ -2384,6 +2384,34 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message (D-075); test and probe output.
 
+### D-079: T15, T16 and T17 designs approved; T12 and T13 merged and pushed
+
+- **Timestamp (UTC):** recorded 2026-12-03T05:13:08Z (`date -u`)
+- **Task/step:** T15, T16, T17; branches `feat/t12-control` and `main`
+- **Status:** Approved (developer: "all three, yes its finsiehd, merge and push").
+- **Decision:**
+  1. T15, STOP: one click on the panel and in the menu, without a question. The app starts its
+     own small helper, which writes the emergency latch directly into Voi's database, so it
+     works with a frozen Voi. It can only switch the latch on. The panel says "Stopping" until
+     Voi reports that everything ended, and says so if Voi does not answer within 5 seconds.
+     Switching work on again stays in the terminal.
+  2. T16, steps: Claude Code's `stream-json` output is read line by line. Only the kind of step
+     and a file name inside the copy are kept, limited in number and only in memory. They are
+     shown as reported, and are never instructions.
+  3. T17, browser: a separate, invisible Chrome with its own profile, driven through a private
+     pipe. Every connection passes a gate that allows the job's sites only and nothing local.
+     Read-only first, then single approved actions. The user logs in by hand. Stop at
+     challenges. Chrome cannot run inside `sandbox-exec`, so its own sandbox, the gate and the
+     separate profile are the containment. Attack it with hostile pages before a real login.
+  4. `main` is fast-forwarded to `feat/t12-control` and pushed without force. This is
+     permission for this push only.
+- **Checks before pushing:** the repository is private (404 next to a public 200); no key
+  patterns and no email address of the developer in the changes; 1,442 tests and 24 free Mac
+  tests pass with the rebuilt app; the other agent's work (D-077) is committed.
+- **Affected files:** this log
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message; the designs shown before it.
+
 ---
 
 ## Open items
