@@ -497,6 +497,7 @@ class Orchestrator:
                 continues=payload.continues,
                 needs=payload.needs,
                 sites=payload.sites,
+                input_tasks=payload.input_tasks,
                 budget=ExecutionBudget(
                     max_duration_seconds=self._settings.default_task_timeout_seconds,
                     max_tool_calls=self._executors[executor_id].max_tool_calls or 50,
