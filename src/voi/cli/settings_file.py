@@ -11,13 +11,14 @@ import json
 import os
 import re
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
 from voi.config import MAX_CONFIG_BYTES, VoiSettings, load_settings
 from voi.security.files import FileAccessError, content_hash, read_file, write_file
 
-__all__ = ["save_microphone", "save_setting"]
+__all__ = ["save_microphone", "save_setting", "save_settings"]
 
 Value = str | bool | float | list[str]
 """What a setting saved by Voi can be."""
@@ -56,10 +57,15 @@ def save_microphone(path: Path, name: str) -> None:
 
 
 def save_setting(path: Path, table: str, key: str, value: Value) -> None:
-    """Change one setting in ``config.toml`` and nothing else.
+    """Change one setting in ``config.toml`` and nothing else. See ``save_settings``."""
+    save_settings(path, table, {key: value})
+
+
+def save_settings(path: Path, table: str, values: Mapping[str, Value]) -> None:
+    """Change some settings of one table in ``config.toml`` and nothing else.
 
     Creates the file and Voi's folder if needed, and replaces the file in one step.
-    Either exactly this setting changed, or nothing did.
+    Either exactly these settings changed, all of them, or nothing did.
 
     Raises ``ConfigError`` if the current file is broken, and ``FileAccessError`` if it
     cannot be edited or written safely.
@@ -76,8 +82,10 @@ def save_setting(path: Path, table: str, key: str, value: Value) -> None:
         section = wanted
         for name in table.split("."):
             section = section.setdefault(name, {})
-        section[key] = value
-        new = _with_setting(text, table, key, value)
+        new = text
+        for key, value in values.items():
+            section[key] = value
+            new = _with_setting(new, table, key, value)
         VoiSettings.model_validate(tomllib.loads(new))
         safe = tomllib.loads(new) == wanted
     except ValueError:  # Includes TOML and schema errors.
