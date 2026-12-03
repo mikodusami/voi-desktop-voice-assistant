@@ -20,6 +20,7 @@ import asyncio
 import os
 import shutil
 import tempfile
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ __all__ = [
     "WorkspaceError",
     "copy_folder",
     "empty_room",
+    "is_generated",
     "room",
 ]
 
@@ -65,6 +67,17 @@ _SKIPPED: Final[frozenset[str]] = frozenset(
 case either. Nobody has ever found the bug in there."""
 
 
+_GENERATED: Final[frozenset[str]] = _SKIPPED | {
+    *("target", ".build", ".gradle", ".next", ".nuxt", ".svelte-kit", "coverage"),
+    *("__pypackages__", ".tox", ".nox", ".cache", "deriveddata", ".dart_tool"),
+}
+
+
+def is_generated(name: str) -> bool:
+    """Return whether a folder's name says that a program filled it."""
+    return files.plain_name(name) in _GENERATED
+
+
 class WorkspaceError(Exception):
     """The folder cannot be copied. The message is safe to show."""
 
@@ -76,25 +89,28 @@ class CopyReport:
     - ``copied``: files in the copy.
     - ``left_out``: things skipped on purpose or because they could not be read safely.
     - ``size``: bytes copied.
+    - ``partial``: the folder was too big, and only a part was copied.
     """
 
     copied: int = 0
     left_out: int = 0
     size: int = 0
+    partial: bool = False
 
 
-def copy_folder(source: str, destination: str) -> CopyReport:
+def copy_folder(source: str, destination: str, *, in_part: bool = False) -> CopyReport:
     """Copy a folder into an existing, empty one.
 
     Blocks while it works, so call it from a thread. Every file goes through
     ``files.copy_file``, which refuses links even if somebody swaps one in mid-copy.
 
-    Raises ``WorkspaceError`` if the folder cannot be opened or is too big. Half a
-    project would give confident nonsense, so there is no "copied some of it".
+    Raises ``WorkspaceError`` if the folder cannot be opened or is too big. With
+    ``in_part``, a folder that is too big is copied as far as it goes, folder by folder
+    from the top, and the report says so. Whoever asks for that must tell the user.
     """
     report = CopyReport()
     try:
-        _copy(source, Path(destination), report, 0)
+        _copy(source, Path(destination), report, in_part)
     except files.FileAccessError as error:
         raise WorkspaceError(f"the folder cannot be copied: {error}") from None
     except OSError:
@@ -103,7 +119,9 @@ def copy_folder(source: str, destination: str) -> CopyReport:
 
 
 @asynccontextmanager
-async def room(source: str) -> AsyncIterator[tuple[str, CopyReport]]:
+async def room(
+    source: str, *, in_part: bool = False
+) -> AsyncIterator[tuple[str, CopyReport]]:
     """Build a private room with a copy of a folder, and demolish it afterwards.
 
     Inside are ``work`` with the copy and ``home`` for scribbles. The path is the real
@@ -116,7 +134,7 @@ async def room(source: str) -> AsyncIterator[tuple[str, CopyReport]]:
         for name in ("home", "work"):
             (Path(place) / name).mkdir(mode=0o700)
         copying = asyncio.ensure_future(
-            asyncio.to_thread(copy_folder, source, f"{place}/work")
+            asyncio.to_thread(copy_folder, source, f"{place}/work", in_part=in_part)
         )
         try:
             report = await asyncio.shield(copying)
@@ -125,7 +143,11 @@ async def room(source: str) -> AsyncIterator[tuple[str, CopyReport]]:
             await asyncio.gather(copying, return_exceptions=True)
             raise
         if report.copied == 0:
-            raise WorkspaceError("the folder has no files to read")
+            raise WorkspaceError(
+                "the folder is too big; choose a smaller one"
+                if report.partial
+                else "the folder has no files to read"
+            )
         yield place, report
     finally:
         await asyncio.to_thread(shutil.rmtree, place, ignore_errors=True)
@@ -148,28 +170,43 @@ def _new_room() -> str:
     return os.path.realpath(tempfile.mkdtemp(prefix="voi-room-"))
 
 
-def _copy(source: str, destination: Path, report: CopyReport, depth: int) -> None:
-    """Copy one level and go down into its folders."""
-    if depth > _MAX_DEPTH:
-        raise WorkspaceError("the folder is nested too deeply")
-    # Refuses a link anywhere on the way, also one that has just been swapped in.
-    for name, is_folder in files.scan_directory(source):
-        path = f"{source}/{name}"
-        if files.plain_name(name) in _SKIPPED or files.is_protected(name):
-            report.left_out += 1
+def _copy(source: str, destination: Path, report: CopyReport, in_part: bool) -> None:
+    """Copy a folder level by level, so that what is near the top comes first."""
+    waiting: deque[tuple[str, Path, int]] = deque([(source, destination, 0)])
+    while waiting:
+        folder, target, depth = waiting.popleft()
+        if depth > _MAX_DEPTH:
+            if not in_part:
+                raise WorkspaceError("the folder is nested too deeply")
+            report.partial = True
             continue
-        if is_folder:
-            (destination / name).mkdir(mode=0o700)
-            _copy(path, destination / name, report, depth + 1)
-            continue
-        if report.copied >= MAX_FILES:
-            raise WorkspaceError("the folder is too big; choose a smaller one")
-        try:
-            size = files.copy_file(path, str(destination / name))
-        except files.FileAccessError:
-            report.left_out += 1
-            continue
-        report.copied += 1
-        report.size += size
-        if report.size > MAX_TOTAL_BYTES:
-            raise WorkspaceError("the folder is too big; choose a smaller one")
+        # Refuses a link anywhere on the way, also one that has just been swapped in.
+        for name, is_folder in files.scan_directory(folder):
+            path = f"{folder}/{name}"
+            if files.plain_name(name) in _SKIPPED or files.is_protected(name):
+                report.left_out += 1
+            elif is_folder:
+                (target / name).mkdir(mode=0o700)
+                waiting.append((path, target / name, depth + 1))
+            elif not _copy_one(path, target / name, report):
+                if not in_part:
+                    raise WorkspaceError("the folder is too big; choose a smaller one")
+                report.partial = True
+                return
+
+
+def _copy_one(path: str, target: Path, report: CopyReport) -> bool:
+    """Copy one file if there is room. Returns whether there was."""
+    if report.copied >= MAX_FILES:
+        return False
+    try:
+        size = files.copy_file(path, str(target))
+    except files.FileAccessError:
+        report.left_out += 1
+        return True
+    if report.size + size > MAX_TOTAL_BYTES:
+        target.unlink()
+        return False
+    report.copied += 1
+    report.size += size
+    return True
