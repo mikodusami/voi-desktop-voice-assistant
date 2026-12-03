@@ -453,7 +453,10 @@ class Orchestrator:
         now = self._clock()
         try:
             grant = self._permissions.new_grant(
-                uuid4(), payload.folder, self._executors[executor_id].allowance
+                uuid4(),
+                payload.folder,
+                self._executors[executor_id].allowance,
+                payload.sites,
             )
         except ValueError as error:
             return _refuse(str(error))
@@ -470,6 +473,7 @@ class Orchestrator:
                 context=payload.context,
                 continues=payload.continues,
                 needs=payload.needs,
+                sites=payload.sites,
                 budget=ExecutionBudget(
                     max_duration_seconds=self._settings.default_task_timeout_seconds
                 ),
