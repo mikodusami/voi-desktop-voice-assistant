@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,9 +11,9 @@ from fake_voice import FakeAudio, FakeProvider, eventually
 from store_builders import start
 
 from voi.conversation import tools
-from voi.execution import file_map
+from voi.execution import changes, file_map
 from voi.memory import state_store
-from voi.runtime import foreground
+from voi.runtime import foreground, review
 from voi.security import engine
 from voi.voice import provider
 
@@ -617,3 +618,34 @@ async def test_glancing_needs_a_conversation(store: state_store.StateStore) -> N
         assert line.pictures == [b"jpeg"]
     assert "look_at_window" in foreground.load_instruction(can_see=True)
     assert "look_at_window" not in foreground.load_instruction()
+
+
+async def test_voi_cannot_approve_by_talking(store: state_store.StateStore) -> None:
+    """A spoken yes counts only after three silent seconds, in either voice."""
+    async with desk(store) as d:
+        assert d.app.is_quiet()
+        d.type("\n")
+        await d.saw("connected")
+        d.provider.connections[0].emit(provider.AudioOut(bytes(48_000)))
+        session = d.app._session
+        assert session is not None
+        await eventually(lambda: session.is_speaking)
+        assert not d.app.is_quiet()
+        d.type("\n")
+        await d.saw("Conversation over")
+        assert not d.app.is_quiet()  # Quiet now, but not for long enough.
+        assert d.app._spoke_at is not None
+        d.app._spoke_at -= 3.1
+        assert d.app.is_quiet()
+
+
+async def test_menu_opens_the_review(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """The menu shows what waits, or says that nothing does."""
+    async with desk(store) as d:
+        d.app.menu("review", True)
+        kept = changes.ChangeStore(tmp_path / "changes")
+        d.app._desk = review.Reviewer(kept, lambda: d.permissions, ())
+        d.app.menu("review", True)
+        await d.saw("There are no changes yet.")
