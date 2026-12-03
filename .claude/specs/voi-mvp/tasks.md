@@ -93,10 +93,11 @@ Strict mode, when the developer requests it, additionally requires:
   - Emergency commands offline; private socket; single instance; no blind replay; persisted/reconstructed pending notices; silent mode, consolidation, duplicate prevention; diagnostic output.
   - _Requirements: R11, R14–R16_
 - [ ] 13. T13 — Acceptance, security and failure testing.
-  - Done for what exists (D-078), see `docs/ACCEPTANCE.md`. Still open: everything listed there as not run, and repeating it after T15, T16, T17 and T19.
+  - Done for what exists (D-078), see `docs/ACCEPTANCE.md`. Still open: everything listed there as not run, and repeating it after T15, T16, T17 and T19. Repeated on 2026-12-03 (D-084).
   - Run all R/P tests, actual Mac probes, golden workflow, document failures/limitations and reduce unsafe scope transparently. Pin dependencies and provide reproducible setup.
   - _Requirements: R01–R19_
 - [ ] 14. T14 — Hackathon evidence and submission preparation.
+  - Prepared (D-084): README, demo script, submission checklist with a draft Kiro write-up. Open, all for the developer: public repository, license, recording, submission, tag.
   - Verify official rules/deadline; record genuine demo, README setup and limitations, Kiro spec/property tests/hooks and commits. No unsupported claims. Tag validated version.
   - _Requirements: R01–R19_
 
