@@ -82,6 +82,7 @@ from voi.config import (
     MAX_CONFIG_BYTES,
     AgentsSettings,
     AudioSettings,
+    BrowserSettings,
     ClaudeAgentSettings,
     ConfigError,
     FilesSettings,
@@ -136,6 +137,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "files": {"places": None},
     "research": {"model": "gemini-3.8-flash"},
+    "browser": BrowserSettings().model_dump(),
     "models": ModelSettings().model_dump(),
     "notifications": {
         "mode": "normal",
@@ -155,6 +157,7 @@ _SECTION_MODELS: dict[str, type[BaseModel]] = {
     "audio": AudioSettings,
     "files": FilesSettings,
     "research": ResearchSettings,
+    "browser": BrowserSettings,
     "models": ModelSettings,
     "notifications": NotificationSettings,
     "logging": LoggingSettings,
@@ -962,6 +965,7 @@ def valid_settings_data(draw: st.DrawFn) -> dict[str, Any]:
         },
         "files": {"places": None},
         "research": {"model": draw(_NON_BLANK_TEXT)},
+        "browser": BrowserSettings().model_dump(),
         "models": draw(_models_data()),
         "notifications": {
             "mode": draw(st.sampled_from(["normal", "silent"])),
@@ -2958,6 +2962,7 @@ def test_load_settings_full_file(tmp_path: Path) -> None:
         },
         "files": {"places": ("~/Projects", "/Volumes/Work")},
         "research": {"model": "gemini-x"},
+        "browser": BrowserSettings().model_dump(),
         "models": ModelSettings(
             ladder=ModelSettings().ladder[:1], limit_enabled=False
         ).model_dump(),
