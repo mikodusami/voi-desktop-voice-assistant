@@ -353,11 +353,14 @@ async def run_plan(
             "NO_COLOR": "1",
             **toolbox.offline(home),
         },
+        private_roots=(room,),
     )
 
 
 def judge(plan: Plan, outcome: supervisor.ProcessOutcome) -> str:
     """Return Voi's one-sentence verdict. Only the exit code counts."""
+    if outcome.quota_exceeded:
+        return "The tests exceeded the disk quota."
     if outcome.timed_out:
         return "The tests ran out of time."
     if outcome.stopped:
