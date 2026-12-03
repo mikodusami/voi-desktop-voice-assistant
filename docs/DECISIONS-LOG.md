@@ -2412,6 +2412,31 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message; the designs shown before it.
 
+### D-080: T15 finished: STOP, mute, microphone and answer delay; month row removed
+
+- **Timestamp (UTC):** recorded 2026-12-03T05:21:24Z (`date -u`)
+- **Task/step:** T15, branch `feat/t15-stop`
+- **Status:** Built as approved in D-079. Waiting for the developer's own test.
+- **Decisions made while building:**
+  1. STOP starts a second copy of the app with `--engage-stop`. It opens only an existing
+     database, follows no link, keeps trying for a minute if the database is busy, and tears up
+     open approvals like `voi emergency-stop` does.
+  2. "Stopped" is shown only when Python reports no live job. An unreadable count is reported
+     as one job still running.
+  3. The panel gets a mute button, the microphone's name and level, the line to Gemini and the
+     time from the last understood words to the first sound. Not measured means not shown. The
+     level exists only while the app's own microphone is in use.
+  4. The developer asked: "Remove the this motnh of $20, that makes nos ense for me to have".
+     The row and its code are removed from the panel. `voi costs`, the spoken answer and the
+     limit itself stay until the developer decides about them.
+- **Evidence:** 1,445 tests and 26 free Mac tests pass. The real helper waited behind another
+  program's lock and then engaged the latch. Panel pictures were checked.
+- **Not tested:** a human click on STOP, and STOP with a really frozen Voi.
+- **Affected files:** `macos/Sources/` (Stop, Dashboard, main, Microphone),
+  `src/voi/ipc/companion.py`, `src/voi/runtime/foreground.py`, tests and documents
+- **Supersedes / Superseded by:** The panel row of D-072 / None
+- **Source:** Developer messages; test output.
+
 ---
 
 ## Open items
