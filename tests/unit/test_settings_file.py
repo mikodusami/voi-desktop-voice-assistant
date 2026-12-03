@@ -30,7 +30,7 @@ from voi.security.files import FileAccessError
         ),
         (
             '# input_device = "x"\r\n[audio]\r\n# input_device = "y"\r\n',
-            '# input_device = "x"\r\n[audio]\r\ninput_device = "Desk"\n'
+            '# input_device = "x"\r\n[audio]\r\ninput_device = "Desk"\r\n'
             '# input_device = "y"\r\n',
         ),
     ],
@@ -135,7 +135,7 @@ def test_folder_that_cannot_be_created(
         save_microphone(tmp_path / "Voi" / "config.toml", "Desk")
 
 
-@given(st.text(st.characters(exclude_characters="\x7f", exclude_categories=["Cs"])))
+@given(st.text(st.characters(exclude_categories=["Cs"])))
 def test_any_device_name_survives(name: str) -> None:
     """Quotes, backslashes and line breaks in a name cannot add settings."""
     assert tomllib.loads(_with_setting("", "audio", "input_device", name)) == {
@@ -156,3 +156,41 @@ def test_nested_setting(tmp_path: Path) -> None:
     assert (saved.agents.claude.enabled, saved.agents.claude.folder) == (False, "/a")
     assert (saved.agents.claude.max_turns, saved.voice.model) == (5, "m")
     assert path.read_text().count("enabled") == 1
+
+
+def test_windows_files_keep_their_line_ends(tmp_path: Path) -> None:
+    """A new table in a file from Windows ends its lines the Windows way too."""
+    path = tmp_path / "config.toml"
+    path.write_bytes(b'[voice]\r\nmodel = "m"\r\n')
+    save_microphone(path, "Desk")
+    saved = path.read_bytes()
+    assert (
+        saved == b'[voice]\r\nmodel = "m"\r\n\r\n[audio]\r\ninput_device = "Desk"\r\n'
+    )
+    assert b"\n" not in saved.replace(b"\r\n", b"")
+
+
+@pytest.mark.parametrize(
+    ("value", "written"),
+    [
+        (True, "true"),
+        (0.5, "0.5"),
+        (float("nan"), "nan"),
+        (float("inf"), "inf"),
+        (float("-inf"), "-inf"),
+        (["a", "b\x7f"], '["a", "b\\u007f"]'),
+    ],
+)
+def test_values_are_written_as_toml(value: object, written: str) -> None:
+    """JSON's ``NaN`` and a raw DEL are not TOML, so they are spelled TOML's way."""
+    text = _with_setting("", "t", "k", value)  # type: ignore[arg-type]
+    assert text == f"[t]\nk = {written}\n"
+    found = tomllib.loads(text)["t"]["k"]
+    assert found == value or found != found  # nan is never equal to itself.
+
+
+def test_a_list_inside_an_array_is_no_table() -> None:
+    """A line like ``["a"],`` inside an array does not end the table."""
+    text = '[t]\nx = [\n  ["a"],\n]\ny = 1\n'
+    changed = _with_setting(text, "t", "y", 2.0)
+    assert tomllib.loads(changed) == {"t": {"x": [["a"]], "y": 2.0}}
