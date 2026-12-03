@@ -31,14 +31,27 @@ def remembered() -> Mapping[str, str]:
     return settings.testing.by_folder
 
 
+_MARK = " :: "
+"""Between the folder and the command in the settings file."""
+
+
 def remember(folder: str, command: str | None) -> None:
-    """Save a project's command, or forget it with ``None``. Raises if that fails."""
+    """Save a project's command, or forget it with ``None``. Raises if that fails.
+
+    A folder whose name contains the mark between folder and command cannot be saved:
+    read back, part of its name would become part of the command.
+    """
+    if _MARK in folder:
+        problem = f'a folder name with "{_MARK.strip()}"'
+        raise config.ConfigError(Path(folder), (problem,))
+    if command is not None and not command.strip():
+        raise config.ConfigError(Path(folder), ("an empty command",))
     path = config.default_config_path(Path.home())
     known = dict(config.load_settings(path).testing.by_folder)
     known.pop(folder, None)
     if command is not None:
         known[folder] = command
-    lines = [f"{place} :: {words}" for place, words in known.items()]
+    lines = [f"{place}{_MARK}{words}" for place, words in known.items()]
     settings_file.save_setting(path, "testing", "commands", lines)
 
 
@@ -52,7 +65,10 @@ def proposer(
     waiting: set[asyncio.Task[None]] = set()
 
     async def ask(folder: str, command: str) -> None:
-        """Ask, and save after a yes."""
+        """Ask, and save after a yes. While STOP is on, nothing is even shown."""
+        if await permissions().emergency_engaged():
+            show("The test command was not proposed, because STOP is on.")
+            return
         yes = await desk.ask_arrangement(
             f"How {Path(folder).name} is tested",
             f"Voi wants to remember this command for {folder}:\n\n{command}\n\nIt runs"
