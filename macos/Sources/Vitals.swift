@@ -31,7 +31,7 @@ struct Vitals {
     var busiest: [(name: String, share: Double)] = []  // 1.0 is one full core
 
     var cpu: Double? { cores.isEmpty ? nil : cores.reduce(0, +) / Double(cores.count) }
-    var memory: Double? { memoryUsed.map { $0 / memoryTotal } }
+    var memory: Double? { memoryTotal > 0 ? memoryUsed.map { $0 / memoryTotal } : nil }
 }
 
 final class VitalsReader {
