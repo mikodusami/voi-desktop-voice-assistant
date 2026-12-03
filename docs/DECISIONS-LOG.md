@@ -2057,6 +2057,40 @@ Verified time sources:
 - **Supersedes / Superseded by:** the deferral of browser automation in LLD section 6 / None
 - **Source:** Developer message.
 
+### D-067: T11 design approved: Claude edits a copy, the user approves the exact changes
+
+- **Timestamp (UTC):** recorded 2026-12-03T01:10:56Z (`date -u`)
+- **Task/step:** T11, branch `feat/t11-edits`
+- **Status:** Approved (developer: "approve T11", with both recommended choices: standing
+  approval built but off, and voice approval on the Mac).
+- **Decision:**
+  1. Claude Code may edit only the copy in its room. Everything else in ADR-30 stays.
+  2. Voi compares the copy with the original by itself, and stores old and new contents
+     privately. Links, special files, protected names and oversized changes are refused.
+  3. Voi runs the project's tests on the changed copy, if a recipe fits (ADR-38).
+  4. **Approval is local and exact.** It names one change set and its digest, works once,
+     and comes from a button, the terminal, or the Mac's own speech recognition. No
+     function of the voice model can approve. A spoken approval does not count while Voi
+     is speaking or shortly after, so Voi's own voice cannot approve anything.
+  5. Applying checks every file first and stops if one differs from what Claude started
+     with. A failure rolls back. Undo restores the old files unless they were edited since.
+  6. A standing approval per project applies changes only if the tests passed and nothing
+     was flagged. It is off until the user sets it, and only locally.
+  7. A follow-up job can continue from an earlier job's changes.
+  8. Voi never commits, pushes or merges.
+- **Evidence for the approach:** with a fake Anthropic server, the real Claude Code 2.1.334
+  edited and created files in the copy. Writing or reading outside it, writing a Git hook or
+  its own settings, and running commands were refused.
+- **Accepted limits:** someone else saying "apply it" next to the microphone, while the
+  review is open, can approve. Several files cannot be replaced in one atomic step on
+  macOS; a crash in the middle is detected and can be undone. Another program running as
+  the user could imitate the app, as with every local control.
+- **Also noted:** the developer wants T17 to work like Claude or ChatGPT in the browser, only
+  in the background, and said to forget about the deadline.
+- **Affected files:** to be listed when built.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer messages; probe output.
+
 ---
 
 ## Open items
