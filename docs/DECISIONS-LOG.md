@@ -2016,6 +2016,25 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** `git fsck`, reflog.
 
+### D-065: Everything merged into main and pushed, at the developer's request
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:53:06Z (`date -u`)
+- **Task/step:** Repository, branches `feat/t10-context` and `main`
+- **Status:** Approved (developer: "merge what you can to main and push, this is a solo
+  prpoject so").
+- **Decision:**
+  1. `main` is fast-forwarded to `feat/t10-context`, which contains every other local
+     branch, and `main` is pushed to `origin` without force.
+  2. This is permission for this push. The rule "Never push" in `AGENTS.md` stays until the
+     developer changes it.
+- **Checks before pushing:** the repository's public page answers 404 (private). Three real
+  secret values and common key patterns were searched for in the whole history, and none
+  were found. All commits use a GitHub noreply address.
+- **Alternatives considered:** Pushing every old branch (not needed: `main` contains them).
+- **Affected files:** `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
