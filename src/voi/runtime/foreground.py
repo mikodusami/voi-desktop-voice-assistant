@@ -9,6 +9,7 @@ Your remote control:
 - ``m``: mute or unmute. Between conversations it also stops "Hey Voi".
 - ``q``: go home.
 - "Hey Voi": same as Enter, if wake listening is on and the Swift app is there.
+- The menu bar icon: talk, mute and wake listening, for people with a mouse.
 
 Without Claude, Gemini can look at the stored task list and end the conversation, and
 that is it. With Claude switched on, it can also hand out read-only jobs.
@@ -115,6 +116,7 @@ class Foreground:
         line: companion.Companion | None = None,
         wake_enabled: bool = True,
         looking: file_tools.FileTools | None = None,
+        save_wake: Callable[[bool], None] = lambda _on: None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -135,6 +137,7 @@ class Foreground:
         - ``line``: the line to the Swift app, for "Hey Voi", the pill and the panel.
         - ``wake_enabled``: whether the app may listen for "Hey Voi" at all.
         - ``looking``: finds and reads files, if the user allowed any places.
+        - ``save_wake``: remembers the wake listening switch for next time.
         """
         self._store = store
         self._provider = provider
@@ -149,6 +152,8 @@ class Foreground:
         self._line = line
         self._wake_enabled = wake_enabled
         self._looking = looking
+        self._save_wake = save_wake
+        self._menu_jobs: set[asyncio.Task[None]] = set()
         self._deaf = False
         self._heard_at: float | None = None
         self._trouble_until = 0.0
@@ -180,10 +185,45 @@ class Foreground:
                     case _:
                         self._show("Unknown command. Use Enter, m or q.")
         finally:
-            watcher.cancel()
-            painter.cancel()
-            await asyncio.gather(watcher, painter, return_exceptions=True)
+            jobs = [watcher, painter, *self._menu_jobs]
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
             await self._stop()
+
+    @property
+    def wake_enabled(self) -> bool:
+        """Whether "Hey Voi" is switched on now."""
+        return self._wake_enabled
+
+    def menu(self, action: str, on: bool) -> None:
+        """Do what was chosen in the menu bar. Returns at once; the work follows."""
+        job = asyncio.create_task(self._menu(action, on))
+        self._menu_jobs.add(job)
+        job.add_done_callback(self._menu_jobs.discard)
+
+    async def _menu(self, action: str, on: bool) -> None:
+        """Bring about a wish, unless it is already so.
+
+        The menu says "on" or "off", never "the other one". Two quick clicks on "Start
+        Talking" therefore start one conversation, instead of starting and ending it.
+        """
+        session = self._session
+        match action:
+            case "talk" if on != (session is not None):
+                await self._toggle_conversation()
+            case "mute" if on != (session.is_muted if session else self._deaf):
+                await self._toggle_mute()
+            case "wake" if on != self._wake_enabled:
+                self._wake_enabled = on
+                self._deaf = False
+                self._show(f"Wake listening is {'on' if on else 'off'}.")
+                try:
+                    await asyncio.to_thread(self._save_wake, on)
+                except Exception as error:
+                    self._show(f"It was not saved for next time: {error}")
+            case _:
+                pass
 
     def wake(self) -> None:
         """The app heard the phrase. Start talking, unless we already are."""
@@ -323,6 +363,12 @@ class Foreground:
                 self._line.set_standby(True)
             # With a conversation open, capturing has already switched standby off.
             self._line.show_state(self._pill())
+            session = self._session
+            self._line.show_status(
+                talking=session is not None,
+                muted=session.is_muted if session else self._deaf,
+                wake=self._wake_enabled,
+            )
             await asyncio.sleep(0.1)
 
     async def _send_jobs(self, line: companion.Companion) -> None:
