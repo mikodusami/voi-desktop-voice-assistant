@@ -14,6 +14,7 @@ Who answers what:
 - ``places``: where Voi may look for your files.
 - ``changes``, ``apply``, ``discard``, ``undo`` and ``auto-apply``: what Claude wants to
   change. They live next door, in ``change_commands.py``.
+- ``costs`` and ``spending-limit``: the money, in ``money_commands.py``.
 - ``start``: the actual talking.
 
 If a command is not finished, it is not here. No fake buttons.
@@ -43,9 +44,10 @@ import typer
 from voi import config
 from voi.audio import backend
 from voi.audio import mic_check as audio_mic_check
-from voi.cli import change_commands, diagnostics, settings_file
-from voi.memory import database, state_store
+from voi.cli import change_commands, diagnostics, money_commands, settings_file
+from voi.memory import database, ledger, state_store
 from voi.security import credentials, engine, files
+from voi.voice import provider as voice_provider
 
 __all__ = [
     "app",
@@ -73,6 +75,7 @@ app = typer.Typer(
 """The switchboard. Typer turns the functions below into terminal commands."""
 
 change_commands.register(app)
+money_commands.register(app)
 
 
 @app.command()
@@ -420,6 +423,17 @@ async def _cancelled(job: asyncio.Task[None]) -> None:
     await asyncio.gather(job, return_exceptions=True)
 
 
+def _voice_cost(prices: config.ModelSettings, used: voice_provider.TokensUsed) -> float:
+    """Return roughly what a stretch of conversation costs, in dollars."""
+    return (
+        used.text_in * prices.voice_text_input
+        + used.audio_in * prices.voice_audio_input
+        + used.image_in * prices.voice_image_input
+        + used.text_out * prices.voice_text_output
+        + used.audio_out * prices.voice_audio_output
+    ) / 1_000_000
+
+
 @app.command()
 def start(
     foreground: Annotated[
@@ -511,6 +525,7 @@ def start(
         location = database.default_database_path(Path.home())
         store = await state_store.StateStore.open(location)
         keeper: list[engine.PermissionEngine] = []
+        book = ledger.Ledger(store, money_commands.monthly_limit)
         desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
         policies = delegation.make_policies(
             store,
@@ -520,6 +535,7 @@ def start(
             key,
             bool(allowed.places),
             location.parent / "reports",
+            book,
             desk,
             changed,
         )
@@ -538,6 +554,7 @@ def start(
                         allowed,
                         usual[0] if usual else None,
                         desk,
+                        book,
                     )
                 )
                 bus = event_bus.EventBus(store.events_after)
@@ -555,6 +572,7 @@ def start(
                 calling = asyncio.create_task(herald.run())
                 running.push_async_callback(_cancelled, calling)
                 offered = runtime_foreground.TOOLS + tasks.declarations
+                offered += (runtime_foreground.SPENDING_TOOL,)
                 looking: file_tools.FileTools | None = None
                 if allowed.places:
                     looking = file_tools.FileTools(allowed, permissions)
@@ -632,6 +650,9 @@ def start(
                     looking=looking,
                     seeing=seeing,
                     desk=desk,
+                    book=book,
+                    voice_price=lambda used: _voice_cost(settings.models, used),
+                    voice_model=model,
                     save_wake=lambda on: settings_file.save_setting(
                         config.default_config_path(Path.home()),
                         "audio",
