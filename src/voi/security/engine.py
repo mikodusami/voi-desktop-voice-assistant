@@ -22,6 +22,7 @@ from voi.core.models import Task, TaskStatus
 from voi.memory.state_store import RecordNotFoundError, StateStore, Transaction
 from voi.security.models import (
     Allowance,
+    Approval,
     Authorization,
     Channel,
     Confirmation,
@@ -234,6 +235,23 @@ class PermissionEngine:
         emergency stop. The decision is recorded, the paths are not. Any internal
         trouble means no.
         """
+        return await self._may("look", tool, paths, places)
+
+    async def may_change(
+        self, folder: str, places: Sequence[str], by: Approval
+    ) -> bool:
+        """Decide whether approved changes may be written to a project, or undone.
+
+        The caller has the user's yes for the exact changes; ``by`` says where it came
+        from. The folder must be inside the user's places, and the emergency stop must
+        be off. Any internal trouble means no.
+        """
+        return await self._may("change", f"changes.{by}", (folder,), places)
+
+    async def _may(
+        self, kind: str, tool: str, paths: Sequence[str], places: Sequence[str]
+    ) -> bool:
+        """Check the latch and the places, and record the decision without the paths."""
         try:
             async with self._store.transaction("security", uuid4()) as tx:
                 allowed = False
@@ -245,7 +263,7 @@ class PermissionEngine:
                     reason = "within the allowed places"
                     allowed = True
                 decision = Decision.ALLOW if allowed else Decision.DENY
-                await self._audit(tx, "look", decision, reason, tool=tool)
+                await self._audit(tx, kind, decision, reason, tool=tool)
             return allowed
         except Exception as error:
             _log.error("authorisation failed: %s", type(error).__name__)
