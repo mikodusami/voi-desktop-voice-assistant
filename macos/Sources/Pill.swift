@@ -131,6 +131,12 @@ final class Pill {
         panel.orderFrontRegardless()  // Shows it without activating the app.
     }
 
+    /// Moves the bars, if anybody can see them and if they would really move.
+    func setLevel(_ level: CGFloat) {
+        guard panel.isVisible, model.state == .listening, abs(level - model.level) > 0.01 else { return }
+        model.level = level
+    }
+
     var isVisible: Bool { panel.isVisible }
     var hasKeyboard: Bool { panel.isKeyWindow || NSApp.isActive }
 }
