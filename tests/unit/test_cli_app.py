@@ -398,7 +398,7 @@ def test_start_with_claude(monkeypatch: pytest.MonkeyPatch, ready: bool) -> None
     assert result.exit_code == 0
     assert f"may look in: {project.resolve()}\n" in result.output
     assert ("one folder only" in result.output) is ready
-    assert ("chat only" in result.output) is not ready
+    assert ("Claude is unavailable" in result.output) is not ready
     assert _CANARY not in result.output
 
 
