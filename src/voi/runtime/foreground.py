@@ -20,12 +20,13 @@ Requirements: R01.3, R02, R03, R13.4, R14; ADR-15.
 import asyncio
 import contextlib
 import logging
+import math
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from importlib import resources
 from typing import Any, Final
 
-from voi.audio import backend, mic_check
+from voi.audio import backend, buffers, mic_check
 from voi.context import screen
 from voi.conversation import file_tools, tools
 from voi.ipc import companion
@@ -209,13 +210,17 @@ class Foreground:
         self._voice_model = voice_model
         self._voice_cost = 0.0
         self._voice_tokens = 0
+        self._plays_until = 0.0
         # When Voi was heard lately: start and end of each stretch.
         self._speech: deque[list[float]] = deque(maxlen=50)
+        if announcer is not None:
+            announcer.on_speak = self._announcing
         if desk is not None:
             desk.was_quiet = self.was_quiet
         if tasks is not None and seeing is not None:
             tasks.remember = seeing.remember
         self._menu_jobs: set[asyncio.Task[None]] = set()
+        self._menu_lock = asyncio.Lock()
         self._deaf = False
         self._heard_at: float | None = None
         self._trouble_until = 0.0
@@ -225,6 +230,9 @@ class Foreground:
         self._goodbye_seconds = 2.0
         self._running: asyncio.Task[None] | None = None
         self._said: list[str] = []
+        self._news = True
+        self._blocked = True
+        self._over = False
 
     async def run(self, commands: AsyncIterator[str]) -> None:
         """Do what you type until you type ``q`` or the input ends.
@@ -247,7 +255,10 @@ class Foreground:
                     case _:
                         self._show("Unknown command. Use Enter, m or q.")
         finally:
-            jobs = [watcher, painter, *self._menu_jobs]
+            # From now on, nobody may open the microphone again, whoever asks.
+            self._over = True
+            extra = [job for job in (self._waking, self._leaving) if job is not None]
+            jobs = [watcher, painter, *self._menu_jobs, *extra]
             for job in jobs:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
@@ -270,26 +281,29 @@ class Foreground:
         The menu says "on" or "off", never "the other one". Two quick clicks on "Start
         Talking" therefore start one conversation, instead of starting and ending it.
         """
-        session = self._session
-        match action:
-            case "talk" if on != (session is not None):
-                await self._toggle_conversation()
-            case "mute" if on != (session.is_muted if session else self._deaf):
-                await self._toggle_mute()
-            case "review" if self._desk is not None:
-                answer = await self._desk.open()
-                if "error" in answer:
-                    self._show(answer["error"])
-            case "wake" if on != self._wake_enabled:
-                self._wake_enabled = on
-                self._deaf = False
-                self._show(f"Wake listening is {'on' if on else 'off'}.")
-                try:
-                    await asyncio.to_thread(self._save_wake, on)
-                except Exception as error:
-                    self._show(f"It was not saved for next time: {error}")
-            case _:
-                pass
+        async with self._menu_lock:
+            if self._over:
+                return
+            session = self._session
+            match action:
+                case "talk" if on != (session is not None):
+                    await self._toggle_conversation()
+                case "mute" if on != (session.is_muted if session else self._deaf):
+                    await self._toggle_mute()
+                case "review" if self._desk is not None:
+                    answer = await self._desk.open()
+                    if "error" in answer:
+                        self._show(answer["error"])
+                case "wake" if on != self._wake_enabled:
+                    self._wake_enabled = on
+                    self._deaf = False
+                    self._show(f"Wake listening is {'on' if on else 'off'}.")
+                    try:
+                        await asyncio.to_thread(self._save_wake, on)
+                    except Exception as error:
+                        self._show(f"It was not saved for next time: {error}")
+                case _:
+                    pass
 
     def was_quiet(self, began: float, ended: float) -> bool:
         """Whether Voi was silent while a phrase was spoken, and three seconds before.
@@ -308,14 +322,50 @@ class Foreground:
         if (self._session is not None and self._session.is_speaking) or (
             self._announcer is not None and self._announcer.is_speaking
         ):
-            if self._speech and now - self._speech[-1][1] < _TICK_SLACK:
-                self._speech[-1][1] = now
-            else:
-                self._speech.append([now, now])
+            self._record_speech(now, now)
+
+    def _record_speech(self, began: float, ended: float) -> None:
+        """Mark a stretch of time as Voi speaking. ``ended`` can lie in the future."""
+        if self._speech and began - self._speech[-1][1] < _TICK_SLACK:
+            self._speech[-1][1] = max(self._speech[-1][1], ended)
+        else:
+            self._speech.append([began, ended])
+
+    def _record_answer(self, size: int) -> None:
+        """Mark the time that a new piece of speech will take to play.
+
+        Right when it arrives, because the regular look can come late, and a short "yes"
+        would be over by then. Pieces arrive faster than they play, so they queue up.
+        """
+        now = asyncio.get_running_loop().time()
+        seconds = size / buffers.OUTPUT_BYTES_PER_SECOND
+        self._plays_until = max(self._plays_until, now) + seconds
+        self._record_speech(now, self._plays_until)
+
+    def _answer_cut(self) -> None:
+        """The answer was interrupted, so the rest of it will not be heard."""
+        now = asyncio.get_running_loop().time()
+        self._plays_until = min(self._plays_until, now)
+        if self._speech:
+            self._speech[-1][1] = min(self._speech[-1][1], now)
+
+    def _announcing(self, on: bool) -> None:
+        """An announcement begins or is over. Until it is over, its end is unknown."""
+        now = asyncio.get_running_loop().time()
+        if on:
+            self._record_speech(now, math.inf)
+        elif self._speech:
+            self._speech[-1][1] = min(self._speech[-1][1], now)
 
     def wake(self) -> None:
         """The app heard the phrase. Start talking, unless we already are."""
-        if self._session is None and self._wake_enabled and not self._deaf:
+        if (
+            self._session is None
+            and not self._over
+            and self._wake_enabled
+            and not self._deaf
+            and (self._waking is None or self._waking.done())
+        ):
             self._waking = asyncio.create_task(self._toggle_conversation())
 
     async def _toggle_conversation(self) -> None:
@@ -332,7 +382,7 @@ class Foreground:
         if await self._permissions.emergency_engaged():
             self._show("Emergency stop is active. Run: voi emergency-reset")
             return
-        if self._session is not None:
+        if self._over or self._session is not None:
             return  # Enter and "Hey Voi" at the same moment. One conversation will do.
         self._heard_at = None
         self._session = voice_session.VoiceSession(
@@ -365,9 +415,10 @@ class Foreground:
             self._show_trouble()
         finally:
             listener.cancel()
-            self._session = None
             await self._write_down()
-            if self._announcer is not None:
+            if self._session is session:
+                self._session = None
+            if self._announcer is not None and self._session is None:
                 self._announcer.release()
 
     async def _write_down(self) -> None:
@@ -403,9 +454,11 @@ class Foreground:
         """
         if self._session is not None:
             self._session.end()
-        if self._running is not None:
-            await asyncio.gather(self._running, return_exceptions=True)
-            self._running = None
+        running = self._running
+        if running is not None:
+            await asyncio.gather(running, return_exceptions=True)
+            if self._running is running:
+                self._running = None
 
     async def _toggle_mute(self) -> None:
         """Mute or unmute.
@@ -445,20 +498,22 @@ class Foreground:
     async def _keep_the_app_informed(self) -> None:
         """Tell the app whether to wait for the phrase, and what the pill should say.
 
-        Ten times a second, but the line sends only changes.
+        Ten times a second, but the line sends only changes. The database is asked
+        little: for the jobs only after something was saved, at most once a second, or
+        every half minute in case of a new month. For the red button, once a second.
         """
-        rounds = 0
+        rounds = since_jobs = 0
         while self._line is not None:
-            if rounds % 10 == 0:
+            since_jobs += 1
+            if rounds == 0 or since_jobs >= (10 if self._news else 300):
+                self._news = False
+                since_jobs = 0
                 await self._send_jobs(self._line)
+            if rounds % 10 == 0:
+                self._blocked = await self._permissions.emergency_engaged()
             rounds += 1
             self._note_speech(asyncio.get_running_loop().time())
-            blocked = (
-                not self._wake_enabled
-                or self._deaf
-                or await self._permissions.emergency_engaged()
-            )
-            if blocked:
+            if self._blocked or not self._wake_enabled or self._deaf:
                 self._line.set_standby(False)
             elif self._session is None:
                 self._line.set_standby(True)
@@ -472,6 +527,10 @@ class Foreground:
             )
             await asyncio.sleep(0.1)
 
+    def note_commit(self) -> None:
+        """Something was saved, so the panel may be out of date."""
+        self._news = True
+
     async def _send_jobs(self, line: companion.Companion) -> None:
         """Put the five newest jobs on the panel, straight from the database.
 
@@ -484,7 +543,8 @@ class Foreground:
             if self._book is not None:
                 month = await self._book.month()
                 line.show_money(month.known, month.held, month.limit)
-                costs = [_cost(await self._book.of_task(job.id)) for job in jobs]
+                by_task = await self._book.of_tasks([job.id for job in jobs])
+                costs = [_cost(by_task.get(job.id)) for job in jobs]
         except Exception as error:
             _log.warning("the job list was not read: %s", type(error).__name__)
             return
@@ -561,6 +621,8 @@ class Foreground:
             return {"error": "This function takes no arguments."}
         match call.name:
             case "check_computer" if self._line is not None:
+                if not await self._permissions.may_glance("computer.vitals"):
+                    return {"error": "Voi does not allow this now."}
                 vitals = await self._line.ask_vitals()
                 return vitals or {"error": "The computer could not be measured now."}
             case "check_spending" if self._book is not None:
@@ -628,8 +690,14 @@ class Foreground:
             event is voice_session.SessionState.CLOSED
             or isinstance(event, voice_provider.Interrupted)
         ):
-            self._show(f"Voi (cut off): {''.join(self._said).strip()}")
+            self._show(f"Voi (cut off): {_plain(''.join(self._said))}")
             self._said.clear()
+        if isinstance(event, voice_provider.AudioOut):
+            self._record_answer(len(event.data))
+        if event is voice_session.SessionState.CLOSED or isinstance(
+            event, voice_provider.Interrupted
+        ):
+            self._answer_cut()
         if isinstance(
             event,
             voice_provider.AudioOut
@@ -645,14 +713,19 @@ class Foreground:
                 self._voice_cost += self._voice_price(event)
             case voice_provider.InputText():
                 self._heard_at = asyncio.get_running_loop().time()
-                self._show(f"You: {event.text.strip()}")
+                self._show(f"You: {_plain(event.text)}")
             case voice_provider.OutputText():
                 self._said.append(event.text)
             case voice_provider.TurnComplete() if self._said:
-                self._show(f"Voi: {''.join(self._said).strip()}")
+                self._show(f"Voi: {_plain(''.join(self._said))}")
                 self._said.clear()
             case _:
                 pass
+
+
+def _plain(text: str) -> str:
+    """Return one printable line. Speech has no business steering your terminal."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())
 
 
 def _cost(spent: ledger.Entry | None) -> str:
