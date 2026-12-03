@@ -20,6 +20,7 @@ Requirements: R01, R17; properties P08 and P15.
 
 import asyncio
 import contextlib
+import json
 import logging
 import math
 from collections.abc import Callable, Sequence
@@ -32,9 +33,11 @@ __all__ = ["MENU_ACTIONS", "Companion", "CompanionError"]
 
 _log = logging.getLogger(__name__)
 
-MENU_ACTIONS: Final[frozenset[str]] = frozenset({"talk", "mute", "wake", "review"})
+MENU_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"talk", "mute", "wake", "review", "map"}
+)
 """What the menu may ask for. Each one is also a key or a terminal command, so the menu
-adds convenience and no power."""
+adds convenience and no power. ``map`` says whether somebody looks at the live map."""
 
 _HELLO_SECONDS: Final[float] = 5.0
 _PING_SECONDS: Final[float] = 2.0
@@ -43,6 +46,7 @@ _VITALS_SECONDS: Final[float] = 5.0
 _MAX_PICTURE: Final[int] = 4 * 1024 * 1024
 _JPEG: Final[bytes] = b"\xff\xd8\xff"
 _PIECE: Final[int] = 5_000
+_MAP: Final[int] = 15_000
 """Characters of text per message. One can take twelve bytes on the way."""
 
 _OLDEST_PHRASE: Final[float] = 15.0
@@ -185,6 +189,7 @@ class Companion:
         self._jobs: list[dict[str, Any]] = []
         self._emergency: dict[str, Any] = {}
         self._voice: dict[str, Any] = {}
+        self._map: list[dict[str, Any]] = []
         self._vitals: asyncio.Future[Any] | None = None
         self._question = 0
         self._waiting: asyncio.Future[Any] | None = None
@@ -382,6 +387,22 @@ class Companion:
             self._voice = voice
             self._send({"type": "voice", **voice})
 
+    def show_map(self, jobs: list[dict[str, Any]]) -> None:
+        """Update the live map. Only changes are sent. Too much is cut, newest kept."""
+        while jobs and len(json.dumps(jobs, ensure_ascii=False)) > _MAP:
+            for job in jobs:
+                job["steps"] = job["steps"][len(job["steps"]) // 2 + 1 :]
+            if not any(job["steps"] for job in jobs):
+                jobs = jobs[: len(jobs) // 2]
+        if jobs != self._map:
+            self._map = jobs
+            self._send({"type": "map", "jobs": jobs})
+
+    def open_map(self, visible: bool) -> bool:
+        """Open or close the live map. ``False`` means the app is not there."""
+        self._send({"type": "map_panel", "visible": visible})
+        return self.is_connected
+
     def show_jobs(self, jobs: list[dict[str, Any]]) -> None:
         """Update the job list on the panel. Only changes are sent."""
         if jobs != self._jobs:
@@ -482,6 +503,7 @@ class Companion:
             self._waiting.set_result(None)
         self._waiting = None
         self._picture = None
+        self._map = []
         lost = self._lost
         self._lost = lambda: None
         if self._push is not None:
