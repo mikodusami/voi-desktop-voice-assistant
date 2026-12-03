@@ -1,0 +1,133 @@
+"""The workbench's tools on their own, without Claude (R20; P14).
+
+The whole way, with the real Claude Code, is in ``test_handyman.py``.
+"""
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from voi.agents import handyman, toolserver
+from voi.execution import research, steps, toolbox
+from voi.orchestration import executor
+from voi.security import models as security_models
+
+pytestmark = pytest.mark.asyncio
+
+
+class Owner:
+    """The parts of a Handyman that the bench uses."""
+
+    def __init__(self) -> None:
+        """Allow everything, and count the questions."""
+        self.asked: list[str] = []
+        self._board = steps.StepBoard()
+        self._processes = None
+        self._book = None
+        self._prices = None
+        self._search_model = "m"
+        self._searched: dict[Any, int] = {}
+        self._unproved: set[Any] = set()
+
+        async def authorize(*_parts: Any) -> Any:
+            """Say yes."""
+            return SimpleNamespace(decision=security_models.Decision.ALLOW)
+
+        self._permissions = lambda: SimpleNamespace(authorize=authorize)
+
+        async def search(question: str) -> research.Findings:
+            """Be Google."""
+            self.asked.append(question)
+            source = research.Source("A", "https://a.example")
+            return research.Findings("Four.", (source,), read=1, written=1)
+
+        self._search = search
+
+
+def _bench(owner: Owner, room: Path, attempt: Any, token: Any) -> Any:
+    """Return a bench in a fresh room."""
+    room.mkdir()
+    (room / "work").mkdir()
+    context = security_models.ExecutionContext(
+        task_id=uuid4(), attempt_id=attempt, revision=1
+    )
+    task = SimpleNamespace(id=context.task_id)
+    return handyman._Bench(owner, str(room), task, context, token)  # type: ignore[arg-type]
+
+
+async def test_a_command_that_may_still_run_ends_the_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its work cannot be trusted, so the job is cancelled and marked."""
+
+    async def run(*_parts: Any) -> Any:
+        """Be a command whose end could not be proved."""
+        return SimpleNamespace(verified=False)
+
+    monkeypatch.setattr(toolbox, "run", run)
+    owner, attempt, token = Owner(), uuid4(), executor.CancellationToken()
+    bench = _bench(owner, tmp_path / "room", attempt, token)
+    with pytest.raises(toolserver.ToolError, match="Job ended"):
+        await bench._command({"command": "sleep 100 &"})
+    assert token.is_cancelled
+    assert attempt in owner._unproved
+
+
+async def test_the_question_limit_is_per_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second model at a fresh bench does not get five new questions."""
+
+    async def settle(search: Any, question: str, *_parts: Any) -> research.Findings:
+        """Search, without the household book."""
+        found: research.Findings = await search(question)
+        return found
+
+    monkeypatch.setattr(research, "search_and_settle", settle)
+    owner, attempt = Owner(), uuid4()
+    first = _bench(owner, tmp_path / "a", attempt, executor.CancellationToken())
+    second = _bench(owner, tmp_path / "b", attempt, executor.CancellationToken())
+    for bench in (first, first, first, second, second):
+        assert "Four." in await bench._web({"question": "q"})
+    with pytest.raises(toolserver.ToolError, match="No more"):
+        await second._web({"question": "q"})
+    assert len(owner.asked) == 5
+
+
+async def test_odd_answers_from_claude(tmp_path: Path) -> None:
+    """Nothing, a number or a stopped job: no search is paid for "None"."""
+    owner, token = Owner(), executor.CancellationToken()
+    bench = _bench(owner, tmp_path / "room", uuid4(), token)
+    for given in ({"question": None}, {"question": 4}, {}):
+        with pytest.raises(toolserver.ToolError, match="one question"):
+            await bench._web(given)
+    with pytest.raises(toolserver.ToolError, match="Give a path"):
+        await bench._document({"path": None})
+    token.cancel()
+    with pytest.raises(toolserver.ToolError, match="stopped"):
+        await bench._web({"question": "q"})
+    assert owner.asked == []
+
+
+async def test_execute_reports_an_unproved_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The job's own answer does not count when a command may still run."""
+    made: Any = object.__new__(handyman.Handyman)
+    made._searched, made._unproved = {}, set()
+    attempt = SimpleNamespace(id=uuid4())
+
+    async def job(*_parts: Any) -> str:
+        """Finish, after a command whose end was not proved."""
+        made._unproved.add(attempt.id)
+        made._searched[attempt.id] = 3
+        return "done"
+
+    monkeypatch.setattr(made, "_execute", job)
+    with pytest.raises(RuntimeError, match="proved"):
+        await made.execute(None, attempt, None)
+    assert made._unproved == set()
+    assert made._searched == {}
