@@ -32,6 +32,9 @@ _APP: Final[frozenset[str]] = frozenset(
 )
 _OFFICE: Final[frozenset[str]] = frozenset({".xlsx", ".xlsm", ".pptx"})
 _SECONDS: Final[float] = 60.0
+_MOST_BYTES: Final[int] = 100 * 1024 * 1024
+"""Long reports and scanned books are big. The copy is a clone on the Mac's own disk,
+so its size costs nothing there."""
 _SERVICES: Final[tuple[str, ...]] = ("com.apple.coreservices.launchservicesd",)
 """The one service without which Apple's PDF reader gives up. Opening apps through it is
 another permission, and that stays denied."""
@@ -70,7 +73,7 @@ class Reader:
         async with workspace.empty_room() as room:
             work = f"{room}/work"
             copy = f"{work}/document{ending}"
-            await asyncio.to_thread(files.copy_file, path, copy)
+            await asyncio.to_thread(files.copy_file, path, copy, limit=_MOST_BYTES)
             command, reads = await asyncio.to_thread(self._command, copy, ending)
             outcome = await toolbox.run(
                 self._processes,
@@ -85,7 +88,10 @@ class Reader:
                 reads=reads,
                 seconds=_SECONDS,
                 services=_SERVICES if ending in _APP else (),
+                installed=False,
             )
+        if not outcome.verified:
+            raise DocumentError("its reader could not be proved to have stopped")
         if outcome.exit_code != 0 or outcome.stopped:
             raise DocumentError("its text could not be read")
         text = outcome.stdout.decode("utf-8", "replace").strip()
