@@ -55,17 +55,25 @@ func serve(_ path: String) {
     guard let wire = Wire(path: path) else { fail("Voi is not running.") }
     let pill = Pill()
     let dashboard = Dashboard()
-    let menu = MenuIcon(dashboard: dashboard, pill: pill) { action, on in
+    var listeners: [(Bool) -> Void] = []
+    let window = ReviewWindow(send: wire.send) { visible in listeners.forEach { $0(visible) } }
+    let menu = MenuIcon(dashboard: dashboard, pill: pill, window: window) { action, on in
         wire.send(["type": "menu", "action": action, "on": on])
     }
     let file = value(after: "--file")
     let ears = Ears(
         send: wire.send, sendAudio: wire.send(audio:),
         onLevel: { level in DispatchQueue.main.async { pill.model.level = CGFloat(level) } },
+        onAnswer: { answer, began, ended in
+            DispatchQueue.main.async { window.hear(answer, began: began, ended: ended) }
+        },
+        onApproving: { on in DispatchQueue.main.async { window.model.hears = on } },
         makeSource: { name in
             if let file { return FileSource(path: file) }
             return Microphone(name: name)
         })
+
+    listeners.append(ears.setReviewing)
 
     let center = DistributedNotificationCenter.default()
     for (name, on) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
@@ -94,6 +102,15 @@ func serve(_ path: String) {
             case "panel":
                 let visible = message["visible"] as? Bool ?? false
                 DispatchQueue.main.async { dashboard.show(visible) }
+            case "review":
+                let review = Review(message)
+                DispatchQueue.main.async { window.begin(review) }
+            case "review_text":
+                let text = message["text"] as? String ?? ""
+                DispatchQueue.main.async { window.add(text) }
+            case "review_end":
+                let id = message["id"] as? String ?? ""
+                DispatchQueue.main.async { window.finish(id) }
             case "jobs":
                 let jobs = (message["jobs"] as? [[String: Any]] ?? []).prefix(5).map {
                     Job(
@@ -170,6 +187,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private let mute = NSMenuItem(title: "", action: #selector(toggleMute), keyEquivalent: "")
     private let wake = NSMenuItem(title: "Listen for Wake Phrase", action: #selector(toggleWake), keyEquivalent: "")
     private let panel = NSMenuItem(title: "", action: #selector(togglePanel), keyEquivalent: "")
+    private let changes = NSMenuItem(title: "Review Changes", action: #selector(reviewChanges), keyEquivalent: "")
     private let place = NSMenuItem(title: "", action: #selector(chooseLocation), keyEquivalent: "")
     private let windowTitles = NSMenuItem(title: "", action: #selector(allowTitles), keyEquivalent: "")
     private let pictures = NSMenuItem(title: "", action: #selector(allowPictures), keyEquivalent: "")
@@ -179,14 +197,16 @@ final class MenuIcon: NSObject, NSMenuDelegate {
     private var lookItems: [NSMenuItem] = []
     private let dashboard: Dashboard
     private let pill: Pill
+    private let window: ReviewWindow
     private var location: LocationPermission!
     private let wish: (String, Bool) -> Void
     var status = (talking: false, muted: false, wake: false) { didSet { refresh() } }
 
-    init(dashboard: Dashboard, pill: Pill, wish: @escaping (String, Bool) -> Void) {
+    init(dashboard: Dashboard, pill: Pill, window: ReviewWindow, wish: @escaping (String, Bool) -> Void) {
         self.wish = wish
         self.dashboard = dashboard
         self.pill = pill
+        self.window = window
         super.init()
         location = LocationPermission { [weak self] in self?.refresh() }
         item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "Voi")
@@ -197,6 +217,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         for entry in [talk, mute, wake] { menu.addItem(entry) }
         menu.addItem(.separator())
         menu.addItem(panel)
+        menu.addItem(changes)
         menu.addItem(.separator())
         lookItems = looks.enumerated().map { index, look in
             let entry = NSMenuItem(title: look.title, action: #selector(chooseLook), keyEquivalent: "")
@@ -209,7 +230,7 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         appearance.submenu = submenu
         menu.addItem(appearance)
         for entry in [place, windowTitles, pictures] { menu.addItem(entry) }
-        for entry in [talk, mute, wake, panel, place, windowTitles, pictures] + lookItems { entry.target = self }
+        for entry in [talk, mute, wake, panel, changes, place, windowTitles, pictures] + lookItems { entry.target = self }
         item.menu = menu
         refresh()
     }
@@ -232,11 +253,13 @@ final class MenuIcon: NSObject, NSMenuDelegate {
         for entry in lookItems { entry.state = entry.tag == look ? .on : .off }
         dashboard.setAppearance(looks[look].name)
         pill.setAppearance(looks[look].name)
+        window.setAppearance(looks[look].name)
     }
 
     @objc private func toggleTalk() { wish("talk", !status.talking) }
     @objc private func toggleMute() { wish("mute", !status.muted) }
     @objc private func toggleWake() { wish("wake", !status.wake) }
+    @objc private func reviewChanges() { wish("review", true) }
     @objc private func togglePanel() { dashboard.show(!dashboard.isVisible) }
     @objc private func chooseLocation() { location.choose() }
     @objc private func allowTitles() {
@@ -282,16 +305,16 @@ func printVitals() -> Never {
 @MainActor
 func menuTest() -> Never {
     var wishes: [String] = []
-    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill()) { wishes.append("\($0) \($1)") }
+    let menu = MenuIcon(dashboard: Dashboard(), pill: Pill(), window: ReviewWindow(send: { _ in })) { wishes.append("\($0) \($1)") }
     let start = menu.titles
     check(start.contains("Start Talking") && start.contains("Mute"), "titles at rest")
     menu.click("Start Talking")
     menu.click("Start Talking")  // Nothing reported yet, so it is still the same wish.
     menu.status = (talking: true, muted: true, wake: true)
     check(menu.titles.contains("End Talking") && menu.titles.contains("Unmute"), "titles follow the report")
-    for title in ["End Talking", "Unmute", "Listen for Wake Phrase"] { menu.click(title) }
+    for title in ["End Talking", "Unmute", "Listen for Wake Phrase", "Review Changes"] { menu.click(title) }
     check(
-        wishes == ["talk true", "talk true", "talk false", "mute false", "wake false"],
+        wishes == ["talk true", "talk true", "talk false", "mute false", "wake false", "review true"],
         "wishes: \(wishes)")
     print("ok")
     exit(0)
@@ -332,6 +355,28 @@ func selfTest() -> Never {
     check(heat(.nominal).word == "Normal" && heat(.critical).alarm == .critical, "heat words")
     check(alarm(0.84) == .none && alarm(0.85) == .warning && alarm(0.95) == .critical && alarm(nil) == .none, "alarms")
     check(wifiQuality(nil).level == 0 && wifiQuality(-50).level == 4 && wifiQuality(-90).level == 1, "signal")
+    // Each word takes half a second, and "..." is a pause of one second.
+    func answer(_ text: String, after last: Double? = nil) -> Spoken? {
+        var time = 10.0
+        var words: [HeardWord] = []
+        for word in text.split(separator: " ") {
+            if word == "..." { time += 1 } else {
+                words.append(HeardWord(text: String(word), end: time + 0.5, start: time))
+                time += 0.5
+            }
+        }
+        return Spoken.find(in: words, after: last)?.answer
+    }
+    check(answer("Apply it.") == .apply && answer("Undo that!") == .undo && answer("discard the changes") == .discard, "plain answers")
+    check(answer("okay looks good ... apply it") == .apply, "an answer after a pause")
+    check(answer("do not apply it") == nil && answer("should I apply it") == nil, "part of a sentence")
+    check(answer("apply it later") == nil && answer("apply it ... no wait") == nil, "not the last words")
+    check(answer("apply") == nil && answer("") == nil && answer("reapply it") == nil, "half an answer")
+    check(answer("apply it", after: 9.5) == nil && answer("apply it", after: 9) == .apply, "earlier speech")
+    let stretched = [HeardWord(text: "Apply", end: 3.36, start: 1.86), HeardWord(text: "it.", end: 3.9, start: 3.36)]
+    check(Spoken.find(in: stretched, after: 1.26)?.answer == .apply, "silence counted as part of a word")
+    check(Spoken.find(in: stretched, after: 2.2) == nil, "a pause that is too short")
+    check(Spoken.find(in: [HeardWord(text: "apply", end: nil), HeardWord(text: "it", end: nil)], after: nil) == nil, "no times")
     check(WakeMatcher([]) == nil && WakeMatcher([["hey"], []]) == nil, "empty phrases")
 
     var unpacker = Unpacker()
@@ -373,8 +418,52 @@ func drawPictures(into folder: String) -> Never {
             (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
         else { fail("could not draw \(name)") }
     }
+    for (name, scheme) in [("review-light", ColorScheme.light), ("review-dark", .dark)] {
+        let renderer = ImageRenderer(
+            content: ReviewView(model: sampleReview(), forPicture: true).padding(16).background(Color.gray)
+                .environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+            (try? png.write(to: URL(fileURLWithPath: folder + "/\(name).png"))) != nil
+        else { fail("could not draw \(name)") }
+    }
     print("ok")
     exit(0)
+}
+
+@MainActor
+func sampleReview() -> ReviewModel {
+    let model = ReviewModel()
+    var review = Review()
+    review.id = "1"
+    review.digest = "d"
+    review.title = "Fix the login after a password reset"
+    review.folder = "/Users/someone/Projects/shop"
+    review.state = "waiting"
+    review.verdict = "The tests passed."
+    review.passed = true
+    review.warnings = ["Careful: existing tests were changed or deleted."]
+    review.files = [
+        ReviewFile(path: "src/login.py", kind: "modified", added: 3, removed: 1),
+        ReviewFile(path: "tests/test_login.py", kind: "modified", added: 2, removed: 0),
+    ]
+    review.total = 2
+    review.canHear = true
+    model.review = review
+    model.lines = """
+        === src/login.py (modified) ===
+        @@ -10,4 +10,6 @@
+         def reset(user, password):
+        -    user.password = password
+        +    user.password = digest(password)
+        +    user.sessions.clear()
+        +    user.save()
+             return user
+        """.components(separatedBy: "\n")
+    model.ready = true
+    model.hears = true
+    return model
 }
 
 /// Made-up numbers, for pictures only. The real panel never uses them.
@@ -413,6 +502,18 @@ func focusTest() {
     pill.show(.listening)
     let dashboard = Dashboard()
     dashboard.show(true)
+    var sent: [String] = []
+    let window = ReviewWindow(send: { sent.append("\($0["action"]!) \($0["by"]!)") })
+    let review = sampleReview().review
+    window.begin(review)
+    window.click("apply")  // Not everything has arrived yet, so this must do nothing.
+    window.add("+a\n+b")
+    window.finish("another")
+    check(!window.isVisible && sent.isEmpty, "no review before it is complete")
+    window.finish(review.id)
+    window.click("apply")
+    window.hear(.undo, began: 1, ended: 0.5)
+    check(sent == ["apply button", "undo voice"], "answers: \(sent)")
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
         pill.show(.speaking)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
@@ -420,6 +521,10 @@ func focusTest() {
             check(pill.isVisible, "the pill is visible")
             check(!pill.hasKeyboard, "the pill has no keyboard focus")
             check(dashboard.isVisible && !dashboard.hasKeyboard, "the panel is visible without focus")
+            check(window.isVisible && !window.hasKeyboard, "the review is visible without focus")
+            window.click("close")
+            window.hear(.apply, began: 1, ended: 0.5)
+            check(!window.isVisible && sent.last == "close button", "a closed review hears nothing")
             check(before == after, "the front app stayed in front")
             pill.show(nil)
             dashboard.show(false)
