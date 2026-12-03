@@ -23,6 +23,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Collection, Mapping
+from datetime import UTC, datetime, timedelta
 from importlib import resources
 from typing import Any, Final
 
@@ -30,6 +31,7 @@ from voi.audio import backend, buffers, mic_check
 from voi.context import screen
 from voi.conversation import file_tools, tools
 from voi.core import models
+from voi.execution import steps
 from voi.ipc import companion
 from voi.memory import ledger, state_store
 from voi.memory import notices as memory_notices
@@ -99,6 +101,16 @@ PANEL_TOOL: Final[Mapping[str, Any]] = {
 }
 """Offered only while the Swift app is in use. It moves pixels, not data."""
 
+MAP_TOOL: Final[Mapping[str, Any]] = {
+    "name": "show_work_map",
+    "description": (
+        "Show or hide a live map on the user's screen with every current job and the"
+        " steps each worker reports. You cannot see its contents."
+    ),
+    "parameters": PANEL_TOOL["parameters"],
+}
+"""Also offered only with the Swift app."""
+
 VITALS_TOOL: Final[Mapping[str, Any]] = {
     "name": "check_computer",
     "description": (
@@ -154,6 +166,17 @@ _ENDED: Final[frozenset[models.TaskStatus]] = frozenset(
 )
 """What counts as news. A job you cancelled does not."""
 
+_WORKERS: Final[Mapping[str, str]] = {
+    "claude": "Claude reads",
+    "claude_edit": "Claude edits",
+    "tests": "Tests",
+    "research": "Web research",
+}
+"""What the map calls the workers. Others are simply called "Worker"."""
+
+_ON_MAP: Final[int] = 12
+_STAYS_SECONDS: Final[float] = 120.0
+
 _QUIET_SECONDS: Final[float] = 3.0
 _TICK_SLACK: Final[float] = 0.5
 """Voi's speech is noticed every tenth of a second, so short gaps are not gaps."""
@@ -185,6 +208,7 @@ class Foreground:
         voice_price: Callable[[voice_provider.TokensUsed], float] = lambda _used: 0.0,
         voice_model: str = "",
         notices: memory_notices.Notices | None = None,
+        board: steps.StepBoard | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -212,6 +236,7 @@ class Foreground:
         - ``voice_price``: what a stretch of conversation costs, roughly.
         - ``voice_model``: the name of the model that talks, for the book.
         - ``notices``: the news that the user may not have heard yet.
+        - ``board``: where workers pin their steps, for the live map.
         """
         self._store = store
         self._provider = provider
@@ -233,6 +258,10 @@ class Foreground:
         self._voice_price = voice_price
         self._voice_model = voice_model
         self._notices = notices
+        self._board = board or steps.StepBoard()
+        self._board.changed = self._note_step
+        self._map_open = False
+        self._map_old = True
         self._voice_cost = 0.0
         self._voice_tokens = 0
         self._plays_until = 0.0
@@ -331,6 +360,9 @@ class Foreground:
                 return
             session = self._session
             match action:
+                case "map":
+                    # The app says whether anybody is looking. Nobody? No work for it.
+                    self._map_open = self._map_old = on
                 case "talk" if on != (session is not None):
                     await self._toggle_conversation()
                 case "mute" if on != (session.is_muted if session else self._deaf):
@@ -554,6 +586,13 @@ class Foreground:
                 self._news = False
                 since_jobs = 0
                 await self._send_jobs(self._line)
+            if (
+                self._map_open
+                and rounds % 5 == 0
+                and (self._map_old or rounds % 50 == 0)
+            ):
+                self._map_old = False
+                await self._send_map(self._line)
             if rounds % 10 == 0:
                 self._blocked = await self._permissions.emergency_engaged()
                 await self._send_emergency(self._line)
@@ -590,6 +629,44 @@ class Foreground:
     def note_commit(self) -> None:
         """Something was saved, so the panel may be out of date."""
         self._news = True
+        self._map_old = True
+
+    def _note_step(self) -> None:
+        """A worker pinned a step, so the map is out of date."""
+        self._map_old = True
+
+    async def _send_map(self, line: companion.Companion) -> None:
+        """Put every current job on the map, and those that ended a moment ago.
+
+        The jobs and their states are facts from the database. The steps are what was
+        pinned, and each says whether Voi or the worker claims it.
+        """
+        try:
+            current = await self._store.list_unfinished()
+            recent = await self._store.list_tasks(limit=_ON_MAP)
+        except Exception as error:
+            _log.warning("the map was not read: %s", type(error).__name__)
+            return
+        edge = datetime.now(UTC) - timedelta(seconds=_STAYS_SECONDS)
+        known = {task.id for task in current}
+        ended = [
+            task for task in recent if task.id not in known and task.updated_at > edge
+        ]
+        shown = [*current, *ended]
+        line.show_map(
+            [
+                {
+                    "id": str(task.id),
+                    "title": task.title,
+                    "worker": _WORKERS.get(task.executor_id or "", "Worker"),
+                    "status": task.status.value,
+                    "since": task.updated_at.timestamp(),
+                    "count": self._board.count(task.id),
+                    "steps": self._board.describe(task.id),
+                }
+                for task in shown[:_ON_MAP]
+            ]
+        )
 
     async def _send_jobs(self, line: companion.Companion) -> None:
         """Put the five newest jobs on the panel, straight from the database.
@@ -674,6 +751,13 @@ class Foreground:
                 return {"error": "Say whether the panel should be visible."}
             if not self._line.show_panel(visible):
                 return {"error": "The app that draws the panel is not running."}
+            return {"ok": True}
+        if self._line is not None and call.name == MAP_TOOL["name"]:
+            visible = call.arguments.get("visible")
+            if not isinstance(visible, bool) or len(call.arguments) != 1:
+                return {"error": "Say whether the map should be visible."}
+            if not self._line.open_map(visible):
+                return {"error": "The app that draws the map is not running."}
             return {"ok": True}
         if call.arguments:
             return {"error": "This function takes no arguments."}
