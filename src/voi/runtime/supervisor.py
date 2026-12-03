@@ -360,7 +360,11 @@ class ProcessSupervisor:
             raise CommandError("the execution is being stopped")
         out = _Output(template.max_output_bytes, on_output)
         err = _Output(template.max_output_bytes)
-        with tempfile.TemporaryDirectory(prefix="voi-run-") as home:
+        # A program may fill its home with gigabytes of caches. Deleting them must not
+        # stop everything else in Voi meanwhile, so it happens in a thread.
+        folder = tempfile.TemporaryDirectory(prefix="voi-run-")
+        home = folder.name
+        try:
             try:
                 await out.open()
                 await err.open()
@@ -393,6 +397,8 @@ class ProcessSupervisor:
             finally:
                 out.close()
                 err.close()
+        finally:
+            await asyncio.to_thread(folder.cleanup)
 
     async def _supervise(
         self,
