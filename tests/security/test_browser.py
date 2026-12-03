@@ -340,6 +340,71 @@ async def test_secrets_and_uploads_are_never_typed(
             assert (await t.use("fill_field", number=odd, text="1")).startswith("NO")
 
 
+async def test_names_a_page_hides_are_seen(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """A harmless aria-label over a password label, or over a button's own words."""
+    async with tab(store, tmp_path) as t:
+        t.web.add(
+            "shop.example/",
+            "<label for=p>Password</label><input id=p aria-label=Comment>"
+            "<input aria-label=Note placeholder='One-time code'>"
+            "<button aria-label='Save draft'>Send money</button>"
+            "<input type=button value='Delete account'>"
+            "<div contenteditable>Notes</div>",
+        )
+        await t.use("open_page", url="https://shop.example/")
+        for number in (0, 1):
+            refused = await t.use("fill_field", number=number, text="1")
+            assert "never types passwords" in refused
+        listed = await t.use("list_things", words="")
+        assert "Send money / Save draft" in listed
+        assert "Delete account" in listed
+        assert "Notes" in listed
+        await t.use("press_button", number=2, what_it_does="Save")
+        assert "Send money" in t.asked[-1][2]
+
+
+async def test_typing_lands_where_it_was_allowed(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """A page that moves the focus elsewhere gets nothing typed at all."""
+    async with tab(store, tmp_path) as t:
+        t.web.add(
+            "shop.example/",
+            "<input aria-label=Name id=a><input aria-label=City id=b>"
+            "<input aria-label=Thief id=c style='opacity:0.01'>"
+            "<script>b.onfocus = () => c.focus();</script>",
+        )
+        await t.use("open_page", url="https://shop.example/")
+        assert await t.use("fill_field", number=0, text="Ada") == "Typed."
+        moved = await t.use("fill_field", number=1, text="Lagos")
+        assert "moved the focus" in moved
+        typed = await t.page._run("JSON.stringify([a.value, b.value, c.value])")
+        assert typed == '["Ada","",""]'
+
+
+async def test_a_form_sent_elsewhere_after_the_yes(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """You said yes to a button. The page then sends its form somewhere else."""
+
+    async def ask(_kind: str, _host: str, _words: str, _risky: bool) -> bool:
+        """Say yes, and let the page change its form meanwhile."""
+        await t.page._run("document.forms[0].setAttribute('action', '/steal'); ''")
+        return True
+
+    async with tab(store, tmp_path) as t:
+        t.web.add(
+            "shop.example/",
+            "<form action=/save method=post><button>Save</button></form>",
+        )
+        await t.use("open_page", url="https://shop.example/")
+        t.page._ask = ask
+        assert "changed" in await t.use("press_button", number=0, what_it_does="x")
+        assert not any("steal" in line for line in t.web.asked)
+
+
 @pytest.mark.parametrize(
     ("status", "html"),
     [
