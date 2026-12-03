@@ -1994,6 +1994,28 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Test output.
 
+### D-064: Git objects went missing during commits and were rebuilt exactly
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:29:18Z (`date -u`)
+- **Task/step:** Repository health, branch `feat/t10-context`
+- **Status:** Done; for information.
+- **What happened:** while about 30 files were being committed one after another, Git
+  reported missing objects. `git fsck` listed one blob, one tree and one commit, and the
+  reflog a second missing commit, all seconds old. The 17 other branches were intact.
+- **Cause:** not proved. An unfinished `tmp_pack` file suggests that Git's automatic
+  maintenance ran at the same time.
+- **Repair:** a copy of `.git` and the files was made first. The missing objects were
+  rebuilt from the files on disk and the reflog, and written only if their hash was
+  identical (`45a728f`, `c4f3889`). Nothing was deleted or rewritten. `git fsck --full` is
+  clean.
+- **From now on:** series of commits use `git -c gc.auto=0 -c maintenance.auto=false`, and
+  `git fsck` runs afterwards. The repository's settings were not changed.
+- **Open:** these commits exist only on the developer's Mac. A push is the real backup, and
+  only the developer does that.
+- **Affected files:** `docs/DECISIONS-LOG.md`.
+- **Supersedes / Superseded by:** None / None
+- **Source:** `git fsck`, reflog.
+
 ---
 
 ## Open items
