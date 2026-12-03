@@ -5,6 +5,7 @@ microphone and cost nothing: ``uv run pytest -m "macos and not real_provider"``.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -39,7 +40,7 @@ class Line:
         self.heard: list[bytes] = []
         self.lost = 0
         self.menu: list[tuple[str, bool]] = []
-        self.answers: list[tuple[str, ...]] = []
+        self.answers: list[tuple[Any, ...]] = []
         self.end = companion.Companion(
             path,
             WORDS,
@@ -283,9 +284,19 @@ async def test_reviews_arrive_whole_and_answers_are_checked() -> None:
         app.say(type="review", action="apply", id="1", digest=7, by="button")
         app.say(type="review", action=["apply"], id="1", digest="d", by="button")
         app.say(type="review", action="apply", id="1", digest="d" * 101, by="button")
-        app.say(type="review", action="apply", id="1", digest="d", by="button")
-        await eventually(lambda: len(a.answers) > 0)
-        assert a.answers == [("apply", "1", "d", "button")]
+        voice = {"type": "review", "action": "apply", "id": "1", "digest": "d"}
+        voice["by"] = "voice"
+        for began, ended in ((None, 0), (1, 2), (-1, -2), (99, 1), ("1", "0")):
+            app.say(**voice, began=began, ended=ended)
+        app.say(**(voice | {"by": "somebody"}), began=1, ended=0)
+        app.say(**voice, began=float("nan"), ended=0)
+        app.say(**(voice | {"by": "button"}))
+        app.say(**voice, began=2, ended=1.5)
+        await eventually(lambda: len(a.answers) == 2)
+        assert a.answers == [
+            ("apply", "1", "d", None),
+            ("apply", "1", "d", (2.0, 1.5)),
+        ]
 
 
 async def test_menu_can_only_ask_for_four_things() -> None:
@@ -580,3 +591,52 @@ async def test_real_vitals_are_plausible() -> None:
     )
     assert -100 <= vitals.get("wifi_dbm", -50) <= -10
     assert vitals.get("download", 0) >= 0
+
+
+async def _answers(
+    words: str, folder: Path, *extra: str, capture: bool = False, seconds: float = 9
+) -> list[tuple[Any, ...]]:
+    """Open a review in the real app, let the Mac speak and return the answers."""
+    speech = _say(words, folder / "a.aiff")
+    async with real_app("--file", speech, *extra) as a:
+        head = {"id": "1", "digest": "d", "state": "waiting", "can_hear": True}
+        assert await a.end.show_review(head, "+new")
+        await asyncio.sleep(0.3)
+        if capture:
+            a.capture()
+        else:
+            a.end.set_standby(True)
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                while not a.answers:  # noqa: ASYNC110
+                    await asyncio.sleep(0.02)
+        assert a.shown == []
+        return a.answers
+
+
+@pytest.mark.macos
+@pytest.mark.parametrize("capture", [True, False])
+async def test_real_app_hears_a_spoken_yes(tmp_path: Path, capture: bool) -> None:
+    """With and without an open conversation, understood by this Mac alone."""
+    words = "This looks good to me. [[slnc 1500]] Apply it."
+    (answer,) = await _answers(words, tmp_path, capture=capture)
+    assert answer[:3] == ("apply", "1", "d")
+    began, ended = answer[3]
+    assert 0 <= ended < began < 8
+
+
+@pytest.mark.macos
+@pytest.mark.parametrize(
+    ("words", "extra"),
+    [
+        ("Please do not apply it.", ()),
+        ("Should I apply it or should I wait?", ()),
+        ("I would not [[slnc 400]] apply it.", ()),
+        ("Apply it.", ("--locked",)),
+    ],
+)
+async def test_real_app_ignores_what_is_no_clear_yes(
+    tmp_path: Path, words: str, extra: tuple[str, ...]
+) -> None:
+    """Part of a sentence is no answer, and neither is a voice at a locked Mac."""
+    assert await _answers(words, tmp_path, *extra, seconds=6) == []
