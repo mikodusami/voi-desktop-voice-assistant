@@ -621,22 +621,25 @@ async def test_glancing_needs_a_conversation(store: state_store.StateStore) -> N
 
 
 async def test_voi_cannot_approve_by_talking(store: state_store.StateStore) -> None:
-    """A spoken yes counts only after three silent seconds, in either voice."""
+    """A spoken yes counts only if Voi was silent then, and three seconds before."""
     async with desk(store) as d:
-        assert d.app.is_quiet()
+        assert d.app.was_quiet(1, 0)
         d.type("\n")
         await d.saw("connected")
         d.provider.connections[0].emit(provider.AudioOut(bytes(48_000)))
         session = d.app._session
         assert session is not None
         await eventually(lambda: session.is_speaking)
-        assert not d.app.is_quiet()
+        assert not d.app.was_quiet(1, 0)
         d.type("\n")
         await d.saw("Conversation over")
-        assert not d.app.is_quiet()  # Quiet now, but not for long enough.
-        assert d.app._spoke_at is not None
-        d.app._spoke_at -= 3.1
-        assert d.app.is_quiet()
+        assert not d.app.was_quiet(0.5, 0)  # Silent now, but not for long enough.
+        assert d.app.was_quiet(5, 4)  # Said before Voi began. A real answer.
+        assert not d.app.was_quiet(5, 0)
+        for stretch in d.app._speech:
+            stretch[0] -= 3.6
+            stretch[1] -= 3.6
+        assert d.app.was_quiet(0.5, 0)
 
 
 async def test_menu_opens_the_review(
