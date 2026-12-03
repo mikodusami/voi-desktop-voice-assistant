@@ -16,43 +16,88 @@ final class AskModel: ObservableObject {
 struct AskView: View {
     @ObservedObject var model: AskModel
     var answer: (Bool) -> Void = { _ in }
+    /// Pictures cannot draw a scrolling area, so they show the text directly.
+    var forPicture = false
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let ink = Ink.of(scheme)
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "hand.raised.fill").foregroundStyle(Ink.hex(0xFBB315))
-                Text("Voi asks you").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.secondary)
-            }
-            Text(verbatim: model.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(ink.primary).lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                Text(verbatim: model.detail).font(.system(size: 13)).foregroundStyle(ink.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxHeight: 280)
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(ink.track.opacity(0.5)))
-            HStack(spacing: 10) {
-                button("Allow once", strong: true, ink) { answer(true) }
-                button("Don't allow", strong: false, ink) { answer(false) }
-                Spacer()
-                Text("No answer within a minute means no").font(.system(size: 11)).foregroundStyle(ink.secondary)
+        WindowShell(width: 540, ink: ink, glow: ink.amber) {
+            VStack(alignment: .leading, spacing: 0) {
+                LinearGradient(colors: [ink.amber, ink.accent], startPoint: .leading, endPoint: .trailing)
+                    .frame(height: 3)
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(ink.amber.opacity(0.16))
+                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ink.amber.opacity(0.4), lineWidth: 0.75))
+                                .frame(width: 30, height: 30)
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(ink.amber)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Eyebrow(text: "Permission Check · Click Only", ink: ink)
+                            Text("Voi asks before acting").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
+                        }
+                        Spacer()
+                        StatusPill(label: "Once", color: ink.amber, dot: false)
+                    }
+                    Text(verbatim: model.title)
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(ink.primary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Group {
+                        if forPicture {
+                            detailText(ink)
+                        } else {
+                            ScrollView { detailText(ink) }.frame(maxHeight: 280)
+                        }
+                    }
+                    .padding(13)
+                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(ink.well))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ink.line, lineWidth: 1))
+                    HStack(spacing: 10) {
+                        button("Allow once", strong: true, ink) { answer(true) }
+                        button("Don't allow", strong: false, ink) { answer(false) }
+                        Spacer()
+                        Text("AUTO-DENIES IN 60S")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundStyle(ink.secondary)
+                    }
+                }
+                .padding(18)
             }
         }
-        .padding(20).frame(width: 520)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(ink.surface))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(ink.line))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func detailText(_ ink: Ink) -> some View {
+        Text(verbatim: model.detail)
+            .font(.system(size: 12.5, design: .monospaced))
+            .lineSpacing(3)
+            .foregroundStyle(ink.primary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func button(_ title: String, strong: Bool, _ ink: Ink, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(strong ? Color.white : ink.primary)
-                .padding(.horizontal, 18).frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: 8).fill(strong ? Ink.hex(0x0052FF) : ink.line)).contentShape(Rectangle())
+            Text(title).font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(strong ? Color.white : ink.primary)
+                .padding(.horizontal, 16).frame(height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            strong
+                                ? AnyShapeStyle(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xD93B14)], startPoint: .top, endPoint: .bottom))
+                                : AnyShapeStyle(ink.card)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(strong ? Color.white.opacity(0.24) : ink.line, lineWidth: 1))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
