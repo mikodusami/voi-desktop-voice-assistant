@@ -57,6 +57,25 @@ _LOOK: Final[str] = (
 )
 """Voi's own script for reading a page. See the file for what it does."""
 
+_EVERY_REQUEST: Final[list[dict[str, str]]] = [
+    {"urlPattern": "*", "requestStage": "Request"}
+]
+_SOCKETS: Final[list[str]] = ["ws://*", "wss://*"]
+_NO_SOCKETS: Final[str] = """(() => {
+  for (const name of ["WebSocket", "WebSocketStream", "WebTransport"]) {
+    try {
+      Object.defineProperty(globalThis, name, {value: undefined, writable: false,
+                                               configurable: false});
+    } catch (e) {}
+  }
+})();"""
+"""Chrome 158 no longer applies its block list to sockets, and Voi cannot see inside
+them. So they are taken away before any script of the page runs, for good."""
+_HELPERS: Final[frozenset[str]] = frozenset(
+    {"iframe", "worker", "service_worker", "shared_worker"}
+)
+"""Parts of a page that run on their own and can send on their own."""
+
 _SECRET_HINT: Final[re.Pattern[str]] = re.compile(
     r"one-time-code|\botp\b|2fa|mfa|passcode|password|cc-(number|csc|exp)|cvv|cvc"
     r"|card.?number|security.?code|\bpin\b|\bssn\b",
@@ -120,20 +139,29 @@ class Pages:
         ask = self._browser.ask
         await ask("Browser.setDownloadBehavior", behavior="deny")
         target = (await ask("Target.createTarget", url="about:blank"))["targetId"]
+        # Known before attaching, so that its own attachment is not taken for a popup.
+        self._target = target
         attached = await ask("Target.attachToTarget", targetId=target, flatten=True)
         self._session = attached["sessionId"]
         for domain in ("Page", "Network", "Runtime"):
             await ask(f"{domain}.enable", self._session)
-        self._target = target
         await ask("Target.setDiscoverTargets", discover=True)
         tree = await ask("Page.getFrameTree", self._session)
         self._frame = tree["frameTree"]["frame"]["id"]
-        # Whole pages are let through one by one. Their parts go through the gate only.
-        await ask(
-            "Fetch.enable",
-            self._session,
-            patterns=[{"resourceType": "Document", "requestStage": "Request"}],
-        )
+        # Every request is judged here, whatever sends it: the page, its frames, its
+        # workers. The gate only knows hosts. Here the method is known too, so a page's
+        # script cannot send a form, a "like" or a "delete" with your sign-ins.
+        await self._guard(self._session)
+        # Frames from other sites and workers run apart from the page. Each one is held
+        # at its start until it is guarded the same way. New windows are closed.
+        for session in ("", self._session):
+            await ask(
+                "Target.setAutoAttach",
+                session,
+                autoAttach=True,
+                waitForDebuggerOnStart=True,
+                flatten=True,
+            )
 
     def _hear(self, method: str, details: dict[str, Any], session: str) -> None:
         """React to what Chrome reports, without waiting."""
@@ -153,16 +181,73 @@ class Pages:
                     self._later("Target.closeTarget", "", targetId=info["targetId"])
             case "Fetch.requestPaused":
                 self._judge(details, session)
+            case "Target.attachedToTarget":
+                self._attached(details)
             case _:
                 pass
 
+    async def _guard(self, session: str, worker: bool = False) -> None:
+        """Judge every request of a page, frame or worker, and refuse its sockets."""
+        ask = self._browser.ask
+        if worker:
+            # Still waiting at its start, so this runs before its own code.
+            await ask("Runtime.evaluate", session, expression=_NO_SOCKETS)
+        else:
+            await ask(
+                "Page.addScriptToEvaluateOnNewDocument",
+                session,
+                source=_NO_SOCKETS,
+                runImmediately=True,
+            )
+        await ask("Network.enable", session)
+        await ask(
+            "Network.setBlockedURLs",
+            session,
+            urls=_SOCKETS,
+            urlPatterns=[{"urlPattern": url, "block": True} for url in _SOCKETS],
+        )
+        await ask("Fetch.enable", session, patterns=_EVERY_REQUEST)
+
+    def _attached(self, details: dict[str, Any]) -> None:
+        """Guard a frame or worker before it starts, and close any other window."""
+        info = details.get("targetInfo") or {}
+        session = str(details.get("sessionId") or "")
+        if not session or info.get("targetId") == self._target:
+            return
+        kind = info.get("type")
+
+        async def handle() -> None:
+            """Guard it and let it start, or close it. A gone target is fine."""
+            with contextlib.suppress(chrome.ChromeError):
+                if kind in _HELPERS:
+                    await self._guard(session, worker=kind != "iframe")
+                    await self._browser.ask("Runtime.runIfWaitingForDebugger", session)
+                else:
+                    target = info.get("targetId")
+                    await self._browser.ask("Target.closeTarget", targetId=target)
+
+        job = asyncio.ensure_future(handle())
+        self._jobs.add(job)
+        job.add_done_callback(self._jobs.discard)
+
     def _judge(self, details: dict[str, Any], session: str) -> None:
-        """Let a whole page through only if it is a plain look at one of the sites."""
+        """Let a request through only if it only looks.
+
+        Every page, also in a frame, must be on one of the sites. Anything that sends,
+        such as a POST, waits for an approved button on the main page. An address that
+        cannot be read is refused, and still answered, so nothing hangs.
+        """
         request = details.get("request") or {}
-        host = urlsplit(str(request.get("url"))).hostname or ""
-        is_main = details.get("frameId") == self._frame
-        fine = not is_main or gate.site_of(host, self._gate.sites) is not None
-        if request.get("method") not in {"GET", "HEAD"} and not self._pressing:
+        try:
+            host = urlsplit(str(request.get("url"))).hostname or ""
+        except ValueError:
+            host = ""
+        is_page = details.get("resourceType") == "Document"
+        is_main = is_page and details.get("frameId") == self._frame
+        fine = not is_page or gate.site_of(host, self._gate.sites) is not None
+        if request.get("method") not in {"GET", "HEAD"} and not (
+            self._pressing and is_main
+        ):
             fine = False
         number = details.get("requestId")
         if fine:
