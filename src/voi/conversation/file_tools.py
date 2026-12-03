@@ -38,7 +38,7 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
         "name": "find_files",
         "description": (
             "Search the names of the user's files and folders. Use the few words that"
-            " matter, such as 'shop' or 'cv 2026'. Use kind 'folder' for projects."
+            " matter, such as 'budget' or 'garden'. Use kind 'folder' for projects."
         ),
         "parameters": {
             "type": "object",
