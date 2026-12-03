@@ -2035,6 +2035,28 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None
 - **Source:** Developer message.
 
+### D-066: Background browser (T17) and model choice (T18) added to the plan
+
+- **Timestamp (UTC):** recorded 2026-12-03T00:56:17Z (`date -u`)
+- **Task/step:** Planning, branch `docs/browser-and-models`
+- **Status:** Approved as goals (developer: "we need to interst this as a task somewhere").
+  Not designed in detail and not built.
+- **Decision:**
+  1. T17 gives the AI its own browser in the background, so that the user keeps mouse,
+     keyboard and browser. The developer named this as the reason for the application, with
+     LinkedIn as an example of a site that search cannot reach.
+  2. T18 chooses a model by difficulty and controls cost.
+  3. Order: T11 (approval of exact changes), T18, then T17.
+- **Known risk:** some sites forbid automated access in their terms, LinkedIn among them to
+  Claude Code's knowledge (its current terms were not checked for this entry). An account
+  can be restricted or closed. Voi warns, stops at blocks and does not work around them.
+- **Alternatives considered:** Driving the user's own Chrome (rejected: it takes over their
+  browser, which is the problem to solve); buying scraped data (rejected).
+- **Affected files:** `.claude/specs/voi-mvp/`, `.claude/rules/product.md`, `docs/`,
+  `README.md`.
+- **Supersedes / Superseded by:** the deferral of browser automation in LLD section 6 / None
+- **Source:** Developer message.
+
 ---
 
 ## Open items
