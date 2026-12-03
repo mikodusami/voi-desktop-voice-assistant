@@ -146,7 +146,7 @@ async def test_edits_announce_facts_and_not_claudes_words(
         assert s.voice.said == [
             "Voi here. Login: 2 files changed, and some tests failed."
         ]
-        assert not s.herald.is_speaking
+        await eventually(lambda: not s.herald.is_speaking)
 
 
 async def test_never_wakes_itself(store: state_store.StateStore) -> None:
