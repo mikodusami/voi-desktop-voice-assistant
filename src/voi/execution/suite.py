@@ -25,7 +25,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -33,7 +33,7 @@ from uuid import UUID
 
 from voi.agents import sandbox, workspace
 from voi.core import models
-from voi.execution import reports, steps
+from voi.execution import reports, steps, toolbox
 from voi.orchestration import executor
 from voi.runtime import supervisor
 from voi.security import engine, files
@@ -46,7 +46,9 @@ __all__ = [
     "Plan",
     "PlanError",
     "SuiteRunner",
+    "chooser",
     "judge",
+    "own_plan",
     "plan_for",
     "run_plan",
 ]
@@ -103,7 +105,7 @@ class Plan:
     - ``command``: the program and its arguments.
     - ``reads``: installed packages and the language itself.
     - ``links``: folders to link into the copy, such as ``node_modules``.
-    - ``verdicts``: what each exit code means. Any other code means it did not work.
+    - ``verdicts``: what each exit code means, and ``other`` for any other code.
     """
 
     name: str
@@ -111,6 +113,7 @@ class Plan:
     reads: tuple[str, ...]
     links: tuple[tuple[str, str], ...] = ()
     verdicts: dict[int, str] = field(default_factory=dict)
+    other: str = "The tests could not run properly."
 
 
 def _home_of(program: str) -> str:
@@ -186,7 +189,35 @@ def plan_for(folder: str, which: Callable[[str], str | None] = shutil.which) -> 
                 1: "The test command failed.",
             },
         )
-    raise PlanError("no Python or Node tests were recognised in that folder")
+    raise PlanError("it is not known how this project is tested")
+
+
+def own_plan(command: str) -> Plan:
+    """Return the plan for a command that the user allowed for one project.
+
+    It runs in the same locked room, with the programs that are installed on this Mac.
+    """
+    return Plan(
+        name=command[:80],
+        command=("/bin/sh", "-c", command),
+        reads=toolbox.programs(),
+        verdicts={0: "The tests passed."},
+        other="The test command failed.",
+    )
+
+
+def chooser(remembered: Callable[[], Mapping[str, str]]) -> Callable[[str], Plan]:
+    """Return a way to choose: the user's own command first, then the recipes.
+
+    ``remembered`` reads the allowed commands fresh each time, by project folder.
+    """
+
+    def choose(folder: str) -> Plan:
+        """Choose for one project."""
+        command = remembered().get(folder)
+        return plan_for(folder) if command is None else own_plan(command)
+
+    return choose
 
 
 class SuiteRunner:
@@ -293,12 +324,16 @@ async def run_plan(
     work, home = f"{room}/work", f"{room}/home"
     for name, target in plan.links:
         os.symlink(target, f"{work}/{name}")
-    programs = f"{os.path.dirname(plan.command[0])}:{work}/node_modules/.bin"
+    programs = f"{os.path.dirname(plan.command[0])}:{toolbox.search_path(work)}"
     return await processes.run(
         supervisor.CommandTemplate(
             name=TOOL,
             executable=sandbox.SANDBOX_EXEC,
-            arguments=("-p", sandbox.code_profile(room, plan.reads), *plan.command),
+            arguments=(
+                "-p",
+                sandbox.code_profile(room, plan.reads, never=toolbox.CLOSED),
+                *plan.command,
+            ),
             timeout_seconds=_SECONDS,
             max_output_bytes=_OUTPUT,
         ),
@@ -308,7 +343,7 @@ async def run_plan(
         {
             "HOME": home,
             "TMPDIR": home,
-            "PATH": f"{programs}:/usr/bin:/bin",
+            "PATH": programs,
             # First the copy, or an editable install would pull in the original.
             "PYTHONPATH": f"{work}:{work}/src",
             "PYTHONDONTWRITEBYTECODE": "1",
@@ -327,7 +362,7 @@ def judge(plan: Plan, outcome: supervisor.ProcessOutcome) -> str:
     known = None
     if outcome.exit_code is not None:
         known = plan.verdicts.get(outcome.exit_code)
-    return known or "The tests could not run properly."
+    return known or plan.other
 
 
 def _fenced(output: str) -> str:
