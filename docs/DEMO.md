@@ -1,14 +1,16 @@
-# Golden demonstration
-Show the real product solving context switching: user stays in VS Code and delegates independent work through speech. Use a disposable demo repository, seeded failing auth fixture, deterministic local test suite and public research topic. Prepare runtime keys outside repository, validated workspace, headphones if required, real provider access. No personal files in environment. Do not use fabricated results, undisclosed mocks or edits that hide failed capabilities.
+# The demonstration
 
-## Suggested 2:30–2:55 recording (verify event submission rules independently)
-| Beat | Spoken interaction / evidence |
-|---|---|
-| 0:00–0:20 | Show editor and explain context switching; wake: “Hey Voi.” |
-| 0:20–0:55 | “Have Claude investigate the authentication failure, research alternative authentication libraries and save a report, and run the tests.” Three accepted independent tasks; continue editing. |
-| 0:55–1:20 | Ask “What’s Claude doing?” Show verified progress; interrupt a spoken answer naturally; no chat UI. |
-| 1:20–1:45 | “Tell Claude to fix it without changing the public API.” Observe safe redirection and isolated changes; status must match actual execution. |
-| 1:45–2:20 | Ask for results; real test exit/result, source-backed report, Claude patch in isolated workspace. Completion timing varies; do not misrepresent a queued or unfinished task. |
-| 2:20–2:45 | Show artifact paths and Kiro requirements/tasks/tests as evidence, not a primary product interface. End on “Stay in your flow.” |
+What to show, in under three minutes, with real services. Everything here is built; none of it has been recorded yet. Use a disposable project with a known bug, a public website, and your own keys. Nothing personal on the screen.
 
-If real tasks take longer, record honest time-compressed sections with disclosure, or demonstrate a shorter fixture. Show screen context on demand if verified. Rehearse cancellation and emergency controls separately; record evidence. Submit actual source, README setup/limitations, demo and Kiro contribution as required by official event rules. Confirm exact deadline, eligibility, licensing, public repo and video rules on the event page before submission; this document does not verify the competition rules.
+| Time | Say or do | What it shows |
+|---|---|---|
+| 0:00 | An editor is open. "Hey Voi." | The pill appears; nothing took focus. |
+| 0:15 | "Have Claude find out why the totals in the shop project are wrong, check the club's website for Friday's opening hours, and run the shop's tests." | Three jobs at once, while you keep typing. |
+| 0:45 | "Show me the work map." | Every job with the steps its worker reports. |
+| 1:05 | "What's Claude doing?" Interrupt the answer. | Real state, and Voi stops talking at once. |
+| 1:25 | "Fix it, without changing the public interface." | A redirected job; the edit happens on a copy. |
+| 1:50 | Results arrive. "Show me the changes." Say "apply it". | Tests ran in the sandbox; the change applies once, and can be undone. |
+| 2:20 | The browser job asks to press a button. Click "Don't allow". | Steps with consequences need your click. |
+| 2:35 | Press STOP. | Everything stops, and the panel says when that is proved. |
+
+If a job takes longer, cut the waiting and say so in the video. Do not show anything that did not happen. Rehearse STOP separately.
