@@ -6,6 +6,7 @@
 import asyncio
 import inspect
 import logging
+import sqlite3
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -333,6 +334,35 @@ async def test_unverified_execution_keeps_its_slot(
         task = await store.get_task(stuck)
         assert (task.status, task.active_attempt_id) == (TaskStatus.INTERRUPTED, None)
         assert (await h.send(CancelTask(task_id=stuck))).status is TaskStatus.CANCELLED
+
+
+@pytest.mark.asyncio
+async def test_a_busy_database_does_not_cost_a_place(
+    store: StateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recording the end is tried again, with the result, and the next task starts."""
+    monkeypatch.setattr(orchestrator_module, "_RETRY_SECONDS", (0.01, 0.01, 0.01))
+    real = Orchestrator._settle
+    busy = [2]
+
+    async def settle(self: Orchestrator, *parts: Any) -> None:
+        """Be busy twice, as SQLite says it."""
+        if busy[0]:
+            busy[0] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        await real(self, *parts)
+
+    monkeypatch.setattr(Orchestrator, "_settle", settle)
+    async with _harness(store, settings={"max_concurrent_tasks": 1}) as h:
+        first = await h.create("work 1")
+        second = await h.create("work 2")
+        await h.running("work 1")
+        h.executor.release("work 1")
+        assert (await h.reach(first, TaskStatus.COMPLETED)).active_attempt_id is None
+        await h.running("work 2")
+        assert busy == [0]
+        h.executor.release("work 2")
+        await h.reach(second, TaskStatus.COMPLETED)
 
 
 @pytest.mark.asyncio
