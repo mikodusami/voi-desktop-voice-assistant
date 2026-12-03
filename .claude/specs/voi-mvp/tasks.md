@@ -86,6 +86,7 @@ Strict mode, when the developer requests it, additionally requires:
   - A separate Chrome with its own profile, off screen unless the user asks to see it; the user logs in by hand once per site. Start read-only: open, search, read, summarise, save with sources. Then single approved actions. Site list per job, page text as untrusted data, stop on challenges, take-over and pause, emergency stop closes it. Steps appear on the live map (T16). Show the design and obtain approval before coding. First probe: whether Chrome can be driven through a private pipe, without an open port, and contained. Attack it with hostile pages before any real login. Warn about sites whose terms forbid automation, such as LinkedIn.
   - _Requirements: R12–R13, R18_
 - [ ] 12. T12 — Complete local IPC/CLI (the socket starts in T08), shutdown/recovery, history, data deletion and notifications.
+  - Built (D-076): background start, one instance, terminal door, jobs, news that waits, forgetting, log. Still open: the developer's own background start; starting at login; withdrawing a single grant.
   - Emergency commands offline; private socket; single instance; no blind replay; persisted/reconstructed pending notices; silent mode, consolidation, duplicate prevention; diagnostic output.
   - _Requirements: R11, R14–R16_
 - [ ] 13. T13 — Acceptance, security and failure testing.
