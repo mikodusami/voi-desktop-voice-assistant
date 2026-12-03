@@ -28,6 +28,14 @@ __all__ = ["SANDBOX_EXEC", "code_profile", "profile"]
 SANDBOX_EXEC: Final[str] = "/usr/bin/sandbox-exec"
 """The macOS program that builds the wall."""
 
+_TIGHTER: Final[str] = """(deny file-write-create (prefix "/cores/"))
+(deny mach-lookup (xpc-service-name-prefix ""))
+"""
+"""Taken back from macOS's basic rules, which every profile imports: creating files in
+the folder for crash dumps, which every user may write, and the helper services inside
+apps. Each deny names the same operation as the rule it takes back: a broad
+``file-write*`` does not win over a narrow ``file-write-create``."""
+
 
 def _quoted(path: str) -> str:
     """Write a path so that it cannot sneak a rule of its own into the profile."""
@@ -65,7 +73,7 @@ def profile(
     return f"""(version 1)
 (deny default)
 (import "system.sb")
-(allow process-fork)
+{_TIGHTER}(allow process-fork)
 (allow process-exec* (literal {program}))
 (allow sysctl-read)
 (allow file-read-metadata)
@@ -133,7 +141,7 @@ def code_profile(
     return f"""(version 1)
 (deny default)
 (import "system.sb")
-(allow process-fork)
+{_TIGHTER}(allow process-fork)
 (allow signal (target same-sandbox))
 (allow sysctl-read)
 (allow ipc-posix-sem)
