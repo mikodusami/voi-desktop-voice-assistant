@@ -23,54 +23,48 @@ struct AskView: View {
     var body: some View {
         let ink = Ink.of(scheme)
         WindowShell(width: 540, ink: ink, glow: ink.amber) {
-            VStack(alignment: .leading, spacing: 0) {
-                LinearGradient(colors: [ink.amber, ink.accent], startPoint: .leading, endPoint: .trailing)
-                    .frame(height: 3)
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(ink.amber.opacity(0.16))
-                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ink.amber.opacity(0.4), lineWidth: 0.75))
-                                .frame(width: 30, height: 30)
-                            Image(systemName: "hand.raised.fill")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(ink.amber)
-                        }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Eyebrow(text: "Permission Check · Click Only", ink: ink)
-                            Text("Voi asks before acting").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
-                        }
-                        Spacer()
-                        StatusPill(label: "Once", color: ink.amber, dot: false)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 11) {
+                    ZStack {
+                        Circle()
+                            .fill(ink.amber.opacity(ink.isDark ? 0.16 : 0.12))
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(ink.amber)
                     }
-                    Text(verbatim: model.title)
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(ink.primary)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Group {
-                        if forPicture {
-                            detailText(ink)
-                        } else {
-                            ScrollView { detailText(ink) }.frame(maxHeight: 280)
-                        }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Eyebrow(text: "Permission Check · Click Only", ink: ink)
+                        Text("Voi asks before acting").font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.primary)
                     }
-                    .padding(13)
-                    .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(ink.well))
-                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ink.line, lineWidth: 1))
-                    HStack(spacing: 10) {
-                        button("Allow once", strong: true, ink) { answer(true) }
-                        button("Don't allow", strong: false, ink) { answer(false) }
-                        Spacer()
-                        Text("AUTO-DENIES IN 60S")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .tracking(0.8)
-                            .foregroundStyle(ink.secondary)
+                    Spacer()
+                    StatusPill(label: "Once", color: ink.amber, dot: false)
+                }
+                Text(verbatim: model.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(ink.primary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if forPicture {
+                        detailText(ink)
+                    } else {
+                        ScrollView { detailText(ink) }.frame(maxHeight: 280)
                     }
                 }
-                .padding(18)
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ink.well))
+                HStack(spacing: 10) {
+                    button("Allow once", strong: true, ink) { answer(true) }
+                    button("Don't allow", strong: false, ink) { answer(false) }
+                    Spacer()
+                    Text("AUTO-DENIES IN 60S")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundStyle(ink.secondary)
+                }
             }
+            .padding(22)
         }
     }
 
@@ -87,17 +81,15 @@ struct AskView: View {
         Button(action: action) {
             Text(title).font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(strong ? Color.white : ink.primary)
-                .padding(.horizontal, 16).frame(height: 34)
+                .padding(.horizontal, 18).frame(height: 36)
                 .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    Capsule()
                         .fill(
                             strong
-                                ? AnyShapeStyle(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xD93B14)], startPoint: .top, endPoint: .bottom))
+                                ? AnyShapeStyle(LinearGradient(colors: [Ink.hex(0xFF7D45), Ink.hex(0xE04118)], startPoint: .top, endPoint: .bottom))
                                 : AnyShapeStyle(ink.card)))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(strong ? Color.white.opacity(0.24) : ink.line, lineWidth: 1))
-                .contentShape(Rectangle())
+                .shadow(color: strong ? ink.accent.opacity(0.28) : .clear, radius: 10, y: 3)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
