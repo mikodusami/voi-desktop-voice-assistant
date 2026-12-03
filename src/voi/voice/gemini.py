@@ -6,6 +6,7 @@ This is the only module that imports the Google SDK.
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -253,6 +254,12 @@ class GeminiProvider:
                 ]
             )
         ]
+
+    async def close(self) -> None:
+        """Let go of the client's connections. After this, the provider is done."""
+        with contextlib.suppress(Exception):
+            await self._client.aio.aclose()
+            self._client.close()
 
     async def connect(self, handle: str | None) -> VoiceConnection:
         """Open a session (see :class:`voi.voice.provider.VoiceProvider`)."""
