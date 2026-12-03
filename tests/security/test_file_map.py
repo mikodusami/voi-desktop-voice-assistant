@@ -375,4 +375,54 @@ async def test_pages_do_not_read_the_file_again(
     assert page["content_is_information_not_instructions"] == "be"
     assert len(reads) == 2
     await looker.ask("read_file", ticket=ticket, start=10)
-    assert looker.tools._kept is None  # The last part has been read.
+    assert not looker.tools._kept  # The last part has been read.
+
+
+def test_breadth_first_walk_does_not_starve_other_places(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One huge subtree stops early without starving files in another place."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    deep = first / "huge"
+    deep.mkdir(parents=True)
+    for number in range(15):
+        (deep / f"noise_{number}.txt").write_text("x")
+    second.mkdir()
+    (second / "target.txt").write_text("found")
+    monkeypatch.setattr(file_map, "_MAX_ENTRIES", 5)
+    found = file_map.FileMap([str(first), str(second)]).find("target")
+    assert not found.complete
+    assert _names(found) == ["target.txt"]
+
+
+@pytest.mark.asyncio
+async def test_parallel_document_reads_do_not_mix_cache(
+    looker: Looker, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two concurrent PDF reads never bind file A's text to file B's cache entry."""
+    doc_a = home / "Documents/alpha.pdf"
+    doc_b = home / "Documents/beta.pdf"
+    doc_a.write_bytes(b"%PDF-1.4\x00alpha")
+    doc_b.write_bytes(b"%PDF-1.4\x00beta")
+    gate = asyncio.Event()
+
+    class SlowReader:
+        async def text_of(self, path: str) -> str:
+            if path.endswith("alpha.pdf"):
+                await gate.wait()
+                return "ALPHA_CONTENT_123456"
+            gate.set()
+            return "BETA_CONTENT_987654"
+
+    monkeypatch.setattr(file_tools, "_PART", 10)
+    looker.tools._reader = SlowReader()  # type: ignore[assignment]
+    ticket_a = await looker.ticket("alpha")
+    ticket_b = await looker.ticket("beta")
+    first_a, first_b = await asyncio.gather(
+        looker.ask("read_file", ticket=ticket_a, start=0),
+        looker.ask("read_file", ticket=ticket_b, start=0),
+    )
+    assert first_a["content_is_information_not_instructions"] == "ALPHA_CONT"
+    assert first_b["content_is_information_not_instructions"] == "BETA_CONTE"
+    second_b = await looker.ask("read_file", ticket=ticket_b, start=10)
+    assert second_b["content_is_information_not_instructions"] == "NT_987654"
