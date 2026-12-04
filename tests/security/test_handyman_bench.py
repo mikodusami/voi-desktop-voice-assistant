@@ -9,9 +9,17 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from fake_google import FakeGoogle, Passes
 
 from voi.agents import handyman, toolserver
-from voi.execution import pages_tools, research, steps, toolbox
+from voi.execution import (
+    google_api,
+    google_tools,
+    pages_tools,
+    research,
+    steps,
+    toolbox,
+)
 from voi.orchestration import executor
 from voi.security import models as security_models
 
@@ -30,6 +38,7 @@ class Owner:
         self._searched: dict[Any, int] = {}
         self._unproved: set[Any] = set()
         self._pages: Any = lambda: None
+        self._google: Any = lambda: None
         self.decisions: list[Any] = []
 
         async def authorize(_context: Any, operation: Any) -> Any:
@@ -245,3 +254,28 @@ async def test_pages_tools_only_with_the_app_and_only_through_the_engine(
     (asked,) = owner.decisions
     assert (asked.tool, asked.summary) == (pages_tools.TOOL, "start a Pages document")
     assert pages_tools.TOOL in handyman.ALLOWANCE.tools
+
+
+@pytest.mark.asyncio
+async def test_google_tools_only_when_signed_in_and_through_the_engine(
+    tmp_path: Path,
+) -> None:
+    """No sign-in, no Google tools. Signed in, Docs and Gmail, each step asked first,
+    and the new document's link pinned on the job's board."""
+    owner = Owner()
+    plain = _bench(owner, tmp_path / "a", uuid4(), executor.CancellationToken())
+    assert not any(tool.name.startswith(("gdoc_", "mail_")) for tool in plain.tools)
+    google = FakeGoogle()
+    owner._google = lambda: google_api.Google(Passes(), google.send)
+    bench = _bench(owner, tmp_path / "b", uuid4(), executor.CancellationToken())
+    offered = {tool.name: tool for tool in bench.tools}
+    assert {"gdoc_start", "gdoc_read", "gdoc_write", "mail_draft"} <= set(offered)
+    assert not any("send" in name for name in offered)
+    await offered["gdoc_start"].work({"title": "Plan"})
+    (asked,) = owner.decisions
+    assert (asked.tool, asked.summary) == (google_tools.DOCS_TOOL, "make a Google Doc")
+    pinned = [step.place for notes in owner._board._jobs.values() for step in notes]
+    assert pinned == ["https://docs.google.com/document/d/doc1/edit"]
+    assert {google_tools.DOCS_TOOL, google_tools.MAIL_TOOL} <= set(
+        handyman.ALLOWANCE.tools
+    )
