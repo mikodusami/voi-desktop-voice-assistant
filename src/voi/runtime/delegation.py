@@ -33,6 +33,7 @@ from voi.execution import (
     changes,
     documents,
     file_map,
+    google_api,
     pages_tools,
     research,
     steps,
@@ -188,6 +189,7 @@ def make_policies(
     pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
     screen: Callable[[], worker.Screen | None] = lambda: None,
     wheel: steering.SteeringDesk | None = None,
+    google: Callable[[], google_api.Google | None] = lambda: None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -204,7 +206,8 @@ def make_policies(
     ``pages`` returns the Voi app while it runs, so that jobs can write into Pages.
     ``screen`` returns it too, so that the browser's window can go beside yours.
     ``wheel`` is where changes you make reach running Claude jobs; share it with the
-    voice tools (``delegation``).
+    voice tools (``delegation``). ``google`` returns your Google account once you have
+    signed in, for Docs and Gmail.
 
     ``ask`` returns the permission engine. The engine needs the workers' allowances
     first, and the workers need the engine, so they get a way to find it later.
@@ -278,6 +281,7 @@ def make_policies(
                 search_model=settings.research.model,
                 results=report_folder.parent / "results",
                 pages=pages,
+                google=google,
                 load_input=loader,
                 steering=wheel,
             ),
