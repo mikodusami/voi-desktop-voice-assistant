@@ -866,7 +866,7 @@ async def test_busy_times_are_asked_for_and_come_back_in_utc() -> None:
         {"busy": [[1, float("inf")]]},
         {"busy": [[True, 2]]},
         {"busy": [[1, 1e20]]},
-        {"busy": [[0, 1]] * 2001},
+        {"busy": [[0, 1]] * 1001},
     ],
 )
 async def test_unreadable_busy_times_are_refused_whole(answer: Any) -> None:
@@ -995,3 +995,43 @@ async def test_removing_an_event(answer: Any, problem: str | None) -> None:
         else:
             with pytest.raises(companion.CalendarError, match=problem):
                 await removing
+
+
+@pytest.mark.macos
+async def test_real_app_reads_busy_times() -> None:
+    """The whole way, reading only: Swift asks EventKit, Python checks the answer.
+
+    The first run makes macOS ask whether Voi may use the calendar. Without a yes, the
+    app's reason must arrive, and the test is skipped with it.
+    """
+    async with real_app() as a:
+        now = datetime.now(UTC)
+        try:
+            busy = await a.end.ask_busy(now, now + timedelta(days=7))
+        except companion.CalendarError as error:
+            pytest.skip(str(error))
+        assert all(start < end for start, end in busy)
+
+
+@pytest.mark.macos
+@pytest.mark.skipif(
+    os.environ.get("VOI_CALENDAR_WRITE_TEST") != "yes",
+    reason="writes to the real calendar; set VOI_CALENDAR_WRITE_TEST=yes to allow",
+)
+async def test_real_app_adds_and_removes_only_its_own_event() -> None:
+    """One test event in 2030 is added, seen as busy, removed, and then gone.
+
+    It goes into the real default calendar, which may sync to an account, so it runs
+    only when the developer allows it.
+    """
+    start = datetime(2030, 1, 2, 3, tzinfo=UTC)
+    end = start + timedelta(minutes=15)
+    async with real_app() as a:
+        made = await a.end.add_event("Voi test event, removed at once", start, end, "")
+        try:
+            assert (start, end) in await a.end.ask_busy(start, end)
+        finally:
+            await a.end.remove_event(made)
+        assert (start, end) not in await a.end.ask_busy(start, end)
+        with pytest.raises(companion.CalendarError, match="no longer"):
+            await a.end.remove_event(made)
