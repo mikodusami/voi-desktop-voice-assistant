@@ -25,6 +25,7 @@ from store_builders import start
 
 from voi.audio import companion as audio_companion
 from voi.audio import wake as audio_wake
+from voi.context import free_space
 from voi.ipc import companion, protocol
 from voi.memory import state_store
 from voi.runtime import wake
@@ -1035,3 +1036,199 @@ async def test_real_app_adds_and_removes_only_its_own_event() -> None:
         assert (start, end) not in await a.end.ask_busy(start, end)
         with pytest.raises(companion.CalendarError, match="no longer"):
             await a.end.remove_event(made)
+
+
+# --- The screen's layout and Pages ----------------------------------------------------
+
+
+async def test_layout_comes_back_as_rectangles() -> None:
+    """Displays and the front window become rectangles; nothing else is kept."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        found = await _calendar_answer(
+            a,
+            app,
+            "layout",
+            a.end.ask_layout(),
+            {
+                "screens": [{"x": 0, "y": 30, "width": 1920, "height": 1050}],
+                "front": {"x": 259, "y": 101, "width": 1355, "height": 941},
+                "app": "com.google.Chrome",
+                "title": "Bank - secret",
+            },
+        )
+        assert found == (
+            [free_space.Rect(0, 30, 1920, 1050)],
+            free_space.Rect(259, 101, 1355, 941),
+        )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        {"screens": []},
+        {"screens": "all"},
+        {"screens": [{"x": 0, "y": 0, "width": 0, "height": 10}]},
+        {"screens": [{"x": 0, "y": 0, "width": float("nan"), "height": 10}]},
+        {"screens": [{"x": 0, "y": 0, "width": 10}]},
+        {"screens": [{"x": True, "y": 0, "width": 10, "height": 10}]},
+        {"screens": [{"x": 0, "y": 0, "width": 10, "height": 10}] * 17},
+    ],
+)
+async def test_an_unreadable_layout_is_none(answer: Any) -> None:
+    """Without a believable layout, Voi does not know where free space is."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        found = await _calendar_answer(a, app, "layout", a.end.ask_layout(), answer)
+        assert found is None
+
+
+async def test_a_strange_front_window_counts_as_none() -> None:
+    """A front window that makes no sense is left out, the displays are kept."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        screens = [{"x": 0, "y": 0, "width": 800, "height": 600}]
+        found = await _calendar_answer(
+            a,
+            app,
+            "layout",
+            a.end.ask_layout(),
+            {"screens": screens, "front": {"x": "left"}},
+        )
+        assert found == ([free_space.Rect(0, 0, 800, 600)], None)
+
+
+async def test_layout_without_the_app_is_none() -> None:
+    """No app, no layout, and no error: placement is a nicety."""
+    async with line() as a:
+        assert await a.end.ask_layout() is None
+
+
+async def test_writing_into_pages_sends_exactly_the_text(tmp_path: Path) -> None:
+    """New document, one paragraph, a place and a save, each as asked."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        document = await _calendar_answer(
+            a, app, "pages_new", a.end.pages_new(), {"document": "D-1"}
+        )
+        assert document == "D-1"
+        await _calendar_answer(
+            a,
+            app,
+            "pages_add",
+            a.end.pages_add("D-1", 'He said "go" & left', "HelveticaNeue", 12),
+            {"paragraph": 2},
+        )
+        sent = app.last("pages_add")
+        assert (sent["document"], sent["text"], sent["font"], sent["size"]) == (
+            "D-1",
+            'He said "go" & left',
+            "HelveticaNeue",
+            12,
+        )
+        await _calendar_answer(
+            a,
+            app,
+            "pages_show",
+            a.end.pages_show("D-1", free_space.Rect(968.4, 30, 900, 1000)),
+            {"shown": True},
+        )
+        shown = app.last("pages_show")
+        assert [shown[k] for k in ("x", "y", "width", "height")] == [969, 30, 899, 1000]
+        target = tmp_path / "Summary.pages"
+        await _calendar_answer(
+            a, app, "pages_save", a.end.pages_save("D-1", target), {"saving": True}
+        )
+        assert app.last("pages_save")["path"] == str(target)
+
+
+@pytest.mark.parametrize(
+    ("kind", "answer"),
+    [
+        ("pages_new", {"document": ""}),
+        ("pages_new", {"document": 7}),
+        ("pages_new", {"document": "x" * 101}),
+        ("pages_new", {"problem": "Pages is not installed."}),
+        ("pages_add", {"paragraph": "two"}),
+        ("pages_add", {"problem": "Voi may not control Pages."}),
+        ("pages_show", {}),
+        ("pages_save", {"saving": "maybe"}),
+    ],
+)
+async def test_pages_problems_become_errors(
+    tmp_path: Path, kind: str, answer: Any
+) -> None:
+    """A refusal or a strange answer is a ``PagesError``, never a quiet success."""
+    asks = {
+        "pages_new": lambda end: end.pages_new(),
+        "pages_add": lambda end: end.pages_add("D", "x", "HelveticaNeue", 12),
+        "pages_show": lambda end: end.pages_show("D", free_space.Rect(0, 0, 9, 9)),
+        "pages_save": lambda end: end.pages_save("D", tmp_path / "a.pages"),
+    }
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        with pytest.raises(companion.PagesError):
+            await _calendar_answer(a, app, kind, asks[kind](a.end), answer)
+
+
+async def test_pages_without_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No app, or no answer: a clear error."""
+    monkeypatch.setattr(companion, "_PAGES_SECONDS", 0.2)
+    async with line() as a:
+        with pytest.raises(companion.PagesError, match="not running"):
+            await a.end.pages_new()
+        await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        with pytest.raises(companion.PagesError, match="did not answer"):
+            await a.end.pages_new()
+
+
+@pytest.mark.macos
+async def test_real_app_writes_pages_beside_you(tmp_path: Path) -> None:
+    """The whole way: the app makes, writes, places and saves a document.
+
+    Text with quotes and ampersands arrives as text. The first run makes macOS ask
+    whether Voi may control Pages; without a yes, the reason arrives and the test is
+    skipped. The document is closed again at the end.
+    """
+    target = tmp_path / "Voi real test.pages"
+    async with real_app() as a:
+        try:
+            document = await a.end.pages_new()
+        except companion.PagesError as error:
+            pytest.skip(str(error))
+        try:
+            await a.end.pages_add(document, "Heading", "HelveticaNeue-Bold", 24)
+            await a.end.pages_add(document, 'Said "go" & went', "HelveticaNeue", 12)
+            layout = await a.end.ask_layout()
+            assert layout is not None
+            spot = free_space.place(
+                layout[0],
+                layout[1],
+                free_space.Size(700, 900),
+                free_space.Size(480, 400),
+            )
+            await a.end.pages_show(document, spot.frame)
+            await a.end.pages_save(document, target)
+            deadline = time.monotonic() + 10
+            while not target.exists() and time.monotonic() < deadline:  # noqa: ASYNC110
+                await asyncio.sleep(0.1)
+            assert target.exists()
+        finally:
+            await asyncio.to_thread(
+                subprocess.run,
+                [
+                    "/usr/bin/osascript",
+                    "-e",
+                    'tell application id "com.apple.Pages" to close (every document'
+                    ' whose name starts with "Voi real test") saving no',
+                ],
+                check=False,
+                capture_output=True,
+            )
