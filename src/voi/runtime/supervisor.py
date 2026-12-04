@@ -346,6 +346,7 @@ class ProcessSupervisor:
         on_output: Callable[[bytes], None] = lambda _chunk: None,
         pass_fds: Sequence[int] = (),
         private_roots: Sequence[str] = (),
+        stdin: int | None = None,
     ) -> ProcessOutcome:
         """Run one authorised command to its end.
 
@@ -353,8 +354,15 @@ class ProcessSupervisor:
         this. ``private_roots`` lists any extra exclusive temporary folders
         (such as a job's sandbox room) that only this run may use, never a
         user's real project folder.
+
+        ``stdin`` is the reading end of a pipe that the program gets as its input,
+        instead of nothing. Like ``pass_fds``, it is handed over: Voi's copy is closed
+        once the program has it, also if the start fails. The caller keeps the writing
+        end, and closing that ends the program's input. Stopping works as for any
+        program; an open input keeps nothing alive.
         """
-        with _handed_over(pass_fds) as let_go:
+        handed = (*pass_fds, *(() if stdin is None else (stdin,)))
+        with _handed_over(handed) as let_go:
             return await self._start(
                 template,
                 workspace,
@@ -365,6 +373,7 @@ class ProcessSupervisor:
                 pass_fds,
                 private_roots,
                 let_go,
+                stdin,
             )
 
     async def _start(
@@ -378,6 +387,7 @@ class ProcessSupervisor:
         pass_fds: Sequence[int],
         private_roots: Sequence[str],
         let_go: Callable[[], None],
+        stdin: int | None = None,
     ) -> ProcessOutcome:
         """Check, start and supervise. See ``run``."""
         _check_executable(template.executable)
@@ -408,7 +418,7 @@ class ProcessSupervisor:
                             **(environment or {}),
                             VOI_RUN_ID: run_id,
                         },
-                        stdin=asyncio.subprocess.DEVNULL,
+                        stdin=asyncio.subprocess.DEVNULL if stdin is None else stdin,
                         stdout=out.write_end,
                         stderr=err.write_end,
                         start_new_session=True,
