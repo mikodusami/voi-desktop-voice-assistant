@@ -15,8 +15,10 @@ from pydantic import SecretStr
 __all__ = [
     "CREDENTIAL_NAMES",
     "KEYCHAIN_SERVICE",
+    "OPTIONAL_NAMES",
     "CredentialError",
     "read_credential",
+    "save_credential",
 ]
 
 KEYCHAIN_SERVICE: Final[str] = "Voi"
@@ -24,6 +26,10 @@ KEYCHAIN_SERVICE: Final[str] = "Voi"
 
 CREDENTIAL_NAMES: Final[tuple[str, ...]] = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY")
 """Credentials Voi uses. Each is a Keychain account name."""
+
+OPTIONAL_NAMES: Final[tuple[str, ...]] = ("GOOGLE_OAUTH_CLIENT", "GOOGLE_REFRESH_TOKEN")
+"""Credentials for features you may never switch on, such as Google Docs and Gmail.
+``voi doctor`` does not ask for them."""
 
 
 class CredentialError(Exception):
@@ -44,7 +50,7 @@ def read_credential(
 
     :side effects: Runs ``/usr/bin/security`` once. macOS may ask the user.
     """
-    if name not in CREDENTIAL_NAMES:
+    if name not in (*CREDENTIAL_NAMES, *OPTIONAL_NAMES):
         raise CredentialError("unknown credential")
     try:
         completed = runner(
@@ -72,3 +78,48 @@ def read_credential(
     if completed.returncode != 0 or not value:
         raise CredentialError(f"{name} is not in the Keychain; run: voi doctor")
     return SecretStr(value)
+
+
+def save_credential(
+    name: str,
+    value: SecretStr,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> None:
+    """Store an optional credential in the Keychain, replacing an older one.
+
+    The value goes to ``security`` through its input, never as an argument, because
+    other programs on this Mac can read a program's arguments. Raises
+    ``CredentialError`` if the name is not an optional one or the Keychain refuses.
+    """
+    if name not in OPTIONAL_NAMES:
+        raise CredentialError("unknown credential")
+    secret = value.get_secret_value()
+    if not secret or "\n" in secret:
+        raise CredentialError(f"{name} must be one line")
+    try:
+        completed = runner(
+            [
+                "/usr/bin/security",
+                "add-generic-password",
+                "-U",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                name,
+                "-w",
+            ],
+            shell=False,
+            # Asked for twice: once, and once more to confirm.
+            input=f"{secret}\n{secret}\n".encode(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin"},
+            timeout=60,
+            check=False,
+            close_fds=True,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise CredentialError(f"the Keychain could not store {name}") from None
+    if completed.returncode != 0:
+        raise CredentialError(f"the Keychain refused to store {name}")
