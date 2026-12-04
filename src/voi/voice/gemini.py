@@ -17,21 +17,7 @@ from google.genai import types
 from google.genai.live import AsyncSession
 from pydantic import SecretStr
 
-from voi.voice.provider import (
-    AudioOut,
-    GoingAway,
-    InputText,
-    Interrupted,
-    OutputText,
-    ProviderError,
-    ResumptionHandle,
-    TokensUsed,
-    ToolCall,
-    ToolCallCancelled,
-    TurnComplete,
-    VoiceConnection,
-    VoiceEvent,
-)
+from voi.voice import provider
 
 __all__ = ["GeminiConnection", "GeminiProvider", "ToolDeclaration", "translate"]
 
@@ -56,7 +42,7 @@ _REFUSALS: Final[tuple[tuple[tuple[str, ...], str], ...]] = (
 """Errors that reconnecting cannot fix, recognised by words in their text."""
 
 
-def _safe_error(error: Exception) -> ProviderError:
+def _safe_error(error: Exception) -> provider.ProviderError:
     """Translate any SDK or network error into one that is safe to show.
 
     :param error: The original error, whose text may contain request details.
@@ -68,11 +54,11 @@ def _safe_error(error: Exception) -> ProviderError:
     text = "" if isinstance(error, OSError) else str(error).lower()
     for words, message in _REFUSALS:
         if any(word in text for word in words):
-            return ProviderError(message, retryable=False)
-    return ProviderError("the connection to Gemini failed", retryable=True)
+            return provider.ProviderError(message, retryable=False)
+    return provider.ProviderError("the connection to Gemini failed", retryable=True)
 
 
-def translate(message: types.LiveServerMessage) -> Iterator[VoiceEvent]:
+def translate(message: types.LiveServerMessage) -> Iterator[provider.VoiceEvent]:
     """Yield every event in one server message, which may hold several.
 
     An interruption comes before any audio, so that audio in the same message
@@ -83,34 +69,36 @@ def translate(message: types.LiveServerMessage) -> Iterator[VoiceEvent]:
     """
     update = message.session_resumption_update
     if update is not None:
-        yield ResumptionHandle(update.new_handle if update.resumable else None)
+        yield provider.ResumptionHandle(update.new_handle if update.resumable else None)
     if message.go_away is not None:
-        yield GoingAway()
+        yield provider.GoingAway()
     content = message.server_content
     if content is not None:
         if content.interrupted:
-            yield Interrupted()
+            yield provider.Interrupted()
         if content.input_transcription and content.input_transcription.text:
-            yield InputText(content.input_transcription.text)
+            yield provider.InputText(content.input_transcription.text)
         if content.output_transcription and content.output_transcription.text:
-            yield OutputText(content.output_transcription.text)
+            yield provider.OutputText(content.output_transcription.text)
         for part in (content.model_turn.parts if content.model_turn else None) or ():
             blob = part.inline_data
             if blob and blob.data and (blob.mime_type or "").startswith("audio/pcm"):
-                yield AudioOut(blob.data)
+                yield provider.AudioOut(blob.data)
     if message.tool_call_cancellation is not None:
-        yield ToolCallCancelled(tuple(message.tool_call_cancellation.ids or ()))
+        yield provider.ToolCallCancelled(
+            tuple(message.tool_call_cancellation.ids or ())
+        )
     if message.tool_call is not None:
         for call in message.tool_call.function_calls or ():
             if call.id and call.name:
-                yield ToolCall(call.id, call.name, call.args or {})
+                yield provider.ToolCall(call.id, call.name, call.args or {})
     if message.usage_metadata is not None:
         yield _tokens(message.usage_metadata)
     if content is not None and content.turn_complete:
-        yield TurnComplete()
+        yield provider.TurnComplete()
 
 
-def _tokens(usage: types.UsageMetadata) -> TokensUsed:
+def _tokens(usage: types.UsageMetadata) -> provider.TokensUsed:
     """Sort Google's token counts by kind, because the kinds have different prices.
 
     Without details, what went in counts as audio and what came out too. That is the
@@ -129,7 +117,7 @@ def _tokens(usage: types.UsageMetadata) -> TokensUsed:
     text_in, image_in = count(read, "TEXT"), count(read, "IMAGE")
     text_out = count(wrote, "TEXT")
     extra = (usage.tool_use_prompt_token_count or 0, usage.thoughts_token_count or 0)
-    return TokensUsed(
+    return provider.TokensUsed(
         text_in=text_in + extra[0],
         image_in=image_in,
         audio_in=max(0, (usage.prompt_token_count or 0) - text_in - image_in),
@@ -190,7 +178,7 @@ class GeminiConnection:
             raise _safe_error(error) from None
 
     async def send_tool_response(
-        self, call: ToolCall, response: Mapping[str, Any]
+        self, call: provider.ToolCall, response: Mapping[str, Any]
     ) -> None:
         """Answer a tool call."""
         try:
@@ -202,7 +190,7 @@ class GeminiConnection:
         except Exception as error:
             raise _safe_error(error) from None
 
-    async def events(self) -> AsyncIterator[VoiceEvent]:
+    async def events(self) -> AsyncIterator[provider.VoiceEvent]:
         """Yield events from every turn until the connection ends.
 
         The SDK's ``receive`` covers one turn only. One that yields nothing
@@ -271,7 +259,7 @@ class GeminiProvider:
             await self._client.aio.aclose()
             self._client.close()
 
-    async def connect(self, handle: str | None) -> VoiceConnection:
+    async def connect(self, handle: str | None) -> provider.VoiceConnection:
         """Open a session (see :class:`voi.voice.provider.VoiceProvider`)."""
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
