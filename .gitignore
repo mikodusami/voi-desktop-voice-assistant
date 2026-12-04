@@ -19,3 +19,8 @@ workspaces/
 recordings/
 screenshots/
 macos/build/
+# Google sign-in keys and passes: each person makes their own (docs/GOOGLE-SETUP.md)
+client_secret*.json
+google_credentials*.json
+token*.json
+credentials.json
