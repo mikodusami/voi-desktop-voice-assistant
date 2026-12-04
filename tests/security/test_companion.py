@@ -1217,27 +1217,28 @@ async def test_pages_without_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
             await a.end.pages_new()
 
 
+def _front() -> int:
+    """Ask macOS which app is in front, by its process number."""
+    asn = subprocess.run(
+        ["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    said = subprocess.run(  # noqa: S603 (a fixed program; the name is from macOS)
+        ["/usr/bin/lsappinfo", "info", "-only", "pid", asn],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return int(said.strip().rpartition("=")[2])
+
+
 @pytest.mark.macos
 async def test_real_app_names_the_process_in_front() -> None:
     """The number the app gives is the one macOS itself names as in front."""
 
-    def front() -> int:
-        """Ask macOS which app is in front, by its process number."""
-        asn = subprocess.run(
-            ["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        said = subprocess.run(  # noqa: S603 (a fixed program; the name is from macOS)
-            ["/usr/bin/lsappinfo", "info", "-only", "pid", asn],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        return int(said.strip().rpartition("=")[2])
-
     async with real_app() as a:
-        before = await asyncio.to_thread(front)
+        before = await asyncio.to_thread(_front)
         number = await a.end.front_process()
-        after = await asyncio.to_thread(front)
+        after = await asyncio.to_thread(_front)
     assert number in {before, after}
 
 
@@ -1250,7 +1251,9 @@ async def test_real_app_writes_pages_beside_you(tmp_path: Path) -> None:
     skipped. The document is closed again at the end.
     """
     target = tmp_path / "Voi real test.pages"
+    fronts: list[int] = []
     async with real_app() as a:
+        fronts.append(await asyncio.to_thread(_front))
         try:
             document = await a.end.pages_new()
         except companion.PagesError as error:
@@ -1272,6 +1275,9 @@ async def test_real_app_writes_pages_beside_you(tmp_path: Path) -> None:
             while not target.exists() and time.monotonic() < deadline:  # noqa: ASYNC110
                 await asyncio.sleep(0.1)
             assert target.exists()
+            fronts.append(await asyncio.to_thread(_front))
+            # You keep the front the whole time: Pages never takes focus (F8).
+            assert fronts[0] == fronts[-1]
         finally:
             await asyncio.to_thread(
                 subprocess.run,
