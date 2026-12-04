@@ -14,7 +14,7 @@ from fake_voice import eventually
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import claude, editor
+from voi.agents import claude, editor, steering
 from voi.conversation import tools
 from voi.core import models
 from voi.execution import changes, file_map, research, suite
@@ -52,6 +52,7 @@ async def window(
     worker: FakeExecutor,
     places: file_map.FileMap | None = None,
     usual: str | None = "/project",
+    wheel: steering.SteeringDesk | None = None,
 ) -> AsyncIterator[Window]:
     """Open the window, and close it properly afterwards."""
     policies = _policies(worker)
@@ -65,6 +66,7 @@ async def window(
         policies,
         places or file_map.FileMap(["/project"]),
         usual,
+        wheel=wheel,
     ) as made:
         yield Window(store, made)
 
@@ -111,6 +113,117 @@ async def test_cancel_and_change(store: state_store.StateStore) -> None:
         again = await w.ask("cancel_task", task_id=first["task_id"])
         assert again["accepted"] is False
         assert "already cancelled" in again["reason"]
+
+
+class Listening:
+    """A Claude job's open input, as the Claude executor would make it."""
+
+    def __init__(self) -> None:
+        """A pipe; nothing taken in yet."""
+        self.reading, writing = os.pipe()
+        self.heard = 0
+        self.channel = steering.Channel(writing, lambda: self.heard)
+
+    def close(self) -> None:
+        """Claude Code is gone."""
+        os.close(self.reading)
+
+
+@pytest.mark.asyncio
+async def test_a_running_job_that_listens_is_changed_without_a_restart(
+    store: state_store.StateStore,
+) -> None:
+    """The change goes in at once and the job keeps going. check_task says whether it
+    was used."""
+    worker = FakeExecutor()
+    wheel = steering.SteeringDesk()
+    claude_input = Listening()
+    async with window(store, worker, wheel=wheel) as w:
+        job = await w.ask("delegate_to_claude", title="work", objective="Compare")
+        await w.reach(job["task_id"], "running")
+        with wheel.listening(UUID(job["task_id"]), claude_input.channel):
+            changed = await w.ask(
+                "change_task", task_id=job["task_id"], instruction="Skip Amazon"
+            )
+            assert changed == {
+                "accepted": True,
+                "task_id": job["task_id"],
+                "status": "running",
+                "delivered": "while it runs",
+            }
+            running = await w.ask("check_task", task_id=job["task_id"])
+            assert running["changes_while_running"] == [
+                {"said": "Skip Amazon", "used": "not yet"}
+            ]
+            claude_input.heard = 1
+        worker.release("work")
+        done = await w.reach(job["task_id"], "completed")
+        assert done["changes_while_running"] == [{"said": "Skip Amazon", "used": "yes"}]
+        assert len(worker.started) == 1
+        (task,) = await store.list_tasks()
+        assert (task.revision, task.constraints) == (1, ())
+    claude_input.close()
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_does_not_listen_is_restarted_as_before(
+    store: state_store.StateStore,
+) -> None:
+    """With nobody listening, a change stops the job and starts it again with it."""
+    worker = FakeExecutor()
+    async with window(store, worker, wheel=steering.SteeringDesk()) as w:
+        job = await w.ask("delegate_to_claude", title="work", objective="Compare")
+        await w.reach(job["task_id"], "running")
+        changed = await w.ask(
+            "change_task", task_id=job["task_id"], instruction="Skip Amazon"
+        )
+        assert "delivered" not in changed
+        await eventually(lambda: len(worker.started) == 2)
+        assert worker.started[1].constraints == ("Skip Amazon",)
+        assert "changes_while_running" not in await w.ask(
+            "check_task", task_id=job["task_id"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_change_too_long_to_steer_is_a_restart(
+    store: state_store.StateStore,
+) -> None:
+    """A long correction is more than a steer: it restarts the job with its words."""
+    worker = FakeExecutor()
+    wheel = steering.SteeringDesk()
+    claude_input = Listening()
+    long_words = "Only the last two years. " * 30
+    async with window(store, worker, wheel=wheel) as w:
+        job = await w.ask("delegate_to_claude", title="work", objective="Compare")
+        await w.reach(job["task_id"], "running")
+        with wheel.listening(UUID(job["task_id"]), claude_input.channel):
+            changed = await w.ask(
+                "change_task", task_id=job["task_id"], instruction=long_words
+            )
+        assert "delivered" not in changed
+        assert changed["accepted"]
+    claude_input.close()
+
+
+@pytest.mark.asyncio
+async def test_a_queued_job_is_changed_the_old_way(
+    store: state_store.StateStore,
+) -> None:
+    """Only a running job can listen; a queued one simply gets the change."""
+    worker = FakeExecutor()
+    wheel = steering.SteeringDesk()
+    async with window(store, worker, wheel=wheel) as w:
+        jobs = [
+            await w.ask("delegate_to_claude", title=f"work {n}", objective="x")
+            for n in range(4)
+        ]
+        last = jobs[-1]["task_id"]
+        await eventually(lambda: len(worker.running) == 3)
+        assert (await w.ask("check_task", task_id=last))["status"] == "queued"
+        changed = await w.ask("change_task", task_id=last, instruction="Skip it")
+        assert "delivered" not in changed
+        assert changed["accepted"]
 
 
 @pytest.mark.asyncio
