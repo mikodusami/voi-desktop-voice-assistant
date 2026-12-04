@@ -113,11 +113,12 @@ def doctor() -> None:
 @app.command("google-sign-in")
 def google_sign_in(
     key_file: Annotated[
-        Path,
+        Path | None,
         typer.Argument(
-            help='The JSON file of your Google Cloud "Desktop app" sign-in key.'
+            help='The JSON file of your own Google Cloud "Desktop app" sign-in key.'
+            " Default: ~/.config/voi/google_credentials.json"
         ),
-    ],
+    ] = None,
 ) -> None:
     """Sign in to Google once, for Google Docs and Gmail drafts.
 
@@ -126,17 +127,24 @@ def google_sign_in(
     Your browser opens Google's page, where you allow three things: files Voi makes in
     your Drive, reading mail, and making drafts. Voi never sends mail. The key and the
     long-lived pass go to the Keychain; nothing is written anywhere else.
+
+    Voi ships with no Google project of its own. Everyone makes their own, so nobody
+    who copies this code borrows yours (``docs/GOOGLE-SETUP.md``).
     """
     import webbrowser
 
     from voi.security import google_account
 
+    key_file = key_file or Path.home() / ".config" / "voi" / "google_credentials.json"
     try:
         client = google_account.OAuthClient.from_json(
-            key_file.read_text(encoding="utf-8")
+            key_file.expanduser().read_text(encoding="utf-8")
         )
     except OSError:
-        typer.echo("That file cannot be read.")
+        typer.echo(
+            f"No sign-in key can be read at {key_file}. Voi has no Google project of"
+            " its own: make yours as docs/GOOGLE-SETUP.md explains."
+        )
         raise typer.Exit(code=1) from None
     except google_account.GoogleSignInError as error:
         typer.echo(str(error))
