@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, Field, model_validator
 
-from voi.core.models import Record, Title, UtcDatetime
+from voi.core import models
 
 __all__ = [
     "Allowance",
@@ -58,7 +58,7 @@ AbsolutePath = Annotated[str, Field(max_length=4096), AfterValidator(_absolute)]
 Paths = Annotated[tuple[AbsolutePath, ...], Field(max_length=100)]
 """A bounded list of absolute paths."""
 
-Names = Annotated[tuple[Title, ...], Field(max_length=100)]
+Names = Annotated[tuple[models.Title, ...], Field(max_length=100)]
 """A bounded list of short names."""
 
 
@@ -71,7 +71,7 @@ class RiskLevel(IntEnum):
     PRIVILEGED = 4
 
 
-class GrantTemplate(Record):
+class GrantTemplate(models.Record):
     """What a new task may do. Built from local configuration by Voi.
 
     The default allows nothing.
@@ -103,7 +103,7 @@ class GrantTemplate(Record):
         return self
 
 
-class Allowance(Record):
+class Allowance(models.Record):
     """The most one kind of job ever needs, whatever the template would allow.
 
     A test run needs no server, and research needs no folder. So they do not get one.
@@ -120,13 +120,13 @@ class Grant(GrantTemplate):
 
     id: UUID
     task_id: UUID
-    created_at: UtcDatetime
-    expires_at: UtcDatetime
-    revoked_at: UtcDatetime | None = None
+    created_at: models.UtcDatetime
+    expires_at: models.UtcDatetime
+    revoked_at: models.UtcDatetime | None = None
     policy_version: int = 1
 
 
-class ExecutionContext(Record):
+class ExecutionContext(models.Record):
     """Identity of the execution asking for an operation, set by Voi."""
 
     task_id: UUID
@@ -134,7 +134,7 @@ class ExecutionContext(Record):
     revision: int
 
 
-class Operation(Record):
+class Operation(models.Record):
     """One exact action, described by the trusted tool that will perform it.
 
     :ivar risk: Classified from the actual arguments, not only the tool.
@@ -144,9 +144,9 @@ class Operation(Record):
     :ivar summary: A short description for the user, without secrets.
     """
 
-    tool: Title
+    tool: models.Title
     risk: RiskLevel
-    summary: Title
+    summary: models.Title
     reads: Paths = ()
     writes: Paths = ()
     domains: Names = ()
@@ -184,7 +184,7 @@ class Approval(StrEnum):
     STANDING = "standing"
 
 
-class Confirmation(Record):
+class Confirmation(models.Record):
     """A request for the user to approve one exact operation, once.
 
     :ivar required_channel: ``TERMINAL`` refuses a spoken answer.
@@ -195,14 +195,14 @@ class Confirmation(Record):
     id: UUID
     task_id: UUID
     operation_hash: str
-    summary: Title
+    summary: models.Title
     risk: RiskLevel
     required_channel: Channel
-    created_at: UtcDatetime
-    expires_at: UtcDatetime
+    created_at: models.UtcDatetime
+    expires_at: models.UtcDatetime
     approved: bool | None = None
-    answered_at: UtcDatetime | None = None
-    consumed_at: UtcDatetime | None = None
+    answered_at: models.UtcDatetime | None = None
+    consumed_at: models.UtcDatetime | None = None
 
 
 class Decision(StrEnum):
@@ -213,7 +213,7 @@ class Decision(StrEnum):
     CONFIRM = "confirm"
 
 
-class Authorization(Record):
+class Authorization(models.Record):
     """The answer for one operation. It is not a reusable permission."""
 
     decision: Decision
