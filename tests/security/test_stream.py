@@ -138,3 +138,72 @@ def test_the_board_forgets_old_things() -> None:
         board.note(UUID(int=number), "run")
     assert (board.of(first), board.count(first)) == ((), 0)
     assert len(board._counts) == 50
+
+
+def _compact(event: Any) -> bytes:
+    """One line as Claude Code writes it: JSON without spaces."""
+    return json.dumps(event, separators=(",", ":")).encode() + b"\n"
+
+
+def _repeat(content: str) -> dict[str, Any]:
+    """A message from Voi, as Claude Code repeats it when it takes it in."""
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "isReplay": True,
+    }
+
+
+def test_messages_taken_in_are_counted() -> None:
+    """Each repeat of Voi's messages counts once; tool results do not (D-101)."""
+    reader = stream.StreamReader(lambda _kind, _place: None, "/room/work")
+    reader.feed(_compact(_repeat("Do the job in your instructions.")))
+    result = {"tool_use_id": "t", "type": "tool_result", "content": "x" * 10_000}
+    reader.feed(_compact({"type": "user", "message": {"content": [result]}}))
+    reader.feed(_compact(_repeat("The user adds, by voice: skip tests")))
+    assert reader.heard == 2
+    assert reader.final is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"type": "assistant", "message": {"content": ['"isReplay":true']}},
+        {"type": "result", "result": '"isReplay":true'},
+        {"type": "user", "message": {"content": "x"}, "isReplay": False},
+        {"type": "assistant", "isReplay": True},
+        _repeat("x" * 70_000),
+    ],
+)
+def test_nothing_else_counts_as_taken_in(line: dict[str, Any]) -> None:
+    """Text from files or Claude cannot fake a repeat, nor can an odd or huge line."""
+    reader = stream.StreamReader(lambda _kind, _place: None, "/room/work")
+    reader.feed(_compact(line))
+    reader.feed(b'{"isReplay":true, broken\n')
+    assert reader.heard == 0
+
+
+def test_the_final_answer_is_announced() -> None:
+    """The listener hears of the final answer as it arrives, before the output ends."""
+    heard: list[int] = []
+    reader = stream.StreamReader(
+        lambda _kind, _place: None, "/room/work", on_final=lambda: heard.append(1)
+    )
+    reader.feed(_compact(_use("Read", file_path="/room/work/a.py")))
+    assert heard == []
+    reader.feed(_compact(END))
+    assert heard == [1]
+
+
+def test_a_failing_listener_stops_nothing() -> None:
+    """The output is still read, and the final answer kept."""
+
+    def broken() -> None:
+        """Fall over."""
+        raise RuntimeError
+
+    reader = stream.StreamReader(
+        lambda _kind, _place: None, "/room/work", on_final=broken
+    )
+    reader.feed(_compact(END))
+    assert reader.final is not None
