@@ -110,6 +110,51 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
 
+@app.command("google-sign-in")
+def google_sign_in(
+    key_file: Annotated[
+        Path,
+        typer.Argument(
+            help='The JSON file of your Google Cloud "Desktop app" sign-in key.'
+        ),
+    ],
+) -> None:
+    """Sign in to Google once, for Google Docs and Gmail drafts.
+
+    \f
+
+    Your browser opens Google's page, where you allow three things: files Voi makes in
+    your Drive, reading mail, and making drafts. Voi never sends mail. The key and the
+    long-lived pass go to the Keychain; nothing is written anywhere else.
+    """
+    import webbrowser
+
+    from voi.security import google_account
+
+    try:
+        client = google_account.OAuthClient.from_json(
+            key_file.read_text(encoding="utf-8")
+        )
+    except OSError:
+        typer.echo("That file cannot be read.")
+        raise typer.Exit(code=1) from None
+    except google_account.GoogleSignInError as error:
+        typer.echo(str(error))
+        raise typer.Exit(code=1) from None
+    typer.echo("Your browser opens Google's sign-in page. Allow all three permissions.")
+    try:
+        refresh = asyncio.run(google_account.sign_in(client, webbrowser.open))
+        credentials.save_credential("GOOGLE_OAUTH_CLIENT", client.as_secret())
+        credentials.save_credential("GOOGLE_REFRESH_TOKEN", refresh)
+    except (google_account.GoogleSignInError, credentials.CredentialError) as error:
+        typer.echo(f"FAILED: {error}")
+        raise typer.Exit(code=1) from None
+    typer.echo(
+        "Signed in. Jobs can now write in Google Docs and make Gmail drafts. In"
+        " Google's Testing mode, sign in again after seven days."
+    )
+
+
 @app.command()
 def version() -> None:
     """Show the installed Voi version.
@@ -543,7 +588,14 @@ def start(
     from voi.context import screen
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
-    from voi.execution import bookings, documents, file_map, steps, suite
+    from voi.execution import (
+        bookings,
+        documents,
+        file_map,
+        google_api,
+        steps,
+        suite,
+    )
     from voi.ipc import companion, control, sockets
     from voi.memory import notices
     from voi.notifications import announcer
@@ -551,6 +603,7 @@ def start(
     from voi.runtime import asking, commands, delegation, supervisor, switchboard
     from voi.runtime import foreground as runtime_foreground
     from voi.runtime import wake as runtime_wake
+    from voi.security import google_account
     from voi.voice import gemini
     from voi.voice import session as voice_session
 
@@ -616,6 +669,17 @@ def start(
             """Return the Voi app while it is connected."""
             return app_line[0] if app_line and app_line[0].is_connected else None
 
+        google_line: list[google_api.Google] = []
+
+        def the_google() -> google_api.Google | None:
+            """Your Google account once you have signed in, looked up at each job until
+            then. The Keychain is read only here."""
+            if not google_line:
+                tokens = google_account.load()
+                if tokens is not None:
+                    google_line.append(google_api.Google(tokens))
+            return google_line[0] if google_line else None
+
         # Changes you make reach running jobs here, never while STOP is on.
         wheel = steering.SteeringDesk(lambda: keeper[0].emergency_engaged())
 
@@ -637,6 +701,7 @@ def start(
             pages=the_app,
             screen=the_app,
             wheel=wheel,
+            google=the_google,
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
