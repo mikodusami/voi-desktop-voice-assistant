@@ -1,9 +1,13 @@
 """Claude at a browser that is not yours, while you keep yours.
 
-1. A room without any folder, and a Chrome with its own profile and no window. 2. The
-gate, with the job's sites on its list. 3. Claude gets the page tools and nothing else.
-Every page it opens is asked about at the
-   permission engine, and every step with consequences is asked about at your screen.
+1. A room without any folder, and a Chrome with its own profile. While the Voi app
+   runs, its window opens in free space beside yours without taking focus, or behind
+   yours if there is no room; otherwise it has no window. While you work in that
+   window, the job waits.
+2. The gate, with the job's sites on its list.
+3. Claude gets the page tools and nothing else. Every page it opens is asked about at
+   the permission engine, and every step with consequences is asked about at your
+   screen.
 4. The report ends with the pages that were really opened, written by Voi.
 
 Requirements: R09, R12, R13, R18, R20; properties P14 and P16.
@@ -12,11 +16,12 @@ Requirements: R09, R12, R13, R18, R20; properties P14 and P16.
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from voi import config
 from voi.agents import claude, gatekeeper, toolserver, workspace
 from voi.browser import by_hand, chrome, gate, pages
+from voi.context import free_space
 from voi.core import models
 from voi.execution import reports
 from voi.memory import ledger
@@ -24,10 +29,15 @@ from voi.orchestration import executor
 from voi.runtime import asking
 from voi.security import models as security_models
 
-__all__ = ["ALLOWANCE", "EXECUTOR_ID", "BrowserWorker"]
+__all__ = ["ALLOWANCE", "EXECUTOR_ID", "SMALLEST", "WANTED", "BrowserWorker", "Screen"]
 
 EXECUTOR_ID: Final[str] = "browser"
 """The name tasks use to ask for this executor."""
+
+WANTED: Final[free_space.Size] = free_space.Size(960, 1100)
+"""The size of Voi's window, if there is room: wide enough for most sites' full view."""
+SMALLEST: Final[free_space.Size] = free_space.Size(640, 480)
+"""Below this, a page is no pleasure to watch, so the window goes behind yours."""
 
 _LOOK: Final[str] = "browser.look"
 _ACT: Final[str] = "browser.act"
@@ -61,6 +71,34 @@ come from. Claim only what you saw on the pages or what a tool confirmed.
 """
 
 
+class Screen(Protocol):
+    """What the Swift app tells about the screen. In real life, ``ipc.companion``."""
+
+    async def ask_layout(
+        self,
+    ) -> tuple[list[free_space.Rect], free_space.Rect | None] | None:
+        """Displays and the front window, or ``None``."""
+        ...
+
+    async def front_process(self) -> int | None:
+        """The process number of the app in front, or ``None``."""
+        ...
+
+
+async def where_to(screen: Screen | None) -> free_space.Placement | None:
+    """Return where Voi's window goes, or ``None`` for no window at all.
+
+    Without the app, or when it cannot measure the screen, the browser stays invisible,
+    as it always was.
+    """
+    if screen is None:
+        return None
+    layout = await screen.ask_layout()
+    if layout is None:
+        return None
+    return free_space.place(layout[0], layout[1], WANTED, SMALLEST)
+
+
 class BrowserWorker(claude.ClaudeExecutor):
     """Runs browser jobs. The room and the doorman come from ``ClaudeExecutor``."""
 
@@ -78,6 +116,7 @@ class BrowserWorker(claude.ClaudeExecutor):
         helpers: Mapping[str, Sequence[str]] | None = None,
         make_gate: Callable[..., gate.Gate] = gate.Gate,
         extra: Sequence[str] = (),
+        screen: Callable[[], Screen | None] = lambda: None,
         **options: Any,
     ) -> None:
         """Take the same parts as a reading Claude, and some more.
@@ -87,6 +126,7 @@ class BrowserWorker(claude.ClaudeExecutor):
         - ``warned``: sites whose terms are known to forbid automation.
         - ``helpers``: hosts that certain sites cannot work without.
         - ``make_gate`` and ``extra``: replaced in tests.
+        - ``screen``: the Voi app while it runs, to show the window beside yours.
         """
         super().__init__(*parts, **options)
         self._desk = desk
@@ -95,6 +135,7 @@ class BrowserWorker(claude.ClaudeExecutor):
         self._helpers = helpers or {}
         self._make_gate = make_gate
         self._extra = extra
+        self._screen = screen
 
     async def execute(
         self,
@@ -219,20 +260,39 @@ class BrowserWorker(claude.ClaudeExecutor):
                 context, operation, f"{task.title[:80]}: a step on {host}", words
             )
 
+        screen = self._screen()
+        spot = await where_to(screen)
+        if spot is not None:
+            side = "behind" if spot.where is free_space.Where.BEHIND else "beside"
+            self._board.note(task.id, "open", f"Voi's window, {side} yours")
+        mine: list[int | None] = [None]
+
+        async def yours() -> bool:
+            """Whether you are working in Voi's window right now."""
+            return (
+                screen is not None
+                and mine[0] is not None
+                and await screen.front_process() == mine[0]
+            )
+
         async with self._make_gate(task.sites, self._helpers) as door:
             seat = contextlib.AsyncExitStack()
 
             async def sit_down() -> chrome.Chrome:
-                """Start a browser."""
-                return await seat.enter_async_context(
+                """Start a browser, and learn its number if it has a window."""
+                browser = await seat.enter_async_context(
                     chrome.window(
                         self._processes,
                         context,
                         self._hands.profile,
                         door.port,
                         self._extra,
+                        shown=spot is not None,
                     )
                 )
+                if spot is not None:
+                    mine[0] = await browser.process()
+                return browser
 
             try:
                 page = pages.Pages(
@@ -240,6 +300,8 @@ class BrowserWorker(claude.ClaudeExecutor):
                     door,
                     ask,
                     lambda kind, place: self._board.note(task.id, kind, place),
+                    window=spot.frame if spot is not None else None,
+                    yours=yours if spot is not None else None,
                 )
                 async with asyncio.timeout(60):
                     await page.begin()
