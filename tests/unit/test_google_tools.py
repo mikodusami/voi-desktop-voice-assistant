@@ -18,11 +18,15 @@ class Desk:
         """Ready and allowed."""
         self.google = FakeGoogle()
         self.allowed: list[str] = []
+        self.asked: list[tuple[str, str]] = []
         self.pinned: list[str] = []
         self.refuse = False
+        self.say_no = False
         api = google_api.Google(Passes(), self.google.send)
-        self.docs = google_tools.DocsBench(api, self.allow, self.pinned.append)
-        self.mail = google_tools.MailBench(api, self.allow)
+        self.docs = google_tools.DocsBench(
+            api, self.allow, self.confirm, self.pinned.append
+        )
+        self.mail = google_tools.MailBench(api, self.allow, self.confirm)
         self.tools = {t.name: t.work for t in (*self.docs.tools, *self.mail.tools)}
 
     async def allow(self, summary: str) -> None:
@@ -30,6 +34,13 @@ class Desk:
         if self.refuse:
             raise toolserver.ToolError("Voi does not allow this: emergency stop.")
         self.allowed.append(summary)
+
+    async def confirm(self, summary: str, title: str, detail: str) -> None:
+        """Ask the engine, then "you", who may say no."""
+        await self.allow(summary)
+        self.asked.append((title, detail))
+        if self.say_no:
+            raise toolserver.ToolError("The user did not approve this.")
 
     async def call(self, name: str, **given: Any) -> str:
         """Use a tool as Claude would."""
@@ -61,6 +72,8 @@ async def test_writing_together_in_a_new_doc(desk: Desk) -> None:
         "Evening, 90",
     ]
     assert desk.allowed[0] == "make a Google Doc"
+    [(_title, detail)] = desk.asked
+    assert "'Trip plan'" in detail
 
 
 async def test_one_doc_per_job_and_none_before_it_starts(desk: Desk) -> None:
@@ -89,6 +102,11 @@ async def test_inbox_to_drafts(desk: Desk) -> None:
         reply_to="m1",
     )
     assert "not sent" in said
+    [(title, detail)] = desk.asked
+    assert title == "Save a Gmail draft?"
+    assert "Reply to 'Dinner?'" in detail
+    assert "To: ana@example.com" in detail
+    assert "Friday works." in detail
     assert desk.google.drafts[0]["threadId"] == "t-m1"
     assert not any("send" in name for name in desk.tools if name != "mail_search")
 
@@ -130,3 +148,30 @@ async def test_google_problems_reach_claude(desk: Desk) -> None:
     desk.google.refuse_next = [403]
     with pytest.raises(toolserver.ToolError, match="may not"):
         await desk.call("gdoc_start", title="A")
+
+
+async def test_writing_into_your_account_needs_your_yes(desk: Desk) -> None:
+    """Without a click, no document and no draft is made; reading needs no click."""
+    desk.say_no = True
+    desk.google.add_mail("m1", "ana@example.com", "Dinner?", "Friday?")
+    with pytest.raises(toolserver.ToolError, match="did not approve"):
+        await desk.call("gdoc_start", title="Plan")
+    with pytest.raises(toolserver.ToolError, match="did not approve"):
+        await desk.call(
+            "mail_draft", to="a@example.com", subject="Hi", body="x", reply_to=""
+        )
+    await desk.call("mail_read", id="m1")
+    assert desk.google.docs == {}
+    assert desk.google.drafts == []
+    assert len(desk.asked) == 2
+
+
+async def test_a_long_draft_is_shown_cut_and_marked(desk: Desk) -> None:
+    """The question fits the window, and says that the text goes on."""
+    body = "word " * 1_000
+    await desk.call(
+        "mail_draft", to="a@example.com", subject="Notes", body=body, reply_to=""
+    )
+    [(_title, detail)] = desk.asked
+    assert detail.endswith("[...cut]")
+    assert len(detail) < 1_500
