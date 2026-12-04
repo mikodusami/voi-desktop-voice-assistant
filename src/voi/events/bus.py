@@ -18,11 +18,11 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from typing import Final
 
-from voi.core.models import Event
+from voi.core import models
 
 __all__ = ["EventBus", "EventReader"]
 
-EventReader = Callable[[int, int], Awaitable[Sequence[Event]]]
+EventReader = Callable[[int, int], Awaitable[Sequence[models.Event]]]
 """Returns up to ``limit`` committed events after ``sequence``, in order."""
 
 _BATCH_SIZE: Final[int] = 100
@@ -47,7 +47,7 @@ class EventBus:
         for wake_up in self._wake_ups:
             wake_up.set()
 
-    async def subscribe(self, after: int) -> AsyncGenerator[Event, None]:
+    async def subscribe(self, after: int) -> AsyncGenerator[models.Event, None]:
         """Yield every committed event after ``after``, then wait for more.
 
         Close the iterator (``contextlib.aclosing``) or cancel its task to
