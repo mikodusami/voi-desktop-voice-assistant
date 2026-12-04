@@ -547,3 +547,33 @@ async def test_glancing_needs_no_path_but_respects_the_button(world: World) -> N
     assert await world.engine.may_glance("screen.context")
     await world.engine.engage_emergency()
     assert not await world.engine.may_glance("screen.context")
+
+
+@pytest.mark.asyncio
+async def test_acting_after_a_click_still_stops_at_the_button(world: World) -> None:
+    """A clicked yes for one calendar event counts only while the stop is off.
+
+    Both decisions are recorded as actions, with the tool and without any details.
+    """
+    assert await world.engine.may_act("calendar.add")
+    await world.engine.engage_emergency()
+    assert not await world.engine.may_act("calendar.add")
+    acted = [row for row in await world.audit() if row[2] == "act"]
+    assert [(row[3], row[6]) for row in acted] == [
+        ("allow", "calendar.add"),
+        ("deny", "calendar.add"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_acting_is_refused_when_recording_fails(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the decision cannot be written down, the answer is no."""
+
+    async def broken(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a full disk."""
+        raise OSError("disk full")
+
+    monkeypatch.setattr(world.engine, "_audit", broken)
+    assert not await world.engine.may_act("calendar.add")
