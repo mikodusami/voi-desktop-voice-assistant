@@ -11,7 +11,8 @@ import CoreGraphics
 /// Windows narrower or lower than this, in points, are toolbars and panels, not work.
 private let minimumSide = 200.0
 
-/// The usable area of every display, main first, and the front app's front window.
+/// The usable area of every display, main first, the front app's process number, and
+/// its front window.
 @MainActor
 func layout() -> [String: Any] {
     let mainHeight = NSScreen.screens.first?.frame.height ?? 0
@@ -19,6 +20,8 @@ func layout() -> [String: Any] {
     var answer: [String: Any] = ["screens": screens]
     guard let app = NSWorkspace.shared.frontmostApplication else { return answer }
     answer["app"] = app.bundleIdentifier ?? ""
+    // Lets Voi tell its own Chrome from yours: both have the same name and bundle.
+    answer["pid"] = Int(app.processIdentifier)
     let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
     // Front to back, so the first real window of the front app is the one in use. Small
