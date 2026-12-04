@@ -29,6 +29,16 @@ Record provider versions, actual API billing access and limits. Development cred
 - Displays, window frames and the front app are read without any permission
   (`NSScreen`, `CGWindowListCopyWindowInfo`, `NSWorkspace`). Titles are not read.
 
+**F7 correction (same day, D-101).** The check above looked only after the move. Asked
+at each step, a Chrome started directly with a window took focus at launch in six runs
+out of six, with or without the pipe, and gave it back only sometimes. What works: start
+Chrome with `--no-startup-window` (no window at all), then open the window through the
+pipe with `Target.createTarget(newWindow, background, left, top, width, height)`. It
+landed exactly in place and focus did not move, in three runs out of three, and again in
+the real tests (`tests/security/test_browser.py`, `test_browser_worker.py`), which ask
+macOS (`lsappinfo front`) which app is in front. A start position off screen is clamped
+by macOS to the top-left of the display, so it is no hiding place.
+
 **F8 Pages: PASS** (`experiments/pages/probe.py`, `unhide.swift`). Pages here is "Pages
 Creator Studio" 16.0, bundle `com.apple.Pages`.
 
