@@ -117,6 +117,7 @@ func serve(_ path: String) {
     let alreadyLocked = session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     ears.setLocked(CommandLine.arguments.contains("--locked") || (file == nil && alreadyLocked))
 
+    let calendar = CalendarDesk()
     let microphone = MicrophoneQuestion(isFile: file != nil) {
         wire.send(["type": "problem", "text": "Allow Voi in System Settings > Privacy & Security > Microphone."])
         wire.send(["type": "menu", "action": "talk", "on": false])
@@ -224,6 +225,8 @@ func serve(_ path: String) {
                         wire.send(["type": "answer", "id": id, "answer": ["problem": text]])
                     }
                 }
+            case "calendar_busy", "calendar_add", "calendar_remove":
+                calendar.handle(message) { answer in wire.send(answer) }
             case "vitals":
                 // Only when somebody asked Voi about the computer.
                 DispatchQueue.global(qos: .utility).async { wire.send(["type": "vitals", "vitals": measure()]) }
