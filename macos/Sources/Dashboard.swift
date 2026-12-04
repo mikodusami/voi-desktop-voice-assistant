@@ -1,11 +1,15 @@
 // The big screen: what the computer and Voi are doing right now.
 //
-// A wide, calm card: one big number, one smooth line, simple rows. White or dark, like the
-// Mac itself, or as chosen in the menu. You can drag it and close it, and it still never
-// takes your keyboard.
+// A calm JARVIS-inspired telemetry surface: a deep midnight-indigo navigation rail with a
+// curved cutout flowing into a pure-white (or obsidian dark) canvas, an indigo hero status
+// banner, a 240-degree spectrum CPU arc gauge with a live knob, borderless metric tiles, a
+// halftone dot-matrix CPU spline wave with a glowing live ring, paired white and royal-indigo
+// circular donut cards, and a soft ice-lavender right rail with 2x2 color-coded Microphone,
+// Conversation, Thermal and STOP tiles, a dual-layered indigo network spline chart, and
+// Voi's Jobs.
 //
-// Blue means "how much". Yellow and red mean trouble, and always come with a word, because
-// colour alone tells some people nothing.
+// Colour always travels with words for colour-blind clarity, and the microphone meter stays
+// isolated in `MicRow` + `LevelModel` so audio ticks never redraw the rest of the window.
 
 import AppKit
 import SwiftUI
@@ -40,8 +44,105 @@ struct Ink {
     static func color(of alarm: Alarm, or calm: Color) -> Color {
         switch alarm {
         case .none: calm
-        case .warning: hex(0xF7B955)
-        case .critical: hex(0xFF4557)
+        case .warning: hex(0xF59E0B)
+        case .critical: hex(0xEF4444)
+        }
+    }
+}
+
+/// Dedicated JARVIS dashboard palette: midnight-indigo rail, pure-white or obsidian canvas,
+/// soft ice-lavender right rail, and royal-indigo telemetry accents.
+struct JarvisPalette {
+    let isDark: Bool
+    let canvas: Color
+    let railTop: Color
+    let railBottom: Color
+    let railIcon: Color
+    let railActiveIcon: Color
+    let rightRail: Color
+    let tileSurface: Color
+    let elevatedCard: Color
+    let cardShadow: Color
+    let primary: Color
+    let secondary: Color
+    let track: Color
+    let hairline: Color
+    let heroTop: Color
+    let heroBottom: Color
+    let royalStart: Color
+    let royalEnd: Color
+    let periwinkle: Color
+    let mint: Color
+    let amber: Color
+    let crimson: Color
+    let cobalt: Color
+    let violet: Color
+    let tealStart: Color
+    let tealEnd: Color
+
+    static func of(_ scheme: ColorScheme) -> JarvisPalette {
+        scheme == .dark
+            ? JarvisPalette(
+                isDark: true,
+                canvas: Ink.hex(0x0D0F19),
+                railTop: Ink.hex(0x211752),
+                railBottom: Ink.hex(0x140D36),
+                railIcon: Color.white.opacity(0.62),
+                railActiveIcon: Ink.hex(0xB4B0FF),
+                rightRail: Ink.hex(0x141728),
+                tileSurface: Ink.hex(0x171B2C),
+                elevatedCard: Ink.hex(0x1B2035),
+                cardShadow: Color.black.opacity(0.34),
+                primary: Ink.hex(0xF4F5FA),
+                secondary: Ink.hex(0x9098B0),
+                track: Ink.hex(0x262C44),
+                hairline: Color.white.opacity(0.08),
+                heroTop: Ink.hex(0x281B63),
+                heroBottom: Ink.hex(0x3D2C8D),
+                royalStart: Ink.hex(0x4C46D8),
+                royalEnd: Ink.hex(0x6660F2),
+                periwinkle: Ink.hex(0x8FA4FF),
+                mint: Ink.hex(0x2EE59D),
+                amber: Ink.hex(0xF7B955),
+                crimson: Ink.hex(0xFF4D62),
+                cobalt: Ink.hex(0x6390FF),
+                violet: Ink.hex(0xB873FF),
+                tealStart: Ink.hex(0x2EC9B9),
+                tealEnd: Ink.hex(0x1EA69A))
+            : JarvisPalette(
+                isDark: false,
+                canvas: Ink.hex(0xFFFFFF),
+                railTop: Ink.hex(0x261857),
+                railBottom: Ink.hex(0x1C1042),
+                railIcon: Color.white.opacity(0.68),
+                railActiveIcon: Ink.hex(0x241654),
+                rightRail: Ink.hex(0xF1F3FA),
+                tileSurface: Ink.hex(0xF6F7FC),
+                elevatedCard: Ink.hex(0xFFFFFF),
+                cardShadow: Ink.hex(0x1F184A).opacity(0.075),
+                primary: Ink.hex(0x161829),
+                secondary: Ink.hex(0x6E758C),
+                track: Ink.hex(0xE8EAF4),
+                hairline: Ink.hex(0x1E1B4B).opacity(0.07),
+                heroTop: Ink.hex(0x241654),
+                heroBottom: Ink.hex(0x37247A),
+                royalStart: Ink.hex(0x4A45D1),
+                royalEnd: Ink.hex(0x635EEB),
+                periwinkle: Ink.hex(0x93A6F4),
+                mint: Ink.hex(0x10B981),
+                amber: Ink.hex(0xD97706),
+                crimson: Ink.hex(0xE11D48),
+                cobalt: Ink.hex(0x4F7DF3),
+                violet: Ink.hex(0x9B59F5),
+                tealStart: Ink.hex(0x4AD5C5),
+                tealEnd: Ink.hex(0x26B7AA))
+    }
+
+    func alarmColor(_ state: Alarm, calm: Color) -> Color {
+        switch state {
+        case .none: calm
+        case .warning: amber
+        case .critical: crimson
         }
     }
 }
@@ -154,7 +255,7 @@ struct Hearing: Equatable {
     }
 }
 
-/// Live microphone level in its own observable box so audio ticks redraw only one bar.
+/// Live microphone level in its own observable box so audio ticks redraw only one tile body.
 @MainActor
 final class LevelModel: ObservableObject {
     @Published var level: Double?
@@ -268,85 +369,434 @@ func heat(_ state: ProcessInfo.ThermalState) -> (word: String, alarm: Alarm) {
     }
 }
 
-/// An oscilloscope line of the last 60 readings, newest at the right edge.
-struct Trend: View {
-    let values: [Double]
-    let color: Color
-    /// Nil scales to the largest value.
-    var ceiling: Double?
-    var filled = false
-    var grid = false
+/// Smoothly interpolates an RGB color along the 240-degree cyan-emerald-gold-coral-violet spectrum.
+private func spectrumColor(at fraction: Double) -> Color {
+    let stops: [(Double, Double, Double, Double)] = [
+        (0.00, 0.22, 0.74, 0.98),  // Sky cyan
+        (0.22, 0.08, 0.78, 0.56),  // Emerald mint
+        (0.45, 0.65, 0.86, 0.22),  // Lime gold
+        (0.66, 0.98, 0.68, 0.14),  // Warm amber
+        (0.84, 0.96, 0.30, 0.38),  // Coral red
+        (1.00, 0.66, 0.30, 0.96),  // Vivid violet
+    ]
+    let clamped = min(max(fraction, 0), 1)
+    for index in 0..<(stops.count - 1) {
+        let a = stops[index]
+        let b = stops[index + 1]
+        if clamped <= b.0 {
+            let span = max(b.0 - a.0, 0.0001)
+            let t = (clamped - a.0) / span
+            return Color(
+                red: a.1 + (b.1 - a.1) * t,
+                green: a.2 + (b.2 - a.2) * t,
+                blue: a.3 + (b.3 - a.3) * t)
+        }
+    }
+    let last = stops.last!
+    return Color(red: last.1, green: last.2, blue: last.3)
+}
+
+/// Subtle diagonal sheen plane for the hero banner without introducing a GeometryReader.
+private struct BannerSheenShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.width * 0.34, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.width * 0.22, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Concave-filleted active rail cutout that merges seamlessly from the midnight-indigo left
+/// rail into the center canvas.
+private struct RailCutoutShape: Shape {
+    let fillet: CGFloat = 16
+    let insetLeft: CGFloat = 12
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.maxX + 1.5  // +1.5pt bleed prevents any sub-pixel seam against the canvas.
+        let f = min(fillet, rect.height / 4)
+        let topY = rect.minY + f
+        let botY = rect.maxY - f
+        let pillR = (botY - topY) / 2
+        let leftX = min(insetLeft, w - pillR - f)
+        let capCenterX = leftX + pillR
+        let midY = topY + pillR
+        let k: CGFloat = 0.55228475 * pillR
+
+        var p = Path()
+        p.move(to: CGPoint(x: w, y: rect.minY))
+        // Concave upper flare from vertical rail edge into horizontal top of the pill.
+        p.addQuadCurve(to: CGPoint(x: w - f, y: topY), control: CGPoint(x: w, y: topY))
+        p.addLine(to: CGPoint(x: capCenterX, y: topY))
+        // Exact semicircular left cap via two cubic Bezier quarter-arcs.
+        p.addCurve(
+            to: CGPoint(x: leftX, y: midY),
+            control1: CGPoint(x: capCenterX - k, y: topY),
+            control2: CGPoint(x: leftX, y: midY - k))
+        p.addCurve(
+            to: CGPoint(x: capCenterX, y: botY),
+            control1: CGPoint(x: leftX, y: midY + k),
+            control2: CGPoint(x: capCenterX - k, y: botY))
+        p.addLine(to: CGPoint(x: w - f, y: botY))
+        // Concave lower flare returning vertically to the rail edge.
+        p.addQuadCurve(to: CGPoint(x: w, y: rect.maxY), control: CGPoint(x: w, y: botY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// 240-degree open spectrum arc gauge with a live floating ring knob positioned at the
+/// current CPU fraction.
+private struct SpectrumArcGauge: View {
+    let value: Double?
+    let palette: JarvisPalette
 
     var body: some View {
-        Canvas { context, area in
-            if grid {
-                for fraction in [0.25, 0.5, 0.75] {
-                    let y = area.height * fraction
-                    var rule = Path()
-                    rule.move(to: CGPoint(x: 0, y: y))
-                    rule.addLine(to: CGPoint(x: area.width, y: y))
-                    context.stroke(rule, with: .color(.secondary.opacity(0.14)), style: StrokeStyle(lineWidth: 0.75, dash: [3, 4]))
+        let clamped = value.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        let numberText = clamped.map { "\(whole(($0 * 100).rounded()))" } ?? "n/a"
+        ZStack {
+            Canvas { context, size in
+                let center = CGPoint(x: size.width / 2, y: size.height * 0.56)
+                let radius = min(size.width, size.height) * 0.42
+                let lineWidth: CGFloat = 8.5
+                let startDeg = 150.0
+                let sweepDeg = 240.0
+
+                // Subtle background track for empty state and visual grounding.
+                var track = Path()
+                track.addArc(
+                    center: center, radius: radius,
+                    startAngle: .degrees(startDeg), endAngle: .degrees(startDeg + sweepDeg), clockwise: false)
+                context.stroke(
+                    track,
+                    with: .color(palette.track),
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+
+                // Smooth 64-step spectrum arc so the arc and live knob share identical colors.
+                let segments = 64
+                let arcOpacity = clamped == nil ? 0.30 : 1.0
+                for step in 0..<segments {
+                    let t0 = Double(step) / Double(segments)
+                    let t1 = Double(step + 1) / Double(segments)
+                    let a0 = startDeg + sweepDeg * t0
+                    let a1 = startDeg + sweepDeg * t1 + (step < segments - 1 ? 0.8 : 0)
+                    var seg = Path()
+                    seg.addArc(
+                        center: center, radius: radius,
+                        startAngle: .degrees(a0), endAngle: .degrees(a1), clockwise: false)
+                    let cap: CGLineCap = (step == 0 || step == segments - 1) ? .round : .butt
+                    context.stroke(
+                        seg,
+                        with: .color(spectrumColor(at: (t0 + t1) / 2).opacity(arcOpacity)),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: cap))
+                }
+
+                // Live knob positioned right on the arc at the current CPU fraction.
+                if let clamped {
+                    let angleRad = (startDeg + sweepDeg * clamped) * .pi / 180.0
+                    let knobCenter = CGPoint(
+                        x: center.x + radius * CGFloat(cos(angleRad)),
+                        y: center.y + radius * CGFloat(sin(angleRad)))
+                    let knobColor = spectrumColor(at: clamped)
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: knobCenter.x - 10.5, y: knobCenter.y - 10.5, width: 21, height: 21)),
+                        with: .color(knobColor.opacity(0.24)))
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: knobCenter.x - 7.5, y: knobCenter.y - 7.5, width: 15, height: 15)),
+                        with: .color(knobColor))
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: knobCenter.x - 4.0, y: knobCenter.y - 4.0, width: 8, height: 8)),
+                        with: .color(.white))
                 }
             }
-            guard values.count > 1 else { return }
-            let top = max(ceiling ?? values.max() ?? 1, 0.000_001)
-            let pad: CGFloat = filled ? 6 : 3
-            let step = (area.width - pad * 2) / 59
-            let start = area.width - pad - step * CGFloat(values.count - 1)
-            let points = values.enumerated().map { index, value in
-                CGPoint(
-                    x: start + step * CGFloat(index),
-                    y: area.height - pad - (area.height - pad * 2) * CGFloat(min(max(value, 0) / top, 1)))
+            VStack(spacing: 0) {
+                Text(numberText)
+                    .font(.system(size: clamped == nil ? 18 : 24, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.primary)
+                Text("CPU %")
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(palette.secondary)
             }
-            var line = Path()
-            line.move(to: points[0])
-            for (a, b) in zip(points, points.dropFirst()) {
-                line.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
-            }
-            line.addLine(to: points.last!)
-            if filled {
-                var shape = line
-                shape.addLine(to: CGPoint(x: points.last!.x, y: area.height))
-                shape.addLine(to: CGPoint(x: points[0].x, y: area.height))
-                shape.closeSubpath()
-                context.fill(
-                    shape,
+            .offset(y: 7)
+        }
+        .frame(width: 108, height: 92)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Processor load: \(percent(value))")
+    }
+}
+
+/// Halftone dot-matrix CPU spline wave with subtle vertical rules and a glowing live ring.
+private struct HalftoneSplineWave: View {
+    let values: [Double]
+    let alarmState: Alarm
+    let palette: JarvisPalette
+
+    var body: some View {
+        let primaryColor: Color = switch alarmState {
+        case .none: Ink.hex(0x16B981)
+        case .warning: palette.amber
+        case .critical: palette.crimson
+        }
+        let lowerDotTint: Color = switch alarmState {
+        case .none: Ink.hex(0x38BDF8)
+        case .warning: Ink.hex(0xFACC15)
+        case .critical: Ink.hex(0xFB7185)
+        }
+        let waveStrokeEnd: Color = switch alarmState {
+        case .none: Ink.hex(0x65D844)
+        case .warning: Ink.hex(0xF59E0B)
+        case .critical: Ink.hex(0xF43F5E)
+        }
+
+        VStack(spacing: 4) {
+            Canvas { context, area in
+                let padTop: CGFloat = 14
+                let padBottom: CGFloat = 8
+                let padX: CGFloat = 13
+                let usableH = max(1, area.height - padTop - padBottom)
+                let usableW = max(1, area.width - padX * 2)
+
+                // Five quiet vertical guide rules.
+                for idx in 0..<5 {
+                    let x = padX + usableW * CGFloat(idx) / 4.0
+                    var rule = Path()
+                    rule.move(to: CGPoint(x: x, y: 2))
+                    rule.addLine(to: CGPoint(x: x, y: area.height - 2))
+                    context.stroke(rule, with: .color(palette.hairline), style: StrokeStyle(lineWidth: 1))
+                }
+
+                guard values.count > 1 else {
+                    // Calm baseline when waiting for first samples.
+                    var base = Path()
+                    let y = area.height - padBottom
+                    base.move(to: CGPoint(x: padX, y: y))
+                    base.addLine(to: CGPoint(x: area.width - padX, y: y))
+                    context.stroke(
+                        base,
+                        with: .color(palette.secondary.opacity(0.28)),
+                        style: StrokeStyle(lineWidth: 1.5, dash: [4, 5]))
+                    return
+                }
+
+                let step = usableW / 59.0
+                let startX = area.width - padX - step * CGFloat(values.count - 1)
+                let points = values.enumerated().map { index, raw -> CGPoint in
+                    let clamped = raw.isFinite ? min(max(raw, 0), 1) : 0
+                    return CGPoint(
+                        x: startX + step * CGFloat(index),
+                        y: area.height - padBottom - usableH * CGFloat(clamped))
+                }
+
+                var curve = Path()
+                curve.move(to: points[0])
+                for (a, b) in zip(points, points.dropFirst()) {
+                    curve.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
+                }
+                curve.addLine(to: points.last!)
+
+                // Halftone dot-matrix fill clipped beneath the spline curve.
+                var fillRegion = curve
+                fillRegion.addLine(to: CGPoint(x: points.last!.x, y: area.height - 2))
+                fillRegion.addLine(to: CGPoint(x: points[0].x, y: area.height - 2))
+                fillRegion.closeSubpath()
+
+                context.drawLayer { layer in
+                    layer.clip(to: fillRegion)
+                    let minY = points.map(\.y).min() ?? padTop
+                    let maxY = area.height - 2
+                    let spanY = max(1, maxY - minY)
+                    let colStep: CGFloat = 7.0
+                    let rowStep: CGFloat = 6.2
+                    let dotR: CGFloat = 1.65
+
+                    var y = minY + 3
+                    while y < maxY {
+                        let depth = Double(min(max((y - minY) / spanY, 0), 1))
+                        let opacity = (palette.isDark ? 0.72 : 0.78) * (1.0 - depth * 0.72)
+                        let dotColor = depth < 0.55 ? primaryColor : lowerDotTint
+                        var x = points[0].x + 2
+                        while x <= points.last!.x {
+                            layer.fill(
+                                Path(ellipseIn: CGRect(x: x - dotR, y: y - dotR, width: dotR * 2, height: dotR * 2)),
+                                with: .color(dotColor.opacity(opacity)))
+                            x += colStep
+                        }
+                        y += rowStep
+                    }
+                }
+
+                // Soft luminous halo behind the spline line.
+                context.stroke(
+                    curve,
+                    with: .color(primaryColor.opacity(palette.isDark ? 0.28 : 0.18)),
+                    style: StrokeStyle(lineWidth: 6.0, lineCap: .round, lineJoin: .round))
+
+                // Main spline stroke.
+                context.stroke(
+                    curve,
                     with: .linearGradient(
-                        Gradient(colors: [color.opacity(0.28), color.opacity(0.02)]),
-                        startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 0, y: area.height)))
-                context.stroke(line, with: .color(color.opacity(0.22)), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                        Gradient(colors: [primaryColor, waveStrokeEnd, primaryColor]),
+                        startPoint: CGPoint(x: padX, y: 0),
+                        endPoint: CGPoint(x: area.width - padX, y: 0)),
+                    style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
+
+                // Live drop guide and glowing live ring at the newest reading.
+                if let tip = points.last {
+                    var drop = Path()
+                    drop.move(to: CGPoint(x: tip.x, y: tip.y + 7))
+                    drop.addLine(to: CGPoint(x: tip.x, y: area.height - 2))
+                    context.stroke(
+                        drop,
+                        with: .color(primaryColor.opacity(0.45)),
+                        style: StrokeStyle(lineWidth: 1.2, dash: [2.5, 2.5]))
+
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: tip.x - 11.5, y: tip.y - 11.5, width: 23, height: 23)),
+                        with: .color(primaryColor.opacity(0.22)))
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: tip.x - 7.0, y: tip.y - 7.0, width: 14, height: 14)),
+                        with: .color(primaryColor))
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: tip.x - 3.3, y: tip.y - 3.3, width: 6.6, height: 6.6)),
+                        with: .color(.white))
+                }
             }
-            context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: filled ? 2.2 : 1.8, lineCap: .round, lineJoin: .round))
-            if filled, let tip = points.last {
-                context.fill(Path(ellipseIn: CGRect(x: tip.x - 5.5, y: tip.y - 5.5, width: 11, height: 11)), with: .color(color.opacity(0.26)))
-                context.fill(Path(ellipseIn: CGRect(x: tip.x - 3, y: tip.y - 3, width: 6, height: 6)), with: .color(color))
-                context.fill(Path(ellipseIn: CGRect(x: tip.x - 1.3, y: tip.y - 1.3, width: 2.6, height: 2.6)), with: .color(.white))
+            .frame(height: 100)
+
+            HStack {
+                Text("-2m")
+                Spacer()
+                Text("-90s")
+                Spacer()
+                Text("-60s")
+                Spacer()
+                Text("-30s")
+                Spacer()
+                Text("Live")
+                    .foregroundStyle(primaryColor)
             }
+            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(palette.secondary.opacity(0.85))
+            .padding(.horizontal, 4)
         }
         .accessibilityHidden(true)
     }
 }
 
-struct Meter: View {
+/// Circular donut progress ring for the paired Memory (white) and Storage (royal-indigo) cards.
+private struct DonutGauge: View {
     let value: Double?
-    let alarm: Alarm
-    let ink: Ink
-    var tint: Color? = nil
-
-    private static let width: CGFloat = 76
+    let ringColor: Color
+    let trackColor: Color
+    let textColor: Color
 
     var body: some View {
-        let color = Ink.color(of: alarm, or: tint ?? ink.accent)
-        ZStack(alignment: .leading) {
-            Capsule().fill(ink.track)
-            if let value, value.isFinite {
-                let fillWidth = max(6, Self.width * min(max(value, 0), 1))
-                Capsule()
-                    .fill(LinearGradient(colors: [color.opacity(0.75), color], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: fillWidth)
+        let clamped = value.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+        ZStack {
+            Circle()
+                .stroke(trackColor, lineWidth: 5.5)
+            if let clamped {
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(clamped, 0.02)))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            Text(percent(value))
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(textColor)
+        }
+        .frame(width: 52, height: 52)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Dual-layered filled indigo spline network chart (back periwinkle Upload, front royal-indigo Download).
+private struct DualIndigoSplineChart: View {
+    let downValues: [Double]
+    let upValues: [Double]
+    let palette: JarvisPalette
+
+    var body: some View {
+        Canvas { context, area in
+            let padTop: CGFloat = 10
+            let padBottom: CGFloat = 4
+            let padX: CGFloat = 4
+            let usableH = max(1, area.height - padTop - padBottom)
+            let usableW = max(1, area.width - padX * 2)
+
+            // Quiet horizontal gridlines.
+            for fraction in [0.25, 0.55, 0.85] {
+                let y = padTop + usableH * fraction
+                var rule = Path()
+                rule.move(to: CGPoint(x: padX, y: y))
+                rule.addLine(to: CGPoint(x: area.width - padX, y: y))
+                context.stroke(rule, with: .color(palette.hairline), style: StrokeStyle(lineWidth: 0.9))
+            }
+
+            func makeArea(_ series: [Double], scaleFloor: Double) -> (fill: Path, stroke: Path)? {
+                guard series.count > 1 else { return nil }
+                let peak = max(series.filter(\.isFinite).max() ?? 0, scaleFloor)
+                let step = usableW / CGFloat(max(series.count - 1, 1))
+                let pts = series.enumerated().map { idx, raw -> CGPoint in
+                    let clamped = raw.isFinite ? min(max(raw, 0) / peak, 1) : 0
+                    return CGPoint(
+                        x: padX + step * CGFloat(idx),
+                        y: area.height - padBottom - usableH * CGFloat(clamped) * 0.92)
+                }
+                var line = Path()
+                line.move(to: pts[0])
+                for (a, b) in zip(pts, pts.dropFirst()) {
+                    line.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
+                }
+                line.addLine(to: pts.last!)
+                var closed = line
+                closed.addLine(to: CGPoint(x: pts.last!.x, y: area.height - padBottom))
+                closed.addLine(to: CGPoint(x: pts[0].x, y: area.height - padBottom))
+                closed.closeSubpath()
+                return (closed, line)
+            }
+
+            // Back layer: Upload in soft periwinkle-lavender.
+            if let up = makeArea(upValues, scaleFloor: 5_000) {
+                context.fill(
+                    up.fill,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            palette.periwinkle.opacity(palette.isDark ? 0.52 : 0.62),
+                            palette.periwinkle.opacity(palette.isDark ? 0.14 : 0.20),
+                        ]),
+                        startPoint: CGPoint(x: 0, y: padTop),
+                        endPoint: CGPoint(x: 0, y: area.height)))
+                context.stroke(
+                    up.stroke,
+                    with: .color(palette.periwinkle.opacity(0.85)),
+                    style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+            }
+
+            // Front layer: Download in rich royal-indigo.
+            if let down = makeArea(downValues, scaleFloor: 10_000) {
+                context.fill(
+                    down.fill,
+                    with: .linearGradient(
+                        Gradient(colors: [
+                            palette.royalStart.opacity(palette.isDark ? 0.88 : 0.90),
+                            palette.royalEnd.opacity(palette.isDark ? 0.65 : 0.72),
+                        ]),
+                        startPoint: CGPoint(x: 0, y: padTop),
+                        endPoint: CGPoint(x: 0, y: area.height)))
+                context.stroke(
+                    down.stroke,
+                    with: .color(palette.royalStart),
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
             }
         }
-        .frame(width: Self.width, height: 6.5)
+        .frame(height: 92)
         .accessibilityHidden(true)
     }
 }
@@ -362,58 +812,39 @@ struct MicRow: View {
     var body: some View {
         let level = muted ? nil : (meter.level ?? fallbackLevel)
         let active = min((level ?? 0) * 3, 1)
-        Row(
-            symbol: muted ? "mic.slash.fill" : "mic.fill",
-            name: "Microphone",
-            note: name.replacingOccurrences(of: " Microphone", with: ""),
-            value: muted ? "Muted" : level == nil ? "Idle" : "Live",
-            ink: ink,
-            tint: muted ? ink.crimson : (level == nil ? ink.secondary : ink.mint)
-        ) {
-            // 10-segment studio LED level strip.
-            HStack(spacing: 2.5) {
-                ForEach(0..<10, id: \.self) { index in
-                    let lit = !muted && level != nil && Double(index) / 10.0 < active
-                    let barColor: Color = index >= 8 ? ink.crimson : index >= 6 ? ink.amber : ink.mint
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(lit ? barColor : ink.track)
-                        .frame(width: 5, height: 10)
+        let statusText = muted ? "Muted" : level == nil ? "Idle" : "Live"
+        let statusColor = muted ? ink.crimson : (level == nil ? ink.secondary : ink.mint)
+        let shortName = name.replacingOccurrences(of: " Microphone", with: "")
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(statusText)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(ink.primary)
+                Spacer(minLength: 2)
+                // Compact 8-segment studio LED level strip.
+                let emptySlot = ink.isDark ? Color.white.opacity(0.13) : ink.track
+                HStack(spacing: 2) {
+                    ForEach(0..<8, id: \.self) { index in
+                        let lit = !muted && level != nil && Double(index) / 8.0 < active
+                        let barColor: Color = index >= 6 ? ink.crimson : index >= 5 ? ink.amber : ink.mint
+                        RoundedRectangle(cornerRadius: 1.2)
+                            .fill(lit ? barColor : emptySlot)
+                            .frame(width: 3.8, height: 9)
+                    }
                 }
+                .accessibilityHidden(true)
             }
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-/// Icon, name, something small to look at, and the value.
-struct Row<Middle: View>: View {
-    let symbol: String
-    let name: String
-    let note: String
-    let value: String
-    let ink: Ink
-    var tint: Color? = nil
-    @ViewBuilder let middle: Middle
-
-    var body: some View {
-        let color = tint ?? ink.accent
-        HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(color)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(color.opacity(ink.isDark ? 0.13 : 0.09)))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(ink.primary)
-                Text(note).font(.system(size: 10.5)).foregroundStyle(ink.secondary)
+            HStack(spacing: 5) {
+                Circle().fill(statusColor).frame(width: 5.5, height: 5.5)
+                Text(shortName)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(ink.secondary)
+                    .lineLimit(1)
             }
-            .lineLimit(1)
-            Spacer(minLength: 6)
-            middle
-            Text(value).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).monospacedDigit().foregroundStyle(ink.primary)
-                .lineLimit(1).frame(width: 78, alignment: .trailing)
         }
-        .frame(height: 39)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name): \(value), \(note)")
+        .accessibilityLabel("Microphone: \(statusText), \(shortName)")
     }
 }
 
@@ -426,271 +857,862 @@ struct DashboardView: View {
 
     var body: some View {
         let ink = Ink.of(scheme)
-        WindowShell(width: 820, ink: ink, glow: model.stopping.isOn ? ink.crimson : ink.accent) {
-            VStack(spacing: 0) {
-                header(ink)
-                HStack(alignment: .top, spacing: 34) {
-                    left(ink).frame(width: 368)
-                    right(ink).frame(width: 374)
-                }
-                .padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 22)
-                .fixedSize(horizontal: false, vertical: true)
-            }
+        let palette = JarvisPalette.of(scheme)
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+        HStack(spacing: 0) {
+            leftRail(palette)
+                .frame(width: 68)
+            centerCanvas(palette)
+                .frame(width: 532)
+            rightRail(palette, ink: ink)
+                .frame(width: 320)
         }
+        .frame(width: 920)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(palette.canvas)
+        .clipShape(shape)
     }
 
-    private func wash<Content: View>(_ ink: Ink, tint: Color? = nil, @ViewBuilder _ content: () -> Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return content()
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
+    // MARK: - Left Midnight-Indigo Rail with Curved Active Cutout
+
+    private func leftRail(_ palette: JarvisPalette) -> some View {
+        let stopActive = model.stopping.isOn
+        return VStack(spacing: 0) {
+            // Brand emblem at top of rail.
+            VStack(spacing: 5) {
                 ZStack {
-                    shape.fill(ink.card)
-                    if let tint {
-                        shape.fill(LinearGradient(colors: [tint.opacity(ink.isDark ? 0.11 : 0.065), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: stopActive
+                                    ? [Ink.hex(0xFF5E6C), Ink.hex(0xD82038)]
+                                    : [Ink.hex(0x6D68FF), Ink.hex(0x463FD0)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 34, height: 34)
+                        .shadow(color: Color.black.opacity(0.28), radius: 6, y: 2)
+                    HStack(spacing: 3) {
+                        Capsule().fill(.white.opacity(0.88)).frame(width: 3.2, height: 9)
+                        Capsule().fill(.white).frame(width: 3.5, height: 18)
+                        Capsule().fill(.white.opacity(0.88)).frame(width: 3.2, height: 9)
                     }
-                })
-    }
-
-    private func header(_ ink: Ink) -> some View {
-        let voiceColor = model.voice?.color(in: ink) ?? ink.secondary
-        return HStack(spacing: 10) {
-            VoiMark(size: 26, tint: model.stopping.isOn ? ink.crimson : nil)
-            Text("VOI")
-                .font(.system(size: 14, weight: .heavy, design: .monospaced))
-                .tracking(2.0)
-                .foregroundStyle(ink.primary)
-            StatusPill(label: model.voice?.label ?? "Standing by", color: voiceColor, dot: model.voice != nil)
-            Spacer()
-            if let words = model.stopping.words(at: Date()) {
-                Text(words).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(ink.crimson).lineLimit(1)
-            }
-            Text(model.now, style: .time)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(ink.secondary)
-            Button { mute() } label: {
-                Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(model.muted ? ink.crimson : ink.primary)
-                    .frame(width: 34, height: 28)
-                    .background(Capsule().fill(model.muted ? ink.crimson.opacity(0.14) : ink.card))
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(model.muted ? "Unmute" : "Mute")
-            Button { stop() } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "octagon.fill").font(.system(size: 9))
-                    Text("STOP").font(.system(size: 11, weight: .heavy, design: .monospaced)).tracking(0.8)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 13).frame(height: 28)
-                .background(
-                    Capsule()
-                        .fill(LinearGradient(colors: [Ink.hex(0xFF4F5E), Ink.hex(0xD42334)], startPoint: .top, endPoint: .bottom)))
-                .shadow(color: Ink.hex(0xFF4557).opacity(model.stopping.isOn ? 0 : 0.25), radius: 8, y: 3)
-                .opacity(model.stopping.isOn ? 0.42 : 1)
-                .contentShape(Capsule())
+                Text("VOI")
+                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                    .tracking(1.8)
+                    .foregroundStyle(.white.opacity(0.92))
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop all of Voi's work")
+            .padding(.top, 22)
+            .padding(.bottom, 34)
+
+            // Navigation icons with the signature concave active cutout flowing into the canvas.
+            VStack(spacing: 6) {
+                railGlyph("cpu", palette: palette)
+                ZStack {
+                    RailCutoutShape()
+                        .fill(palette.canvas)
+                        .frame(width: 68, height: 78)
+                    Image(systemName: "square.grid.2x2.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.railActiveIcon)
+                        .offset(x: 4)
+                }
+                .accessibilityHidden(true)
+                railGlyph("waveform", palette: palette)
+                railGlyph("network", palette: palette)
+                railGlyph("checklist", palette: palette)
+                railGlyph("shield.lefthalf.filled", palette: palette)
+            }
+
+            Spacer(minLength: 24)
+
+            // Quiet bottom status dot + close affordance on the rail.
             Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold)).foregroundStyle(ink.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(ink.card))
-                    .contentShape(Circle())
+                Image(systemName: "rectangle.portrait.and.arrow.right")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.railIcon)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close")
+            .padding(.bottom, 18)
         }
-        .padding(.horizontal, 22)
-        .frame(height: 60)
+        .frame(maxHeight: .infinity)
+        .background(
+            LinearGradient(
+                colors: [palette.railTop, palette.railBottom],
+                startPoint: .top, endPoint: .bottom))
     }
 
-    private func left(_ ink: Ink) -> some View {
+    private func railGlyph(_ symbol: String, palette: JarvisPalette) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(palette.railIcon)
+            .frame(width: 68, height: 42)
+            .accessibilityHidden(true)
+    }
+
+    // MARK: - Center Pure-White / Obsidian Canvas
+
+    private func centerCanvas(_ palette: JarvisPalette) -> some View {
         let vitals = model.vitals
-        let state = alarm(vitals.cpu)
-        let cpuColor = Ink.color(of: state, or: ink.accent)
-        let cpuNumber = vitals.cpu.flatMap { $0.isFinite ? "\(whole(($0 * 100).rounded()))" : nil }
-        return VStack(alignment: .leading, spacing: 26) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Eyebrow(text: "Processor Telemetry", ink: ink)
-                    Spacer()
-                    if vitals.cpu != nil {
-                        StatusPill(label: word(for: state), color: state == .none ? ink.mint : cpuColor)
+        let cpuAlarm = alarm(vitals.cpu)
+        let cpuBadgeColor: Color = vitals.cpu == nil
+            ? palette.secondary
+            : palette.alarmColor(cpuAlarm, calm: palette.mint)
+        let cpuBadgeLabel = vitals.cpu == nil ? "Idle" : word(for: cpuAlarm)
+        let wifi = wifiQuality(vitals.wifiSignal)
+        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
+        let memAlarm = alarm(vitals.memory)
+        let diskAlarm = alarm(diskUsed)
+
+        return VStack(alignment: .leading, spacing: 16) {
+            heroBanner(palette, wifi: wifi)
+
+            // Processor header + 240-degree spectrum arc CPU gauge with live knob.
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    StatusPill(label: cpuBadgeLabel, color: cpuBadgeColor, dot: vitals.cpu != nil)
+                    Text("Processor Telemetry")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.primary)
+                    HStack(spacing: 6) {
+                        Image(systemName: "cpu.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.royalStart)
+                        Text(
+                            vitals.cores.isEmpty
+                                ? "Waiting for macOS core readings"
+                                : "\(vitals.cores.count) cores active · \(vitals.busiest.first.map { "Top: \($0.name)" } ?? "System calm")"
+                        )
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
                     }
                 }
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(cpuNumber ?? "n/a")
-                        .font(.system(size: 56, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(ink.primary)
-                    if cpuNumber != nil {
-                        Text("%")
-                            .font(.system(size: 24, weight: .medium, design: .rounded))
-                            .foregroundStyle(ink.secondary)
-                    }
-                }
-                Trend(values: model.cpuHistory, color: cpuColor, ceiling: 1, filled: true, grid: true)
-                    .frame(height: 146)
-                HStack {
-                    Text("2 MIN WINDOW · 0–100%")
-                    Spacer()
-                    Text("LIVE")
-                }
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .tracking(0.8)
-                .foregroundStyle(ink.secondary.opacity(0.8))
+                Spacer(minLength: 8)
+                SpectrumArcGauge(value: vitals.cpu, palette: palette)
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Eyebrow(text: "Core Matrix", ink: ink)
+            // Four borderless metric tiles.
+            metricTiles(palette, wifi: wifi)
+
+            // Halftone dot-matrix CPU spline wave with glowing live ring.
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center) {
+                    Text("Processor Load Wave")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.primary)
                     Spacer()
                     if !vitals.cores.isEmpty {
-                        Text("\(vitals.cores.count) CORES")
+                        // Ultra-compact per-core load mini bars beside the header.
+                        HStack(spacing: 2.5) {
+                            ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
+                                let c = load.isFinite ? min(max(load, 0), 1) : 0
+                                let barColor = c >= 0.92 ? palette.crimson : c >= 0.75 ? palette.amber : palette.royalStart
+                                RoundedRectangle(cornerRadius: 1.5)
+                                    .fill(barColor.opacity(0.85))
+                                    .frame(width: 3.5, height: max(4, 14 * c))
+                            }
+                        }
+                        .frame(height: 14, alignment: .bottom)
+                        .accessibilityHidden(true)
+                        Text("\(vitals.cores.count)C")
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(ink.secondary)
+                            .foregroundStyle(palette.secondary)
                     }
                 }
-                if vitals.cores.isEmpty {
-                    Text("Waiting for processor telemetry")
-                        .font(.system(size: 11.5)).foregroundStyle(ink.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                } else {
-                    HStack(spacing: 5) {
-                        ForEach(Array(vitals.cores.enumerated()), id: \.offset) { _, load in
-                            let clamped = load.isFinite ? min(max(load, 0), 1) : 0
-                            let barColor = clamped >= 0.92 ? ink.crimson : clamped >= 0.75 ? ink.amber : ink.accent
-                            ZStack(alignment: .bottom) {
-                                RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ink.track)
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(LinearGradient(colors: [barColor, barColor.opacity(0.55)], startPoint: .top, endPoint: .bottom))
-                                    .frame(height: max(3, 42 * clamped))
+                HalftoneSplineWave(values: model.cpuHistory, alarmState: cpuAlarm, palette: palette)
+            }
+
+            // Compact busiest apps row (keeps layoutShape.busiestRows reflected cleanly).
+            busiestStrip(palette)
+
+            // Paired White + Royal-Indigo circular donut gauge cards.
+            HStack(spacing: 12) {
+                // White card (Memory)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Memory")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(palette.primary)
+                        Text(vitals.memoryUsed == nil ? "n/a" : "\(size(vitals.memoryUsed)) used")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(1)
+                        Text(vitals.memory == nil ? "Waiting" : word(for: memAlarm))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(vitals.memory == nil ? palette.secondary : palette.alarmColor(memAlarm, calm: palette.mint))
+                    }
+                    Spacer(minLength: 4)
+                    Rectangle()
+                        .fill(palette.hairline)
+                        .frame(width: 1, height: 42)
+                    DonutGauge(
+                        value: vitals.memory,
+                        ringColor: palette.alarmColor(memAlarm, calm: palette.royalStart),
+                        trackColor: palette.track,
+                        textColor: palette.primary)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(palette.elevatedCard)
+                        .shadow(color: palette.cardShadow, radius: 14, y: 4))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Memory: \(percent(vitals.memory)), \(size(vitals.memoryUsed)) used")
+
+                // Royal-indigo card (Storage)
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Storage")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text(vitals.diskFree == nil ? "n/a" : "\(size(vitals.diskFree)) free")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                        Text(diskUsed == nil ? "Waiting" : word(for: diskAlarm))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(
+                                diskAlarm == .critical ? Ink.hex(0xFF8FA3)
+                                    : diskAlarm == .warning ? Ink.hex(0xFDE047)
+                                    : Ink.hex(0xA7F3D0))
+                    }
+                    Spacer(minLength: 4)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(width: 1, height: 42)
+                    DonutGauge(
+                        value: diskUsed,
+                        ringColor: diskAlarm == .critical ? Ink.hex(0xFF6B81) : Ink.hex(0xFFAB5E),
+                        trackColor: Color.white.opacity(0.22),
+                        textColor: .white)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(colors: [palette.royalStart, palette.royalEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .shadow(color: palette.royalStart.opacity(palette.isDark ? 0.35 : 0.28), radius: 14, y: 5))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Storage: \(percent(diskUsed)), \(size(vitals.diskFree)) free")
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+    }
+
+    /// Deep indigo hero status banner echoing Screenshot 2's top command card.
+    private func heroBanner(_ palette: JarvisPalette, wifi: (level: Int, word: String)) -> some View {
+        let stopWords = model.stopping.words(at: Date())
+        let isStopping = model.stopping.isOn || stopWords != nil
+        let badgeLabel = isStopping ? "Emergency Stop" : (model.voice?.label ?? "Standing by")
+        let badgeColor: Color = isStopping
+            ? Ink.hex(0xFF6B7D)
+            : (model.voice == .listening ? Ink.hex(0x34E8A5)
+                : model.voice == .speaking ? Ink.hex(0xA5B4FC)
+                : model.voice == .error ? Ink.hex(0xFF6B7D)
+                : Ink.hex(0xC7D2FE))
+
+        let headline: String = if isStopping {
+            model.stopping.written == false ? "Emergency Stop Could Not Save" : "Emergency Stop Engaged"
+        } else {
+            switch model.voice {
+            case .listening: "Voi is listening"
+            case .speaking: "Voi is speaking"
+            case .thinking: "Voi is thinking"
+            case .connecting: "Connecting to Voi"
+            case .muted: "Microphone is muted"
+            case .error: "Voi reported a problem"
+            case nil: "Voi is standing by"
+            }
+        }
+
+        let subtitle: String = if let stopWords {
+            stopWords
+        } else if model.vitals.cores.isEmpty {
+            "Live macOS vitals and voice telemetry ready"
+        } else {
+            "Up \(duration(model.vitals.uptime)) · \(wifi.word) Wi-Fi · \(model.jobs.count) active job\(model.jobs.count == 1 ? "" : "s")"
+        }
+
+        let bgStart = isStopping ? Ink.hex(0x6E142D) : palette.heroTop
+        let bgEnd = isStopping ? Ink.hex(0xA81D3A) : palette.heroBottom
+
+        return ZStack {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(colors: [bgStart, bgEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
+
+            // Subtle diagonal sheen plane across the banner.
+            BannerSheenShape()
+                .fill(Color.white.opacity(0.045))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Circle().fill(badgeColor).frame(width: 6, height: 6)
+                            .shadow(color: badgeColor.opacity(0.75), radius: 3)
+                        Text(badgeLabel.uppercased())
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .tracking(1.1)
+                            .foregroundStyle(badgeColor)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.11)))
+
+                    Text(headline)
+                        .font(.system(size: 16.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+
+                    Text(subtitle)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.78))
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 8)
+
+                // Crisp vector JARVIS orbital telemetry artwork on the right of the banner.
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        .frame(width: 66, height: 66)
+                    Circle()
+                        .stroke(
+                            LinearGradient(colors: [badgeColor.opacity(0.75), Color.white.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                            style: StrokeStyle(lineWidth: 2, dash: [14, 6]))
+                        .frame(width: 48, height: 48)
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [badgeColor.opacity(0.36), Color.clear],
+                                center: .center, startRadius: 2, endRadius: 24))
+                        .frame(width: 44, height: 44)
+                    HStack(spacing: 3) {
+                        Capsule().fill(.white.opacity(0.70)).frame(width: 2.8, height: 10)
+                        Capsule().fill(.white.opacity(0.95)).frame(width: 3.0, height: 20)
+                        Capsule().fill(badgeColor).frame(width: 3.0, height: 14)
+                        Capsule().fill(.white.opacity(0.95)).frame(width: 3.0, height: 22)
+                        Capsule().fill(.white.opacity(0.70)).frame(width: 2.8, height: 10)
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 13)
+        }
+        .frame(height: 92)
+    }
+
+    /// Four borderless metric tiles below the CPU gauge (GPU, Wi-Fi, Top App, Battery/Uptime).
+    private func metricTiles(_ palette: JarvisPalette, wifi: (level: Int, word: String)) -> some View {
+        let vitals = model.vitals
+        let gpuAlarm = alarm(vitals.gpu)
+        let wifiSpeedText = vitals.wifiSpeed.map { " · \(whole($0))M" } ?? ""
+
+        return HStack(spacing: 10) {
+            metricTile(
+                symbol: "cube.fill",
+                tint: palette.alarmColor(gpuAlarm, calm: palette.cobalt),
+                label: "GPU",
+                value: percent(vitals.gpu),
+                unit: vitals.gpu == nil ? "Not reported" : word(for: gpuAlarm),
+                palette: palette)
+
+            metricTile(
+                symbol: "wifi",
+                tint: wifi.level <= 1 ? palette.amber : palette.mint,
+                label: vitals.wifiName ?? "Wi-Fi",
+                value: vitals.wifiSignal.map { "\($0)" } ?? "n/a",
+                unit: vitals.wifiSignal == nil ? "No Wi-Fi" : "\(wifi.word)\(wifiSpeedText)",
+                unitColor: (vitals.wifiSignal != nil && wifi.level <= 1) ? palette.amber : nil,
+                suffix: vitals.wifiSignal == nil ? nil : "dBm",
+                palette: palette)
+
+            metricTile(
+                symbol: "bolt.fill",
+                tint: palette.violet,
+                label: "Top App",
+                value: vitals.busiest.first.map { percent($0.share) } ?? "0%",
+                unit: vitals.busiest.first?.name ?? "Nothing busy",
+                palette: palette)
+
+            if let battery = vitals.battery {
+                let bAlarm: Alarm = battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none
+                metricTile(
+                    symbol: vitals.charging ? "battery.100percent.bolt" : "battery.75percent",
+                    tint: palette.alarmColor(bAlarm, calm: palette.mint),
+                    label: "Battery",
+                    value: percent(battery),
+                    unit: vitals.charging ? "Charging" : battery <= 0.2 ? "Low power" : "On battery",
+                    unitColor: bAlarm == .none ? nil : palette.alarmColor(bAlarm, calm: palette.secondary),
+                    palette: palette)
+            } else {
+                metricTile(
+                    symbol: "clock.fill",
+                    tint: palette.royalStart,
+                    label: "Uptime",
+                    value: duration(vitals.uptime),
+                    unit: "Since boot",
+                    palette: palette)
+            }
+        }
+    }
+
+    private func metricTile(
+        symbol: String,
+        tint: Color,
+        label: String,
+        value: String,
+        unit: String,
+        unitColor: Color? = nil,
+        suffix: String? = nil,
+        palette: JarvisPalette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(tint)
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if let suffix {
+                    Text(suffix)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(palette.secondary)
+                }
+            }
+            Text(unit)
+                .font(.system(size: 10, weight: unitColor == nil ? .medium : .semibold))
+                .foregroundStyle(unitColor ?? palette.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.tileSurface))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(value) \(suffix ?? ""), \(unit)")
+    }
+
+    /// Quiet compact strip of the busiest apps so heavy processes remain visible at a glance.
+    private func busiestStrip(_ palette: JarvisPalette) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Busiest Apps")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(palette.primary)
+                Spacer()
+                if !model.vitals.busiest.isEmpty {
+                    Text("CPU SHARE")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundStyle(palette.secondary)
+                }
+            }
+            if model.vitals.busiest.isEmpty {
+                Text("Nothing much running")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.secondary)
+            } else {
+                ForEach(model.vitals.busiest.prefix(3), id: \.name) { app in
+                    let share = app.share.isFinite ? min(max(app.share, 0), 1) : 0
+                    HStack(spacing: 8) {
+                        Text(app.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(palette.track)
+                            Capsule()
+                                .fill(LinearGradient(colors: [palette.royalStart, palette.periwinkle], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(4, 58 * share))
+                        }
+                        .frame(width: 58, height: 4.5)
+                        Text(percent(app.share))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(palette.secondary)
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.tileSurface))
+    }
+
+    // MARK: - Soft Ice-Lavender Right Rail
+
+    private func rightRail(_ palette: JarvisPalette, ink: Ink) -> some View {
+        let vitals = model.vitals
+        let hearing = model.microphone
+        let hot = heat(vitals.heat)
+        let stopOn = model.stopping.isOn
+
+        return VStack(spacing: 0) {
+            // Top utility bar sitting in the pure-white/obsidian header above the right rail.
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(stopOn ? palette.crimson : (model.voice == .listening ? palette.mint : palette.royalStart))
+                        .frame(width: 6.5, height: 6.5)
+                    Text(model.now, style: .time)
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.secondary)
+                }
+                Spacer()
+                Button { mute() } label: {
+                    Image(systemName: model.muted ? "mic.slash.fill" : "mic.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(model.muted ? palette.crimson : palette.primary)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(model.muted ? palette.crimson.opacity(0.14) : palette.tileSurface))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(model.muted ? "Unmute" : "Mute")
+
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(palette.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(palette.tileSurface))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 50)
+
+            // Soft ice-lavender rounded right panel.
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Voice & Guard")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(palette.primary)
+
+                // 2x2 color-coded Microphone / Conversation / Thermal / STOP tiles.
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        // Microphone tile — isolates LevelModel inside MicRow.
+                        Button { mute() } label: {
+                            functionTile(
+                                symbol: model.muted ? "mic.slash.fill" : "mic.fill",
+                                title: "Microphone",
+                                headerColors: model.muted
+                                    ? [Ink.hex(0xFF5D6C), Ink.hex(0xDF2D42)]
+                                    : [palette.tealStart, palette.tealEnd],
+                                palette: palette
+                            ) {
+                                MicRow(
+                                    name: hearing.name,
+                                    fallbackLevel: hearing.level,
+                                    muted: model.muted,
+                                    ink: ink,
+                                    meter: model.meter)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(model.muted ? "Unmute microphone" : "Mute microphone")
+
+                        // Conversation tile (Cobalt Blue).
+                        functionTile(
+                            symbol: "waveform.and.mic",
+                            title: "Conversation",
+                            headerColors: [Ink.hex(0x6394FF), Ink.hex(0x4672EB)],
+                            palette: palette
+                        ) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(hearing.delay.map { String(format: "%.1fs", $0) } ?? "—")
+                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.primary)
+                                    Spacer()
+                                    togglePill(active: hearing.connected, color: palette.mint, palette: palette)
+                                }
+                                Text(hearing.note)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(palette.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Conversation: \(hearing.note)")
+                    }
+
+                    HStack(spacing: 10) {
+                        // Thermal tile (Violet -> Amber/Crimson on heat alarm).
+                        let thermalHeader: [Color] = switch hot.alarm {
+                        case .none: [Ink.hex(0xBD78FF), Ink.hex(0x954DF2)]
+                        case .warning: [Ink.hex(0xFBBF24), Ink.hex(0xD97706)]
+                        case .critical: [Ink.hex(0xFF5D6C), Ink.hex(0xDC2626)]
+                        }
+                        functionTile(
+                            symbol: "thermometer.medium",
+                            title: "Thermal",
+                            headerColors: thermalHeader,
+                            palette: palette
+                        ) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(hot.word)
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundStyle(
+                                            hot.alarm == .none ? palette.primary : palette.alarmColor(hot.alarm, calm: palette.primary))
+                                    Spacer()
+                                    togglePill(
+                                        active: hot.alarm != .none,
+                                        color: palette.alarmColor(hot.alarm, calm: palette.violet),
+                                        palette: palette)
+                                }
+                                Text("macOS thermal")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(palette.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Thermal: \(hot.word)")
+
+                        // STOP tile (Coral-Red, clickable emergency stop).
+                        Button { stop() } label: {
+                            functionTile(
+                                symbol: "octagon.fill",
+                                title: "STOP",
+                                headerColors: stopOn
+                                    ? [Ink.hex(0xD94B57), Ink.hex(0xB82536)]
+                                    : [Ink.hex(0xFF6068), Ink.hex(0xDE293C)],
+                                palette: palette
+                            ) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Text(stopOn ? "Engaged" : "Halt Voi")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(stopOn ? palette.crimson : palette.primary)
+                                        Spacer()
+                                        togglePill(active: stopOn, color: palette.crimson, palette: palette)
+                                    }
+                                    Text(stopOn ? "Latch active" : "Emergency stop")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(palette.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Stop all of Voi's work")
+                    }
+                }
+
+                // Dual-layered indigo spline network chart.
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Network Traffic")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(palette.primary)
+                        Spacer()
+                        Text("2 MIN")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundStyle(palette.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        if model.downHistory.count < 2 && model.upHistory.count < 2 {
+                            Text("Waiting for network traffic")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 92, alignment: .center)
+                        } else {
+                            DualIndigoSplineChart(
+                                downValues: model.downHistory,
+                                upValues: model.upHistory,
+                                palette: palette)
+                        }
+
+                        // Throughput readout & slim dual-tone activity bar.
+                        HStack(spacing: 8) {
+                            HStack(spacing: 4) {
+                                Circle().fill(palette.royalStart).frame(width: 6, height: 6)
+                                Text("↓ " + (vitals.download == nil ? "n/a" : size(vitals.download) + "/s"))
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.primary)
+                            }
+                            Spacer(minLength: 4)
+                            HStack(spacing: 4) {
+                                Circle().fill(palette.periwinkle).frame(width: 6, height: 6)
+                                Text("↑ " + (vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s"))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.secondary)
+                            }
+                        }
+
+                        // Slim throughput balance track echoing Screenshot 2's bottom chart bar.
+                        let downVal = max(0, vitals.download ?? 0)
+                        let upVal = max(0, vitals.upload ?? 0)
+                        let totalNet = downVal + upVal
+                        let ratio = totalNet > 0 ? min(max(downVal / totalNet, 0.12), 0.92) : 0
+                        Canvas { context, area in
+                            let bg = Path(roundedRect: CGRect(origin: .zero, size: area), cornerRadius: area.height / 2)
+                            context.fill(bg, with: .color(palette.track))
+                            if totalNet > 0 {
+                                let fillW = max(8, area.width * ratio)
+                                let fg = Path(roundedRect: CGRect(x: 0, y: 0, width: fillW, height: area.height), cornerRadius: area.height / 2)
+                                context.fill(
+                                    fg,
+                                    with: .linearGradient(
+                                        Gradient(colors: [palette.royalStart, palette.periwinkle]),
+                                        startPoint: CGPoint(x: 0, y: 0),
+                                        endPoint: CGPoint(x: fillW, y: 0)))
+                            }
+                        }
+                        .frame(height: 4.5)
+                        .accessibilityHidden(true)
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(palette.elevatedCard)
+                            .shadow(color: palette.cardShadow, radius: 10, y: 3))
+                }
+
+                // Voi's Jobs section.
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("Voi's Jobs")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(palette.primary)
+                        Spacer()
+                        Text("UP \(duration(vitals.uptime))")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(palette.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        if model.jobs.isEmpty {
+                            Text("Idle — ask Voi to start something")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
+                                let dotColor = job.status == "running"
+                                    ? palette.royalStart
+                                    : job.status == "completed" ? palette.mint : palette.secondary
+                                HStack(spacing: 7) {
+                                    Circle().fill(dotColor).frame(width: 6.5, height: 6.5)
+                                    Text(job.title)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(palette.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text("\(job.cost.isEmpty ? "" : job.cost + " · ")\(duration(model.now.timeIntervalSince(job.since)))")
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.secondary)
+                                        .lineLimit(1)
+                                        .layoutPriority(1)
+                                }
                             }
                         }
                     }
-                    .frame(height: 42)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.elevatedCard)
+                            .shadow(color: palette.cardShadow, radius: 8, y: 2))
                 }
-            }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Eyebrow(text: "Busiest Apps", ink: ink)
-                if vitals.busiest.isEmpty {
-                    Text("Nothing much running").font(.system(size: 12)).foregroundStyle(ink.secondary)
-                }
-                ForEach(vitals.busiest, id: \.name) { app in
-                    let share = app.share.isFinite ? min(max(app.share, 0), 1) : 0
-                    HStack(spacing: 8) {
-                        Text(app.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
-                        Spacer(minLength: 8)
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(ink.track)
-                            Capsule().fill(ink.accent.opacity(0.9)).frame(width: max(4, 48 * share))
-                        }
-                        .frame(width: 48, height: 4.5)
-                        Text(percent(app.share))
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(ink.secondary)
-                            .frame(width: 42, alignment: .trailing)
-                    }
-                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 22, bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 24, topTrailingRadius: 0,
+                    style: .continuous)
+                    .fill(palette.rightRail))
         }
     }
 
-    private func right(_ ink: Ink) -> some View {
-        let vitals = model.vitals
-        let wifi = wifiQuality(vitals.wifiSignal)
-        let hot = heat(vitals.heat)
-        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
-        let speed = vitals.wifiSpeed.map { ", \(whole($0)) Mbit/s" } ?? ""
-        let hearing = model.microphone
-        return VStack(alignment: .leading, spacing: 22) {
-            wash(ink, tint: hearing.talking ? ink.mint : nil) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Eyebrow(text: "Voice Console", ink: ink).padding(.bottom, 2)
-                    MicRow(name: hearing.name, fallbackLevel: hearing.level, muted: model.muted, ink: ink, meter: model.meter)
-                    Row(
-                        symbol: "waveform.and.mic", name: "Conversation",
-                        note: hearing.note + (hearing.delay == nil ? "" : " · latency"),
-                        value: hearing.delay.map { String(format: "%.1f s", $0) } ?? "—",
-                        ink: ink, tint: hearing.connected ? ink.mint : ink.secondary
-                    ) { EmptyView() }
-                }
+    /// Signature color-capped function tile from Screenshot 2's right rail.
+    private func functionTile<Body: View>(
+        symbol: String,
+        title: String,
+        headerColors: [Color],
+        palette: JarvisPalette,
+        @ViewBuilder body: () -> Body
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 19, height: 19)
+                    .background(Circle().fill(Color.white.opacity(0.22)))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 7).padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(LinearGradient(colors: headerColors, startPoint: .topLeading, endPoint: .bottomTrailing)))
 
-            VStack(alignment: .leading, spacing: 0) {
-                Eyebrow(text: "System Vitals", ink: ink).padding(.bottom, 6)
-                Row(
-                    symbol: "memorychip", name: "Memory",
-                    note: alarm(vitals.memory) == .none ? "\(size(vitals.memoryUsed)) used" : word(for: alarm(vitals.memory)),
-                    value: percent(vitals.memory), ink: ink, tint: ink.accent
-                ) { Meter(value: vitals.memory, alarm: alarm(vitals.memory), ink: ink, tint: ink.accent) }
-                Row(
-                    symbol: "cube", name: "Graphics", note: vitals.gpu == nil ? "Not reported" : word(for: alarm(vitals.gpu)),
-                    value: percent(vitals.gpu), ink: ink, tint: ink.steel
-                ) { Meter(value: vitals.gpu, alarm: alarm(vitals.gpu), ink: ink, tint: ink.steel) }
-                Row(
-                    symbol: "wifi", name: vitals.wifiName ?? "Wi-Fi", note: wifi.word + speed,
-                    value: vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a", ink: ink, tint: ink.mint
-                ) { SignalBars(level: wifi.level, ink: ink) }
-                Row(
-                    symbol: "arrow.down", name: "Download", note: "Last 2 minutes",
-                    value: vitals.download == nil ? "n/a" : size(vitals.download) + "/s", ink: ink, tint: ink.mint
-                ) { Trend(values: model.downHistory, color: ink.mint).frame(width: 76, height: 22) }
-                Row(
-                    symbol: "arrow.up", name: "Upload", note: "Last 2 minutes",
-                    value: vitals.upload == nil ? "n/a" : size(vitals.upload) + "/s", ink: ink, tint: ink.accent
-                ) { Trend(values: model.upHistory, color: ink.accent).frame(width: 76, height: 22) }
-                Row(
-                    symbol: "internaldrive", name: "Disk", note: "\(size(vitals.diskFree)) free",
-                    value: percent(diskUsed), ink: ink, tint: ink.steel
-                ) { Meter(value: diskUsed, alarm: alarm(diskUsed), ink: ink, tint: ink.steel) }
-                Row(
-                    symbol: "thermometer.medium", name: "Thermal", note: "macOS thermal state",
-                    value: hot.word, ink: ink, tint: Ink.color(of: hot.alarm, or: ink.secondary)
-                ) { EmptyView() }
-                if let battery = vitals.battery {
-                    let bAlarm: Alarm = battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none
-                    Row(
-                        symbol: vitals.charging ? "battery.100percent.bolt" : "battery.75percent", name: "Battery",
-                        note: vitals.charging ? "Charging" : battery <= 0.2 ? "Low" : "On battery",
-                        value: percent(battery), ink: ink, tint: Ink.color(of: bAlarm, or: ink.mint)
-                    ) { Meter(value: battery, alarm: bAlarm, ink: ink, tint: ink.mint) }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Eyebrow(text: "Voi's Jobs", ink: ink)
-                    Spacer()
-                    Text("UP \(duration(vitals.uptime))")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ink.secondary)
-                }
-                if model.jobs.isEmpty {
-                    Text("Idle — ask Voi to start something").font(.system(size: 11.5)).foregroundStyle(ink.secondary)
-                }
-                ForEach(Array(model.jobs.prefix(3).enumerated()), id: \.offset) { _, job in
-                    let dotColor = job.status == "running" ? ink.accent : job.status == "completed" ? ink.mint : ink.secondary
-                    HStack(spacing: 7) {
-                        Circle().fill(dotColor).frame(width: 6, height: 6)
-                        Text(job.title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(ink.primary)
-                        Spacer(minLength: 6)
-                        Text("\(job.cost.isEmpty ? "" : job.cost + " · ")\(duration(model.now.timeIntervalSince(job.since)))")
-                            .font(.system(size: 11, design: .monospaced))
-                            .lineLimit(1).layoutPriority(1).foregroundStyle(ink.secondary)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
+            body()
+                .padding(.horizontal, 2)
         }
+        .padding(7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(palette.elevatedCard)
+                .shadow(color: palette.cardShadow, radius: 10, y: 3))
+    }
+
+    /// Small capsule status switch echoing Screenshot 2's toggle pills.
+    private func togglePill(active: Bool, color: Color, palette: JarvisPalette) -> some View {
+        ZStack(alignment: active ? .trailing : .leading) {
+            Capsule()
+                .fill(active ? color.opacity(0.25) : palette.track)
+                .frame(width: 24, height: 13)
+            Circle()
+                .fill(active ? color : palette.secondary.opacity(0.55))
+                .frame(width: 9, height: 9)
+                .padding(2)
+        }
+        .accessibilityHidden(true)
     }
 }
 
