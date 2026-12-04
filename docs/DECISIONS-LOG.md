@@ -2863,6 +2863,36 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Developer messages of 2026-12-04.
 
+### D-097: T20 first batch: probes, window placement and free time
+
+- **Timestamp (UTC):** recorded 2026-12-04T19:20:43Z (`date -u`)
+- **Task/step:** T20 first batch, branch `feat/t20-parallel-demos`.
+- **Status:** Built. The next pieces wait for design approval (D-096).
+- **Decisions made while building:**
+  1. Voi's visible window is started off screen and moved over the private pipe
+     (`Browser.setWindowBounds`). Started in place, Chrome takes focus; moved, it does
+     not (F7, three runs out of three).
+  2. Placement order: beside your window in the gap that holds the biggest window
+     (right, left, below, above on ties), then another display, then behind your window
+     at exactly its size. Only the window you work in is protected
+     (`context/free_space.py`).
+  3. Pages is driven by AppleScript, addressed by bundle `com.apple.Pages` (here "Pages
+     Creator Studio"), and shown with `NSRunningApplication.unhide()`, which does not
+     take focus (F8). Saves are sent without waiting for an answer.
+  4. Free time: working hours on the wall clock, start times on marks from local
+     midnight, a buffer around meetings, suggestions spread over days and never
+     overlapping, all arithmetic in UTC, searches of at most 366 days
+     (`execution/free_time.py`). A skipped hour is not offered; a repeated hour is
+     offered once.
+- **Evidence:** F7 and F8 in `docs/FEASIBILITY.md`. 1,822 tests pass, 90.75% coverage;
+  both new modules 100% line and branch; the property tests held for 20,000 random
+  screens and 5,000 random calendars.
+- **Affected files:** `experiments/side_window/`, `experiments/pages/`,
+  `src/voi/context/free_space.py`, `src/voi/execution/free_time.py`, their tests,
+  `docs/FEASIBILITY.md`, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Probe output and test runs on the developer's Mac.
+
 ---
 
 ## Open items
