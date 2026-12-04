@@ -3,13 +3,15 @@
 The whole way, with the real Claude Code, is in ``test_handyman.py``.
 """
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
 from fake_google import FakeGoogle, Passes
+from store_builders import CORRELATION, make_attempt, make_task
 
 from voi.agents import handyman, toolserver
 from voi.execution import (
@@ -20,7 +22,10 @@ from voi.execution import (
     steps,
     toolbox,
 )
+from voi.memory import state_store
 from voi.orchestration import executor
+from voi.runtime import asking, delegation
+from voi.security import engine
 from voi.security import models as security_models
 
 
@@ -39,6 +44,7 @@ class Owner:
         self._unproved: set[Any] = set()
         self._pages: Any = lambda: None
         self._google: Any = lambda: None
+        self._asks: Any = None
         self.decisions: list[Any] = []
 
         async def authorize(_context: Any, operation: Any) -> Any:
@@ -46,7 +52,7 @@ class Owner:
             self.decisions.append(operation)
             return SimpleNamespace(decision=security_models.Decision.ALLOW)
 
-        self._permissions = lambda: SimpleNamespace(authorize=authorize)
+        self._permissions: Any = lambda: SimpleNamespace(authorize=authorize)
 
         async def search(question: str) -> research.Findings:
             """Be Google."""
@@ -271,11 +277,105 @@ async def test_google_tools_only_when_signed_in_and_through_the_engine(
     offered = {tool.name: tool for tool in bench.tools}
     assert {"gdoc_start", "gdoc_read", "gdoc_write", "mail_draft"} <= set(offered)
     assert not any("send" in name for name in offered)
+    with pytest.raises(toolserver.ToolError, match="cannot ask the user"):
+        await offered["gdoc_start"].work({"title": "Plan"})
+    assert google.docs == {}
+    clicks: list[Any] = []
+
+    async def ask(_context: Any, operation: Any, title: str, detail: str) -> bool:
+        """Be the approval desk, and click yes."""
+        clicks.append((operation, title, detail))
+        return True
+
+    owner._asks = SimpleNamespace(ask=ask)
     await offered["gdoc_start"].work({"title": "Plan"})
-    (asked,) = owner.decisions
+    [(asked, _title, detail)] = clicks
     assert (asked.tool, asked.summary) == (google_tools.DOCS_TOOL, "make a Google Doc")
+    assert asked.risk is security_models.RiskLevel.CONSEQUENTIAL
+    assert "'Plan'" in detail
     pinned = [step.place for notes in owner._board._jobs.values() for step in notes]
     assert pinned == ["https://docs.google.com/document/d/doc1/edit"]
     assert {google_tools.DOCS_TOOL, google_tools.MAIL_TOOL} <= set(
         handyman.ALLOWANCE.tools
     )
+
+
+class _Finger:
+    """The Voi app's question window, with a finger that answers every question."""
+
+    def __init__(self, desk: asking.ApprovalDesk, yes: bool) -> None:
+        """Answer yes or no, a moment after each question."""
+        self.desk, self.yes = desk, yes
+        self.asked: list[str] = []
+
+    def ask_step(self, number: str, title: str, _detail: str) -> bool:
+        """Show the question, then click."""
+        self.asked.append(title)
+        asyncio.get_running_loop().call_soon(self.desk.hear, number, self.yes)
+        return True
+
+    def end_ask(self, _number: str) -> None:
+        """Nothing to take away."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("yes", [True, False])
+async def test_the_real_engine_asks_you_about_google_writes_only(
+    tmp_path: Path, store: state_store.StateStore, yes: bool
+) -> None:
+    """With a worker job's own grant, a new doc and a draft wait for a click; reading
+    mail and plain steps do not; a no means nothing is written."""
+    permissions = engine.PermissionEngine(
+        store,
+        delegation.grant_template(
+            (), {"worker": cast(Any, SimpleNamespace(allowance=handyman.ALLOWANCE))}
+        ),
+    )
+    grant = permissions.new_grant(uuid4(), allowance=handyman.ALLOWANCE)
+    task = make_task(id=grant.task_id, permission_grant_id=grant.id)
+    attempt = make_attempt(task)
+    async with store.transaction("test", CORRELATION) as tx:
+        await tx.add_task(task)
+        await permissions.add_grant(tx, grant)
+        await tx.start_attempt(task, attempt)
+    owner = Owner()
+    owner._permissions = lambda: permissions
+    desk = asking.ApprovalDesk(lambda: permissions, seconds=5)
+    finger = _Finger(desk, yes)
+    desk.window = finger
+    owner._asks = desk
+    google = FakeGoogle()
+    google.add_mail("m1", "ana@example.com", "Lunch?", "Thursday?")
+    owner._google = lambda: google_api.Google(Passes(), google.send)
+    (tmp_path / "r").mkdir()
+    (tmp_path / "r" / "work").mkdir()
+    context = security_models.ExecutionContext(
+        task_id=task.id, attempt_id=attempt.id, revision=1
+    )
+    bench = handyman._Bench(
+        owner,  # type: ignore[arg-type]
+        str(tmp_path / "r"),
+        task,
+        context,
+        executor.CancellationToken(),
+    )
+    offered = {tool.name: tool for tool in bench.tools}
+    await offered["mail_read"].work({"id": "m1"})
+    assert finger.asked == []
+    for name, given in (
+        ("gdoc_start", {"title": "Plan"}),
+        (
+            "mail_draft",
+            {"to": "a@b.example", "subject": "S", "body": "B", "reply_to": ""},
+        ),
+    ):
+        if yes:
+            await offered[name].work(given)
+        else:
+            with pytest.raises(toolserver.ToolError, match="did not approve"):
+                await offered[name].work(given)
+    assert finger.asked == ["Make a Google Doc?", "Save a Gmail draft?"]
+    assert (len(google.docs), len(google.drafts)) == ((1, 1) if yes else (0, 0))
+    if yes:
+        await offered["gdoc_write"].work({"style": "paragraph", "text": "More"})
+        assert len(finger.asked) == 2
