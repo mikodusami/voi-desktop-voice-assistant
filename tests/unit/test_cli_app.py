@@ -676,3 +676,46 @@ async def test_the_browser_window_needs_a_click_and_no_stop() -> None:
         assert opened is expected
         assert len(desk.asked) == asked
         assert all("https://a.example/" in text for text in desk.asked)
+
+
+def test_google_sign_in_needs_your_own_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a key in the usual place, Voi points to the setup guide."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    result = CliRunner().invoke(app_module.app, ["google-sign-in"])
+    assert result.exit_code == 1
+    assert "google_credentials.json" in result.output
+    assert "GOOGLE-SETUP.md" in result.output
+
+
+def test_google_sign_in_reads_the_usual_place(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The key is found at ~/.config/voi, and its secret is never printed."""
+    from voi.security import google_account
+
+    folder = tmp_path / ".config" / "voi"
+    folder.mkdir(parents=True)
+    (folder / "google_credentials.json").write_text(
+        '{"installed": {"client_id": "9-z.apps.googleusercontent.com",'
+        f' "client_secret": "{_CANARY}"}}}}'
+    )
+    monkeypatch.setenv("HOME", str(tmp_path))
+    saved: dict[str, str] = {}
+
+    async def signed(*_args: Any, **_kwargs: Any) -> SecretStr:
+        """Google says yes without a browser."""
+        return SecretStr("1//refresh")
+
+    monkeypatch.setattr(google_account, "sign_in", signed)
+    monkeypatch.setattr(
+        credentials,
+        "save_credential",
+        lambda name, value, *_rest: saved.__setitem__(name, value.get_secret_value()),
+    )
+    result = CliRunner().invoke(app_module.app, ["google-sign-in"])
+    assert result.exit_code == 0, result.output
+    assert saved["GOOGLE_REFRESH_TOKEN"] == "1//refresh"  # noqa: S105 (a fake)
+    assert _CANARY in saved["GOOGLE_OAUTH_CLIENT"]
+    assert _CANARY not in result.output
