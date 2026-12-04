@@ -25,7 +25,16 @@ from uuid import UUID
 from voi import config
 from voi.agents import claude, editor, gatekeeper, toolserver, workspace
 from voi.core import models
-from voi.execution import documents, pages_tools, reports, research, suite, toolbox
+from voi.execution import (
+    documents,
+    google_api,
+    google_tools,
+    pages_tools,
+    reports,
+    research,
+    suite,
+    toolbox,
+)
 from voi.memory import ledger
 from voi.orchestration import executor
 from voi.security import files
@@ -39,7 +48,15 @@ EXECUTOR_ID: Final[str] = "worker"
 _MAKE: Final[str] = "room.make"
 
 ALLOWANCE: Final[security_models.Allowance] = security_models.Allowance(
-    tools=(_MAKE, toolbox.TOOL, suite.TOOL, research.TOOL, pages_tools.TOOL),
+    tools=(
+        _MAKE,
+        toolbox.TOOL,
+        suite.TOOL,
+        research.TOOL,
+        pages_tools.TOOL,
+        google_tools.DOCS_TOOL,
+        google_tools.MAIL_TOOL,
+    ),
     domains=(gatekeeper.HOST, research.HOST),
     risk=security_models.RiskLevel.REVERSIBLE,
 )
@@ -79,6 +96,13 @@ If the user wants the result in Pages and pages_start is on offer, write it ther
 with pages_start, pages_write and pages_finish instead of a file: the user watches it \
 appear beside their work.
 
+If the user wants to write together in a Google Doc and gdoc_start is on offer, make \
+one with gdoc_start; the user sees its link and may write in it while you do. Read it \
+with gdoc_read before each addition and follow what the user wrote there. If the job \
+is about the user's mail and mail_search is on offer, use mail_search and mail_read, \
+and put answers in drafts with mail_draft; nothing is ever sent. In the report, list \
+each draft, and suggest times for any meetings so the user can book them by voice.
+
 Leave only what the user should get: results in sensible formats with clear names, and \
 for existing projects small changes in the style of what is there. Delete your scratch \
 files. If there are tests, run them, and do not weaken them to make them pass.
@@ -107,6 +131,7 @@ class Handyman(editor.ClaudeEditor):
         search_model: str = "gemini",
         results: Path,
         pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
+        google: Callable[[], google_api.Google | None] = lambda: None,
         **options: Any,
     ) -> None:
         """Take the same parts as an editing Claude, and some more.
@@ -115,6 +140,7 @@ class Handyman(editor.ClaudeEditor):
         - ``search`` and ``prices``: research on the web, and what it costs.
         - ``results``: where files of jobs without a folder are kept.
         - ``pages``: the Voi app, if it is running, to write results into Pages.
+        - ``google``: your Google account, if you signed in, for Docs and Gmail.
         """
         super().__init__(*parts, **options)
         self._reader = reader
@@ -123,6 +149,7 @@ class Handyman(editor.ClaudeEditor):
         self._search_model = search_model
         self._results = results
         self._pages = pages
+        self._google = google
         self._searched: dict[UUID, int] = {}
         """Questions to the web so far, per attempt. All its models share the limit."""
         self._unproved: set[UUID] = set()
@@ -274,6 +301,18 @@ class _Bench:
                 lambda summary: self._allow(pages_tools.TOOL, summary),
             )
         )
+        account = owner._google()
+        self._google: tuple[toolserver.Tool, ...] = ()
+        if account is not None:
+            docs = google_tools.DocsBench(
+                account,
+                lambda summary: self._allow(google_tools.DOCS_TOOL, summary),
+                lambda link: owner._board.note(task.id, "open", link),
+            )
+            mail = google_tools.MailBench(
+                account, lambda summary: self._allow(google_tools.MAIL_TOOL, summary)
+            )
+            self._google = (*docs.tools, *mail.tools)
 
     @property
     def tools(self) -> tuple[toolserver.Tool, ...]:
@@ -311,6 +350,7 @@ class _Bench:
                 self._web,
             ),
             *(self._writer.tools if self._writer is not None else ()),
+            *self._google,
         )
 
     async def _allow(
