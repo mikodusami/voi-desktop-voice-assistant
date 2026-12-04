@@ -29,7 +29,15 @@ from voi import config
 from voi.agents import claude, editor, handyman, sandbox
 from voi.browser import by_hand, worker
 from voi.conversation import tools
-from voi.execution import changes, documents, file_map, research, steps, suite
+from voi.execution import (
+    changes,
+    documents,
+    file_map,
+    pages_tools,
+    research,
+    steps,
+    suite,
+)
 from voi.memory import ledger, state_store
 from voi.memory import notices as memory_notices
 from voi.orchestration import executor, orchestrator
@@ -177,6 +185,7 @@ def make_policies(
     asks: asking.ApprovalDesk | None = None,
     hands: by_hand.BrowserDesk | None = None,
     choose: Callable[[str], suite.Plan] = suite.plan_for,
+    pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -189,6 +198,8 @@ def make_policies(
     ``hands`` to give the browser to the user.
 
     ``board`` is where they pin their steps for the live map.
+
+    ``pages`` returns the Voi app while it runs, so that jobs can write into Pages.
 
     ``ask`` returns the permission engine. The engine needs the workers' allowances
     first, and the workers need the engine, so they get a way to find it later.
@@ -259,6 +270,7 @@ def make_policies(
                 prices=settings.models,
                 search_model=settings.research.model,
                 results=report_folder.parent / "results",
+                pages=pages,
                 load_input=loader,
             ),
             max_concurrent=limits.max_concurrent_sessions,
