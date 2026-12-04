@@ -118,6 +118,7 @@ func serve(_ path: String) {
     ears.setLocked(CommandLine.arguments.contains("--locked") || (file == nil && alreadyLocked))
 
     let calendar = CalendarDesk()
+    let pages = PagesDesk()
     let microphone = MicrophoneQuestion(isFile: file != nil) {
         wire.send(["type": "problem", "text": "Allow Voi in System Settings > Privacy & Security > Microphone."])
         wire.send(["type": "menu", "action": "talk", "on": false])
@@ -227,6 +228,11 @@ func serve(_ path: String) {
                 }
             case "calendar_busy", "calendar_add", "calendar_remove":
                 calendar.handle(message) { answer in wire.send(answer) }
+            case "pages_new", "pages_add", "pages_show", "pages_save":
+                pages.handle(message) { answer in wire.send(answer) }
+            case "layout":
+                let id = message["id"] as? Int ?? 0
+                DispatchQueue.main.async { wire.send(["type": "answer", "id": id, "answer": layout()]) }
             case "vitals":
                 // Only when somebody asked Voi about the computer.
                 DispatchQueue.global(qos: .utility).async { wire.send(["type": "vitals", "vitals": measure()]) }
