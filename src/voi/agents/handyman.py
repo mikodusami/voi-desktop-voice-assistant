@@ -37,6 +37,7 @@ from voi.execution import (
 )
 from voi.memory import ledger
 from voi.orchestration import executor
+from voi.runtime import asking
 from voi.security import files
 from voi.security import models as security_models
 
@@ -58,11 +59,13 @@ ALLOWANCE: Final[security_models.Allowance] = security_models.Allowance(
         google_tools.MAIL_TOOL,
     ),
     domains=(gatekeeper.HOST, research.HOST),
-    risk=security_models.RiskLevel.REVERSIBLE,
+    risk=security_models.RiskLevel.CONSEQUENTIAL,
 )
 """Work on a copy, run things in the room, and ask two servers.
 
-It writes nowhere else.
+It writes nowhere else, except into your Google account. That is why the most is
+CONSEQUENTIAL: a new Google Doc or a Gmail draft waits for your click. Voi's code labels
+every step, and every other step is REVERSIBLE or less, so it never asks.
 """
 
 _SHOWN: Final[int] = 20_000
@@ -100,8 +103,10 @@ If the user wants to write together in a Google Doc and gdoc_start is on offer, 
 one with gdoc_start; the user sees its link and may write in it while you do. Read it \
 with gdoc_read before each addition and follow what the user wrote there. If the job \
 is about the user's mail and mail_search is on offer, use mail_search and mail_read, \
-and put answers in drafts with mail_draft; nothing is ever sent. In the report, list \
-each draft, and suggest times for any meetings so the user can book them by voice.
+and put answers in drafts with mail_draft; nothing is ever sent. gdoc_start and each \
+mail_draft wait for the user's click; if the user says no, leave it out. In the \
+report, list each draft, and suggest times for any meetings so the user can book them \
+by voice.
 
 Leave only what the user should get: results in sensible formats with clear names, and \
 for existing projects small changes in the style of what is there. Delete your scratch \
@@ -132,6 +137,7 @@ class Handyman(editor.ClaudeEditor):
         results: Path,
         pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
         google: Callable[[], google_api.Google | None] = lambda: None,
+        asks: asking.ApprovalDesk | None = None,
         **options: Any,
     ) -> None:
         """Take the same parts as an editing Claude, and some more.
@@ -141,6 +147,8 @@ class Handyman(editor.ClaudeEditor):
         - ``results``: where files of jobs without a folder are kept.
         - ``pages``: the Voi app, if it is running, to write results into Pages.
         - ``google``: your Google account, if you signed in, for Docs and Gmail.
+        - ``asks``: shows you a question in the Voi app. Without it, nothing is written
+          into your Google account.
         """
         super().__init__(*parts, **options)
         self._reader = reader
@@ -150,6 +158,7 @@ class Handyman(editor.ClaudeEditor):
         self._results = results
         self._pages = pages
         self._google = google
+        self._asks = asks
         self._searched: dict[UUID, int] = {}
         """Questions to the web so far, per attempt. All its models share the limit."""
         self._unproved: set[UUID] = set()
@@ -307,10 +316,17 @@ class _Bench:
             docs = google_tools.DocsBench(
                 account,
                 lambda summary: self._allow(google_tools.DOCS_TOOL, summary),
+                lambda summary, title, detail: self._confirm(
+                    google_tools.DOCS_TOOL, summary, title, detail
+                ),
                 lambda link: owner._board.note(task.id, "open", link),
             )
             mail = google_tools.MailBench(
-                account, lambda summary: self._allow(google_tools.MAIL_TOOL, summary)
+                account,
+                lambda summary: self._allow(google_tools.MAIL_TOOL, summary),
+                lambda summary, title, detail: self._confirm(
+                    google_tools.MAIL_TOOL, summary, title, detail
+                ),
             )
             self._google = (*docs.tools, *mail.tools)
 
@@ -369,6 +385,26 @@ class _Bench:
         )
         if answer.decision is not security_models.Decision.ALLOW:
             raise toolserver.ToolError(f"Voi does not allow this: {answer.reason}.")
+
+    async def _confirm(self, tool: str, summary: str, title: str, detail: str) -> None:
+        """Ask the engine and then you, for a step that writes into your account.
+
+        The yes covers exactly this step, once. No app, no click in time, or a no: the
+        step is not done, and Claude is told so.
+        """
+        desk = self._owner._asks
+        if desk is None:
+            raise toolserver.ToolError(
+                "Voi cannot ask the user right now, so this was not done."
+            )
+        operation = security_models.Operation(
+            tool=tool, risk=security_models.RiskLevel.CONSEQUENTIAL, summary=summary
+        )
+        if not await desk.ask(self._context, operation, title, detail):
+            raise toolserver.ToolError(
+                "The user did not approve this, so it was not done. Do not ask again"
+                " unless the user tells you to."
+            )
 
     async def _command(self, given: dict[str, Any]) -> str:
         """Run one command behind the wall."""
