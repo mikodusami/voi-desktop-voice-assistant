@@ -24,3 +24,6 @@ client_secret*.json
 google_credentials*.json
 token*.json
 credentials.json
+
+# Local notes about problems; not for the repository
+problems.md
