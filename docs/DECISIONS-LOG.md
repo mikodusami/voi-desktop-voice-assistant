@@ -2831,6 +2831,45 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Developer message.
 
+### D-098: Import modules in twelve more source files
+
+- **Timestamp (UTC):** recorded 2026-12-04T19:41:22Z (`date -u`).
+- **Task/step:** Imports rule (D-044) across `src`, branch `refactor/imports` from
+  `main`, in its own worktree `../voi-imports`.
+- **Status:** Approved by the developer ("yes but be careful to not interfere with the
+  files claude may be editing"). Not merged; nothing pushed.
+- **Decision:**
+  1. A scan of all 95 files in `src` found 13 that import names from Voi modules
+     (100 names). Twelve now import the module: `audio/buffers.py`,
+     `audio/mic_check.py`, `cli/diagnostics.py`, `cli/settings_file.py`,
+     `core/transitions.py`, `events/bus.py`, `memory/state_store.py`,
+     `orchestration/executor.py`, `orchestration/orchestrator.py`,
+     `runtime/supervisor.py`, `security/models.py`, `voice/gemini.py`.
+  2. `security/engine.py` is left as it is. The T20 branch is changing it, and the
+     work is done in a separate worktree so the other agent's folder is untouched.
+  3. `voi.security.models` is `security_models`, as in the files that already follow
+     the rule; every other module keeps its own name.
+  4. `cli/diagnostics.py` no longer lists `CREDENTIAL_NAMES` and `KEYCHAIN_SERVICE`
+     in `__all__`; they belong to `security/credentials.py`. Two tests now use the
+     owning module: `test_diagnostics.py` reads the names from `credentials`, and
+     `test_money_commands.py` replaces `write_file` in `security.files`.
+  5. Comments, docstrings and the rest of each test file are unchanged. Aliases such
+     as `announcer as notifications` are left for the developer to decide.
+- **Evidence:** for every converted file, a script compared its syntax tree with
+  `main` and found that only imports and names changed (and, in `diagnostics.py`,
+  the two `__all__` entries). A rescan finds no remaining violations outside
+  `security/engine.py`. Ruff, ruff format and mypy pass; 1,731 tests pass with 90.53%
+  coverage. Each file is its own commit, so the commit for `settings_file.py` alone
+  fails one test until the `test_money_commands.py` commit that follows it.
+- **Rationale:** The developer can see where each name comes from.
+- **Alternatives considered:** Working on `feat/t20-parallel-demos` (rejected: it
+  would change files under the other agent); converting `security/engine.py` now
+  (rejected: it would conflict with T20's changes).
+- **Affected files:** the twelve files above, `tests/unit/test_diagnostics.py`,
+  `tests/unit/test_money_commands.py`, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer messages; scan and test output.
+
 ---
 
 ## Open items
