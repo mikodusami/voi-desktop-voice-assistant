@@ -3082,6 +3082,61 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Developer message ("go build the code, i will do the setup stuff").
 
+### D-103: Google writes need your click; each person brings their own Google project
+
+- **Timestamp (UTC):** recorded 2026-12-04T21:07Z (`date -u`)
+- **Task/step:** T20, branch `feat/t20-parallel-demos`.
+- **Status:** Built and tested against a fake Google and the real permission engine.
+  The developer's Google Cloud project is set up (External, Testing, one test user,
+  Desktop app key); the real sign-in is next.
+- **Decisions:**
+  1. Voi ships with no Google project, key or token. Each person makes their own
+     (`docs/GOOGLE-SETUP.md`). In Testing mode only listed test users can sign in, so a
+     copy of this code cannot use the developer's project. `.gitignore` refuses
+     `client_secret*.json`, `google_credentials*.json`, `token*.json` and
+     `credentials.json`; the repository and its history hold no real client id or
+     secret (checked).
+  2. `voi google-sign-in` reads `~/.config/voi/google_credentials.json` when no file is
+     given. Without a key it names that place and the guide. It never prints the
+     secret.
+  3. Writing into the account needs the user's click, through the approval desk the
+     browser worker uses: one click for `gdoc_start` (making the document and letting
+     the job read and write in that one document), one per `mail_draft` (shown with To,
+     Subject, reply or new, and the first 600 characters). Reading mail and writing in
+     the job's own document need no click; a click per paragraph would end co-writing.
+     No app, no click within the desk's time, or a no: the step is not done.
+  4. For that, the worker allowance's highest risk went from REVERSIBLE to
+     CONSEQUENTIAL, as the browser worker's already was. Voi's code labels each
+     operation; only the two Google writes are CONSEQUENTIAL, so no other worker step
+     asks. PRIVILEGED stays refused.
+  5. Hour-long access passes stay in Voi's memory, not the Keychain (developer's
+     choice): a Keychain copy would be readable by any program running as the user
+     through `/usr/bin/security`, for the small gain of one renewal after a restart. The
+     refresh token and the key stay in the Keychain.
+  6. Containment checked by a real sandbox test: neither Claude's wall nor the tool
+     room's wall can read a key under `~/.config/voi` or look up
+     `GOOGLE_REFRESH_TOKEN` in the Keychain, and no program folder opened to the room
+     contains `~/.config/voi`.
+- **Evidence:** 2,094 tests pass, 91.77% coverage. The click test runs the real engine,
+  grant template, Handyman allowance and approval desk, with yes and with no.
+- **Not tested:** the real Google, and the click in the real Swift window for these
+  two questions (the window itself is tested with the browser worker).
+- **Known limit:** items that `security add-generic-password` writes trust
+  `/usr/bin/security`, so programs running as the user outside the walls can read them
+  without a prompt. This holds for every Voi credential, not only Google's.
+- **Affected files:** `.gitignore`, `docs/GOOGLE-SETUP.md`, `src/voi/cli/app.py`,
+  `src/voi/execution/google_tools.py`, `src/voi/agents/handyman.py`,
+  `src/voi/runtime/delegation.py`, `src/voi/voice/can_worker.md`,
+  `tests/unit/test_cli_app.py`, `tests/unit/test_google_tools.py`,
+  `tests/security/test_sandbox.py`, `tests/security/test_handyman_bench.py`, this log.
+- **Supersedes / Superseded by:** D-102 items 1 (the key file is now optional) and 6
+  (writes also need a click) / None.
+- **Source:** Developer's setup note ("require explicit user approval for external
+  write operations", "keep credentials inaccessible to autonomous workers", "Do not
+  commit credentials or tokens"), "ensure that other people who clone this repo arent
+  able to use the cloud project", and the approval of this design and of memory-only
+  passes.
+
 ---
 
 ## Open items
