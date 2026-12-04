@@ -282,6 +282,7 @@ def make_policies(
                 results=report_folder.parent / "results",
                 pages=pages,
                 google=google,
+                asks=asks,
                 load_input=loader,
                 steering=wheel,
             ),
