@@ -28,9 +28,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from voi.context import free_space
 from voi.ipc import protocol, sockets
 
-__all__ = ["MENU_ACTIONS", "CalendarError", "Companion", "CompanionError"]
+__all__ = [
+    "MENU_ACTIONS",
+    "CalendarError",
+    "Companion",
+    "CompanionError",
+    "PagesError",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -59,6 +66,11 @@ look free where it is not. A thousand pairs fit well inside one 64 KB message.""
 _LATEST: Final[float] = 1e11
 """Seconds since 1970 beyond any real calendar (the year 5138), and within Python's."""
 _MOST_ID: Final[int] = 200
+_PAGES_SECONDS: Final[float] = 60.0
+"""How long a Pages step may take. The first one starts Pages and may wait for the
+user's answer to macOS, which asks whether Voi may control Pages."""
+_MOST_DOCUMENT_ID: Final[int] = 100
+_MOST_SCREENS: Final[int] = 16
 
 _OLDEST_PHRASE: Final[float] = 15.0
 """A spoken answer that took longer to arrive does not count."""
@@ -85,6 +97,29 @@ class CompanionError(Exception):
 
 class CalendarError(Exception):
     """A calendar question got no usable answer. The message is safe to show."""
+
+
+class PagesError(Exception):
+    """A Pages step was not done. The message is safe to show."""
+
+
+def _rect(raw: Any) -> free_space.Rect | None:
+    """A rectangle with room in it, or ``None`` for anything else."""
+    if not isinstance(raw, dict):
+        return None
+    numbers = [
+        float(n)
+        for n in (raw.get(key) for key in ("x", "y", "width", "height"))
+        if isinstance(n, int | float) and not isinstance(n, bool)
+    ]
+    if len(numbers) != 4 or not all(
+        math.isfinite(n) and abs(n) < 100_000 for n in numbers
+    ):
+        return None
+    x, y, width, height = numbers
+    if width <= 0 or height <= 0:
+        return None
+    return free_space.Rect(x, y, width, height)
 
 
 def _seconds(moment: datetime) -> float:
@@ -459,16 +494,84 @@ class Companion:
 
     async def _ask_calendar(self, kind: str, details: dict[str, Any]) -> Any:
         """Ask the app a calendar question. A refusal from the app becomes an error."""
+        return await self._ask_app(kind, details, _CALENDAR_SECONDS, CalendarError)
+
+    async def ask_layout(
+        self,
+    ) -> tuple[list[free_space.Rect], free_space.Rect | None] | None:
+        """Ask where the displays and the front window are, or ``None`` if unknown.
+
+        Only frames come back: the app sends no titles, and anything else is dropped.
+        A front window that makes no sense counts as none.
+        """
         if self._writer is None:
-            raise CalendarError("The Voi app is not running.")
+            return None
         async with self._asking:
-            answer = await self._ask(kind, details, _CALENDAR_SECONDS)
+            answer = await self._ask("layout", {})
+        if not isinstance(answer, dict):
+            return None
+        raw = answer.get("screens")
+        if not isinstance(raw, list) or not 0 < len(raw) <= _MOST_SCREENS:
+            return None
+        screens = [_rect(screen) for screen in raw]
+        found = [screen for screen in screens if screen is not None]
+        if len(found) != len(screens):
+            return None
+        return found, _rect(answer.get("front"))
+
+    async def pages_new(self) -> str:
+        """Make a new Pages document; return its identifier. Raises ``PagesError``."""
+        answer = await self._ask_app("pages_new", {}, _PAGES_SECONDS, PagesError)
+        made = answer.get("document") if isinstance(answer, dict) else None
+        if (
+            not isinstance(made, str)
+            or not 0 < len(made) <= _MOST_DOCUMENT_ID
+            or not made.isprintable()
+        ):
+            raise PagesError("Pages' answer could not be read.")
+        return made
+
+    async def pages_add(self, document: str, text: str, font: str, size: int) -> None:
+        """Add one paragraph at the end of ``document``. Raises ``PagesError``."""
+        details = {"document": document, "text": text, "font": font, "size": size}
+        answer = await self._ask_app("pages_add", details, _PAGES_SECONDS, PagesError)
+        number = answer.get("paragraph") if isinstance(answer, dict) else None
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise PagesError("Pages' answer could not be read.")
+
+    async def pages_show(self, document: str, frame: free_space.Rect) -> None:
+        """Place the document's window at ``frame`` and show it without focus."""
+        x, y, width, height = frame.pixels()
+        details = {"document": document, "x": x, "y": y, "width": width}
+        details["height"] = height
+        answer = await self._ask_app("pages_show", details, _PAGES_SECONDS, PagesError)
+        if not isinstance(answer, dict) or answer.get("shown") is not True:
+            raise PagesError("Pages' answer could not be read.")
+
+    async def pages_save(self, document: str, path: Path) -> None:
+        """Ask Pages to save ``document`` at ``path``. Pages may not say when it is
+        done, so the caller looks for the file. Raises ``PagesError``."""
+        details = {"document": document, "path": str(path)}
+        answer = await self._ask_app("pages_save", details, _PAGES_SECONDS, PagesError)
+        if not isinstance(answer, dict) or answer.get("saving") is not True:
+            raise PagesError("Pages' answer could not be read.")
+
+    async def _ask_app(
+        self,
+        kind: str,
+        details: dict[str, Any],
+        seconds: float,
+        problem: type[CalendarError] | type[PagesError],
+    ) -> Any:
+        """Ask the app one question. Silence and refusals become ``problem``."""
+        if self._writer is None:
+            raise problem("The Voi app is not running.")
+        async with self._asking:
+            answer = await self._ask(kind, details, seconds)
         if answer is None:
-            raise CalendarError("The Voi app did not answer.")
+            raise problem("The Voi app did not answer.")
         if isinstance(answer, dict) and "problem" in answer:
-            raise CalendarError(
-                _line(answer["problem"], 200) or "The calendar refused."
-            )
+            raise problem(_line(answer["problem"], 200) or "The app refused.")
         return answer
 
     async def _ask(
