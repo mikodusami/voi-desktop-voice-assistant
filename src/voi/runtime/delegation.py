@@ -26,7 +26,7 @@ from uuid import UUID
 from pydantic import SecretStr
 
 from voi import config
-from voi.agents import claude, editor, handyman, sandbox
+from voi.agents import claude, editor, handyman, sandbox, steering
 from voi.browser import by_hand, worker
 from voi.conversation import tools
 from voi.execution import (
@@ -187,6 +187,7 @@ def make_policies(
     choose: Callable[[str], suite.Plan] = suite.plan_for,
     pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
     screen: Callable[[], worker.Screen | None] = lambda: None,
+    wheel: steering.SteeringDesk | None = None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -202,6 +203,8 @@ def make_policies(
 
     ``pages`` returns the Voi app while it runs, so that jobs can write into Pages.
     ``screen`` returns it too, so that the browser's window can go beside yours.
+    ``wheel`` is where changes you make reach running Claude jobs; share it with the
+    voice tools (``delegation``).
 
     ``ask`` returns the permission engine. The engine needs the workers' allowances
     first, and the workers need the engine, so they get a way to find it later.
@@ -244,6 +247,7 @@ def make_policies(
                     for line in settings.browser.helpers
                 ),
                 screen=screen,
+                steering=wheel,
             ),
             # One profile, one browser.
             max_concurrent=1,
@@ -275,6 +279,7 @@ def make_policies(
                 results=report_folder.parent / "results",
                 pages=pages,
                 load_input=loader,
+                steering=wheel,
             ),
             max_concurrent=limits.max_concurrent_sessions,
             attempt_timeout_seconds=2 * (limits.attempt_timeout_seconds + 1240),
@@ -303,6 +308,7 @@ def make_policies(
                 board=board,
                 rungs=settings.models.ladder,
                 load_input=loader,
+                steering=wheel,
             ),
             max_concurrent=limits.max_concurrent_sessions,
             # Twice, because a better model may get a second try.
@@ -325,6 +331,7 @@ def make_policies(
                     board=board,
                     rungs=settings.models.ladder,
                     load_input=loader,
+                    steering=wheel,
                 ),
                 max_concurrent=limits.max_concurrent_sessions,
                 # Claude, the tests of what it made and of what was there. Twice.
@@ -388,6 +395,7 @@ async def delegation(
     hands: by_hand.BrowserDesk | None = None,
     propose: Callable[[str, str], None] | None = None,
     notices: memory_notices.Notices | None = None,
+    wheel: steering.SteeringDesk | None = None,
 ) -> AsyncIterator[tools.TaskTools]:
     """Run the task engine for as long as the ``async with`` block lasts.
 
@@ -414,6 +422,7 @@ async def delegation(
             hands,
             propose,
             notices,
+            wheel,
         )
     finally:
         guard.cancel()
