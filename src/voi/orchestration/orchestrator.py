@@ -38,50 +38,30 @@ from uuid import UUID, uuid4
 
 from pydantic import JsonValue
 
-from voi.config import OrchestrationSettings
-from voi.core.models import (
-    AttemptStatus,
-    CancelAllTasks,
-    CancelTask,
-    Command,
-    CreateTask,
-    ExecutionAttempt,
-    ExecutionBudget,
-    ExecutionResult,
-    ModifyTask,
-    Record,
-    RetryTask,
-    Task,
-    TaskPriority,
-    TaskStatus,
-)
-from voi.memory.state_store import (
-    RecordNotFoundError,
-    ResultOutcome,
-    StateStore,
-    Transaction,
-)
-from voi.orchestration.executor import CancellationToken, ExecutorPolicy
-from voi.security.engine import PermissionEngine
+from voi import config
+from voi.core import models
+from voi.memory import state_store
+from voi.orchestration import executor
+from voi.security import engine
 
 __all__ = ["CommandResult", "Orchestrator", "cancel_task", "cancel_unfinished"]
 
 _log = logging.getLogger(__name__)
 
-_PRIORITY_ORDER: Final[dict[TaskPriority, int]] = {
-    TaskPriority.URGENT: 0,
-    TaskPriority.HIGH: 1,
-    TaskPriority.NORMAL: 2,
-    TaskPriority.LOW: 3,
+_PRIORITY_ORDER: Final[dict[models.TaskPriority, int]] = {
+    models.TaskPriority.URGENT: 0,
+    models.TaskPriority.HIGH: 1,
+    models.TaskPriority.NORMAL: 2,
+    models.TaskPriority.LOW: 3,
 }
 
-_UNFINISHED: Final[frozenset[TaskStatus]] = frozenset(
+_UNFINISHED: Final[frozenset[models.TaskStatus]] = frozenset(
     {
-        TaskStatus.QUEUED,
-        TaskStatus.RUNNING,
-        TaskStatus.BLOCKED,
-        TaskStatus.CANCELLING,
-        TaskStatus.INTERRUPTED,
+        models.TaskStatus.QUEUED,
+        models.TaskStatus.RUNNING,
+        models.TaskStatus.BLOCKED,
+        models.TaskStatus.CANCELLING,
+        models.TaskStatus.INTERRUPTED,
     }
 )
 
@@ -94,7 +74,7 @@ and until the end is recorded, the task keeps its place among the running ones."
 """How long an emergency stop waits for the database before it stops work anyway."""
 
 
-class CommandResult(Record):
+class CommandResult(models.Record):
     """The authoritative answer to a command, recorded for duplicates.
 
     :ivar accepted: Whether the request was carried out or started.
@@ -106,7 +86,7 @@ class CommandResult(Record):
 
     accepted: bool
     task_id: UUID | None = None
-    status: TaskStatus | None = None
+    status: models.TaskStatus | None = None
     reason: str | None = None
     affected: tuple[UUID, ...] = ()
 
@@ -115,9 +95,11 @@ class CommandResult(Record):
 class _Execution:
     """An attempt started by this process."""
 
-    attempt: ExecutionAttempt
-    policy: ExecutorPolicy
-    token: CancellationToken = field(default_factory=CancellationToken)
+    attempt: models.ExecutionAttempt
+    policy: executor.ExecutorPolicy
+    token: executor.CancellationToken = field(
+        default_factory=executor.CancellationToken
+    )
 
 
 def _utc_now() -> datetime:
@@ -125,7 +107,7 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _refuse(reason: str, task: Task | None = None) -> CommandResult:
+def _refuse(reason: str, task: models.Task | None = None) -> CommandResult:
     """Return a refusal, with the task's current status if it is known."""
     return CommandResult(
         accepted=False,
@@ -135,12 +117,12 @@ def _refuse(reason: str, task: Task | None = None) -> CommandResult:
     )
 
 
-def _accept(task: Task) -> CommandResult:
+def _accept(task: models.Task) -> CommandResult:
     """Return an acceptance that reports ``task``."""
     return CommandResult(accepted=True, task_id=task.id, status=task.status)
 
 
-async def cancel_task(tx: Transaction, task: Task) -> CommandResult:
+async def cancel_task(tx: state_store.Transaction, task: models.Task) -> CommandResult:
     """Cancel a task, or start cancelling it if an execution may be alive.
 
     :param tx: The command's transaction.
@@ -149,20 +131,20 @@ async def cancel_task(tx: Transaction, task: Task) -> CommandResult:
     """
     if task.status not in _UNFINISHED:
         return _refuse(f"the task is already {task.status}", task)
-    if task.status is TaskStatus.CANCELLING:
+    if task.status is models.TaskStatus.CANCELLING:
         if task.redirect_pending:
             task = await tx.update_task(task, redirect_pending=False)
         return _accept(task)
     if task.active_attempt_id is not None:
-        if task.status is TaskStatus.INTERRUPTED:
+        if task.status is models.TaskStatus.INTERRUPTED:
             return _refuse("its execution has not been verified as stopped", task)
-        return _accept(await tx.update_task(task, status=TaskStatus.CANCELLING))
-    if task.status is not TaskStatus.QUEUED:
-        task = await tx.update_task(task, status=TaskStatus.QUEUED)
-    return _accept(await tx.update_task(task, status=TaskStatus.CANCELLED))
+        return _accept(await tx.update_task(task, status=models.TaskStatus.CANCELLING))
+    if task.status is not models.TaskStatus.QUEUED:
+        task = await tx.update_task(task, status=models.TaskStatus.QUEUED)
+    return _accept(await tx.update_task(task, status=models.TaskStatus.CANCELLED))
 
 
-async def cancel_unfinished(tx: Transaction) -> CommandResult:
+async def cancel_unfinished(tx: state_store.Transaction) -> CommandResult:
     """Cancel every unfinished task in one transaction.
 
     :param tx: The command's transaction.
@@ -197,11 +179,11 @@ class Orchestrator:
 
     def __init__(
         self,
-        store: StateStore,
-        executors: Mapping[str, ExecutorPolicy],
+        store: state_store.StateStore,
+        executors: Mapping[str, executor.ExecutorPolicy],
         default_executor: str,
-        settings: OrchestrationSettings,
-        permissions: PermissionEngine,
+        settings: config.OrchestrationSettings,
+        permissions: engine.PermissionEngine,
         *,
         grace_seconds: float = 5.0,
         force_seconds: float = 6.0,
@@ -241,7 +223,7 @@ class Orchestrator:
     # Public interface
     # ------------------------------------------------------------------
 
-    async def handle(self, command: Command) -> CommandResult:
+    async def handle(self, command: models.Command) -> CommandResult:
         """Carry out a command at most once and return without waiting for work.
 
         If the caller is cancelled, a command that has begun still finishes.
@@ -255,7 +237,7 @@ class Orchestrator:
             return _refuse("Voi is shutting down")
         return await asyncio.shield(self._spawn(self._handle(command)))
 
-    async def get_task(self, task_id: UUID) -> Task:
+    async def get_task(self, task_id: UUID) -> models.Task:
         """Return a task's committed state (R05.3).
 
         :param task_id: The task's identity.
@@ -264,7 +246,7 @@ class Orchestrator:
         """
         return await self._store.get_task(task_id)
 
-    async def list_tasks(self, limit: int = 100) -> tuple[Task, ...]:
+    async def list_tasks(self, limit: int = 100) -> tuple[models.Task, ...]:
         """Return committed tasks, newest first.
 
         :param limit: Maximum number of tasks.
@@ -396,7 +378,7 @@ class Orchestrator:
     # Commands
     # ------------------------------------------------------------------
 
-    async def _handle(self, command: Command) -> CommandResult:
+    async def _handle(self, command: models.Command) -> CommandResult:
         """Run one command, then signal stops and fill free capacity.
 
         :param command: The command.
@@ -404,16 +386,16 @@ class Orchestrator:
         """
         payload = command.payload
 
-        async def apply(transaction: Transaction) -> dict[str, JsonValue]:
+        async def apply(transaction: state_store.Transaction) -> dict[str, JsonValue]:
             """Dispatch on the payload type inside the command's transaction."""
             if not isinstance(
-                payload, CancelTask | CancelAllTasks
+                payload, models.CancelTask | models.CancelAllTasks
             ) and await self._permissions.emergency_engaged(transaction):
                 return _refuse("emergency stop is active").model_dump(mode="json")
             match payload:
-                case CreateTask():
+                case models.CreateTask():
                     result = await self._create(transaction, payload)
-                case ModifyTask():
+                case models.ModifyTask():
                     result = await self._on_task(
                         transaction,
                         payload.task_id,
@@ -421,19 +403,19 @@ class Orchestrator:
                             transaction, task, payload.instruction
                         ),
                     )
-                case CancelTask():
+                case models.CancelTask():
                     result = await self._on_task(
                         transaction,
                         payload.task_id,
                         lambda task: cancel_task(transaction, task),
                     )
-                case RetryTask():
+                case models.RetryTask():
                     result = await self._on_task(
                         transaction,
                         payload.task_id,
                         lambda task: self._retry(transaction, task),
                     )
-                case CancelAllTasks():
+                case models.CancelAllTasks():
                     result = await cancel_unfinished(transaction)
             return result.model_dump(mode="json")
 
@@ -444,9 +426,9 @@ class Orchestrator:
 
     async def _on_task(
         self,
-        transaction: Transaction,
+        transaction: state_store.Transaction,
         task_id: UUID,
-        action: Callable[[Task], Awaitable[CommandResult]],
+        action: Callable[[models.Task], Awaitable[CommandResult]],
     ) -> CommandResult:
         """Apply ``action`` to a task, refusing an unknown one.
 
@@ -457,11 +439,13 @@ class Orchestrator:
         """
         try:
             task = await transaction.get_task(task_id)
-        except RecordNotFoundError:
+        except state_store.RecordNotFoundError:
             return _refuse("no such task")
         return await action(task)
 
-    async def _create(self, tx: Transaction, payload: CreateTask) -> CommandResult:
+    async def _create(
+        self, tx: state_store.Transaction, payload: models.CreateTask
+    ) -> CommandResult:
         """Queue a new task, or refuse it if the executor or capacity is missing.
 
         :param tx: The command's transaction.
@@ -484,7 +468,7 @@ class Orchestrator:
         except ValueError as error:
             return _refuse(str(error))
         task = await tx.add_task(
-            Task(
+            models.Task(
                 id=grant.task_id,
                 permission_grant_id=grant.id,
                 title=payload.title,
@@ -498,7 +482,7 @@ class Orchestrator:
                 needs=payload.needs,
                 sites=payload.sites,
                 input_tasks=payload.input_tasks,
-                budget=ExecutionBudget(
+                budget=models.ExecutionBudget(
                     max_duration_seconds=self._settings.default_task_timeout_seconds,
                     max_tool_calls=self._executors[executor_id].max_tool_calls or 50,
                 ),
@@ -510,7 +494,7 @@ class Orchestrator:
         return _accept(task)
 
     async def _modify(
-        self, tx: Transaction, task: Task, instruction: str
+        self, tx: state_store.Transaction, task: models.Task, instruction: str
     ) -> CommandResult:
         """Add an instruction as a new revision, restarting a live execution.
 
@@ -524,9 +508,9 @@ class Orchestrator:
         :param instruction: The user's correction.
         :returns: The answer.
         """
-        if task.status not in _UNFINISHED | {TaskStatus.FAILED}:
+        if task.status not in _UNFINISHED | {models.TaskStatus.FAILED}:
             return _refuse(f"the task is already {task.status}", task)
-        if task.status is TaskStatus.CANCELLING and not task.redirect_pending:
+        if task.status is models.TaskStatus.CANCELLING and not task.redirect_pending:
             return _refuse("the task is being cancelled", task)
         if len(task.constraints) >= _MAX_CONSTRAINTS:
             return _refuse("the task has too many instructions", task)
@@ -535,32 +519,39 @@ class Orchestrator:
             "revision": task.revision + 1,
         }
         if task.active_attempt_id and task.status in {
-            TaskStatus.RUNNING,
-            TaskStatus.BLOCKED,
+            models.TaskStatus.RUNNING,
+            models.TaskStatus.BLOCKED,
         }:
-            changes |= {"status": TaskStatus.CANCELLING, "redirect_pending": True}
-        elif task.status is TaskStatus.FAILED:
+            changes |= {
+                "status": models.TaskStatus.CANCELLING,
+                "redirect_pending": True,
+            }
+        elif task.status is models.TaskStatus.FAILED:
             if (reason := await self._no_restart(tx, task)) is not None:
                 return _refuse(reason, task)
-            changes["status"] = TaskStatus.QUEUED
+            changes["status"] = models.TaskStatus.QUEUED
         return _accept(await tx.update_task(task, **changes))
 
-    async def _retry(self, tx: Transaction, task: Task) -> CommandResult:
+    async def _retry(
+        self, tx: state_store.Transaction, task: models.Task
+    ) -> CommandResult:
         """Queue a failed or interrupted task again at the user's request.
 
         :param tx: The command's transaction.
         :param task: The stored task.
         :returns: The answer.
         """
-        if task.status not in {TaskStatus.FAILED, TaskStatus.INTERRUPTED}:
+        if task.status not in {models.TaskStatus.FAILED, models.TaskStatus.INTERRUPTED}:
             return _refuse(f"a {task.status} task cannot be retried", task)
         if task.active_attempt_id is not None:
             return _refuse("its execution has not been verified as stopped", task)
         if (reason := await self._no_restart(tx, task)) is not None:
             return _refuse(reason, task)
-        return _accept(await tx.update_task(task, status=TaskStatus.QUEUED))
+        return _accept(await tx.update_task(task, status=models.TaskStatus.QUEUED))
 
-    async def _no_restart(self, tx: Transaction, task: Task) -> str | None:
+    async def _no_restart(
+        self, tx: state_store.Transaction, task: models.Task
+    ) -> str | None:
         """Return why a task that has ended cannot be queued again, or ``None``."""
         if task.executor_id not in self._executors:
             return "whoever did this kind of work is not available now"
@@ -572,7 +563,7 @@ class Orchestrator:
             return "the task queue is full"
         return None
 
-    async def _has_room(self, tx: Transaction) -> bool:
+    async def _has_room(self, tx: state_store.Transaction) -> bool:
         """Return whether one more task can start now or wait in the queue.
 
         :param tx: The command's transaction.
@@ -603,7 +594,7 @@ class Orchestrator:
         policy = self._executors.get(executor_id or "")
         return (policy.counts_as if policy else None) or executor_id
 
-    async def _start_next(self) -> tuple[_Execution, Task, float] | None:
+    async def _start_next(self) -> tuple[_Execution, models.Task, float] | None:
         """Move the best eligible task to ``RUNNING``.
 
         Capacity is checked in the transaction that starts the attempt, so
@@ -633,7 +624,7 @@ class Orchestrator:
                     continue
                 authority = await self._permissions.grant_seconds_left(tx, task)
                 previous = await tx.list_attempts(task.id)
-                attempt = ExecutionAttempt(
+                attempt = models.ExecutionAttempt(
                     id=uuid4(),
                     task_id=task.id,
                     task_revision=task.revision,
@@ -653,9 +644,9 @@ class Orchestrator:
                 # for ever. Failing is legal only for a running task, so it "runs" for
                 # zero seconds on paper and no executor is ever called. The user can
                 # retry it.
-                await tx.finish_attempt(attempt.id, AttemptStatus.FAILED)
+                await tx.finish_attempt(attempt.id, models.AttemptStatus.FAILED)
                 await tx.update_task(
-                    running, status=TaskStatus.FAILED, active_attempt_id=None
+                    running, status=models.TaskStatus.FAILED, active_attempt_id=None
                 )
             else:
                 return None
@@ -668,7 +659,9 @@ class Orchestrator:
             limit = min(limit, policy.attempt_timeout_seconds)
         return execution, running, max(limit, 0.0)
 
-    async def _run(self, execution: _Execution, task: Task, limit: float) -> None:
+    async def _run(
+        self, execution: _Execution, task: models.Task, limit: float
+    ) -> None:
         """Perform an attempt, record how it ended and free its capacity.
 
         An error here affects this task only (P07).
@@ -691,8 +684,8 @@ class Orchestrator:
             await self._pump()
 
     async def _execute(
-        self, execution: _Execution, task: Task, limit: float
-    ) -> tuple[bool, ExecutionResult | None]:
+        self, execution: _Execution, task: models.Task, limit: float
+    ) -> tuple[bool, models.ExecutionResult | None]:
         """Run the executor and, when needed, stop it and verify the stop.
 
         :param execution: The execution to run.
@@ -723,7 +716,9 @@ class Orchestrator:
         result = _result_of(work)
         return result is not None or (verified and work.done()), result
 
-    async def _verify_stopped(self, policy: ExecutorPolicy, attempt_id: UUID) -> bool:
+    async def _verify_stopped(
+        self, policy: executor.ExecutorPolicy, attempt_id: UUID
+    ) -> bool:
         """Ask an executor to force a stop, treating any doubt as "not stopped".
 
         :param policy: The executor.
@@ -744,7 +739,7 @@ class Orchestrator:
     # ------------------------------------------------------------------
 
     async def _record_end(
-        self, attempt: ExecutionAttempt, result: ExecutionResult | None
+        self, attempt: models.ExecutionAttempt, result: models.ExecutionResult | None
     ) -> None:
         """Record a verified end, waiting out a busy database for a while.
 
@@ -774,7 +769,7 @@ class Orchestrator:
                 await asyncio.sleep(pause)
 
     async def _settle(
-        self, attempt: ExecutionAttempt, result: ExecutionResult | None
+        self, attempt: models.ExecutionAttempt, result: models.ExecutionResult | None
     ) -> None:
         """Record a verified end and move the task to where it belongs.
 
@@ -788,62 +783,64 @@ class Orchestrator:
             if result is not None:
                 if result.attempt_id != attempt.id:
                     raise ValueError("the executor returned another attempt's result")
-                if await tx.record_result(result) is ResultOutcome.ACCEPTED:
+                if await tx.record_result(result) is state_store.ResultOutcome.ACCEPTED:
                     return
             task = await tx.get_task(attempt.task_id)
             if result is None:
                 await tx.finish_attempt(
                     attempt.id,
                     {
-                        TaskStatus.CANCELLING: AttemptStatus.CANCELLED,
-                        TaskStatus.INTERRUPTED: AttemptStatus.INTERRUPTED,
-                    }.get(task.status, AttemptStatus.FAILED),
+                        models.TaskStatus.CANCELLING: models.AttemptStatus.CANCELLED,
+                        models.TaskStatus.INTERRUPTED: models.AttemptStatus.INTERRUPTED,
+                    }.get(task.status, models.AttemptStatus.FAILED),
                 )
-            if task.status is TaskStatus.INTERRUPTED:
+            if task.status is models.TaskStatus.INTERRUPTED:
                 await tx.update_task(task, active_attempt_id=None)
-            elif task.status is not TaskStatus.CANCELLING:
+            elif task.status is not models.TaskStatus.CANCELLING:
                 await tx.update_task(
-                    task, status=TaskStatus.FAILED, active_attempt_id=None
+                    task, status=models.TaskStatus.FAILED, active_attempt_id=None
                 )
             elif task.redirect_pending:
                 task = await tx.update_task(
                     task,
-                    status=TaskStatus.INTERRUPTED,
+                    status=models.TaskStatus.INTERRUPTED,
                     active_attempt_id=None,
                     redirect_pending=False,
                 )
-                await tx.update_task(task, status=TaskStatus.QUEUED)
+                await tx.update_task(task, status=models.TaskStatus.QUEUED)
             else:
                 await tx.update_task(
-                    task, status=TaskStatus.CANCELLED, active_attempt_id=None
+                    task, status=models.TaskStatus.CANCELLED, active_attempt_id=None
                 )
 
-    async def _mark_unverified(self, attempt: ExecutionAttempt) -> None:
+    async def _mark_unverified(self, attempt: models.ExecutionAttempt) -> None:
         """Record that an execution could not be verified as stopped.
 
         :param attempt: The attempt, which keeps its capacity.
         """
         async with self._store.transaction("orchestrator", uuid4()) as tx:
             task = await tx.get_task(attempt.task_id)
-            if task.status is not TaskStatus.INTERRUPTED:
+            if task.status is not models.TaskStatus.INTERRUPTED:
                 await tx.update_task(
-                    task, status=TaskStatus.INTERRUPTED, redirect_pending=False
+                    task, status=models.TaskStatus.INTERRUPTED, redirect_pending=False
                 )
 
-    async def _mark_interrupted(self, except_attempts: Any) -> tuple[Task, ...]:
+    async def _mark_interrupted(self, except_attempts: Any) -> tuple[models.Task, ...]:
         """Mark live tasks ``INTERRUPTED``, apart from some attempts.
 
         :param except_attempts: A container of attempt IDs to leave alone.
         :returns: Every live task not excluded, as stored afterwards.
         """
-        marked: list[Task] = []
+        marked: list[models.Task] = []
         async with self._store.transaction("orchestrator", uuid4()) as tx:
             for task in await tx.list_live():
                 if task.active_attempt_id in except_attempts:
                     continue
-                if task.status is not TaskStatus.INTERRUPTED:
+                if task.status is not models.TaskStatus.INTERRUPTED:
                     task = await tx.update_task(
-                        task, status=TaskStatus.INTERRUPTED, redirect_pending=False
+                        task,
+                        status=models.TaskStatus.INTERRUPTED,
+                        redirect_pending=False,
                     )
                 marked.append(task)
         return tuple(marked)
@@ -852,7 +849,7 @@ class Orchestrator:
         """Tell this process's executions to stop if their task is cancelling."""
         for task in await self._store.list_live():
             execution = self._executions.get(task.active_attempt_id or UUID(int=0))
-            if execution and task.status is TaskStatus.CANCELLING:
+            if execution and task.status is models.TaskStatus.CANCELLING:
                 execution.token.cancel()
 
     def _spawn[T](self, work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
@@ -867,7 +864,9 @@ class Orchestrator:
         return job
 
 
-def _result_of(work: asyncio.Future[ExecutionResult]) -> ExecutionResult | None:
+def _result_of(
+    work: asyncio.Future[models.ExecutionResult],
+) -> models.ExecutionResult | None:
     """Return a finished execution's result, or ``None`` if it has none.
 
     :param work: The executor's future.
@@ -881,10 +880,12 @@ def _result_of(work: asyncio.Future[ExecutionResult]) -> ExecutionResult | None:
         _log.error("executor raised %s", type(error).__name__)
         return None
     result = work.result()
-    return result if isinstance(result, ExecutionResult) else None
+    return result if isinstance(result, models.ExecutionResult) else None
 
 
-def _remaining_seconds(task: Task, attempts: tuple[ExecutionAttempt, ...]) -> float:
+def _remaining_seconds(
+    task: models.Task, attempts: tuple[models.ExecutionAttempt, ...]
+) -> float:
     """Return how much of a task's time budget its attempts have left.
 
     Only execution time counts, not time spent queued or interrupted.

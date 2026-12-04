@@ -13,7 +13,7 @@ import threading
 from collections import deque
 from typing import Final
 
-from voi.audio.mic_check import peak_of
+from voi.audio import mic_check
 
 __all__ = [
     "INPUT_BYTES_PER_SECOND",
@@ -79,7 +79,7 @@ class MicrophoneBuffer:
         with self._lock:
             if not self._open:
                 return
-            self._peak = max(self._peak, peak_of(frame))
+            self._peak = max(self._peak, mic_check.peak_of(frame))
             if self._size + len(frame) > self._capacity:
                 self._lost = True
                 return

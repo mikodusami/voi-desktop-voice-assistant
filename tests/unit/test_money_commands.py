@@ -9,7 +9,7 @@ from typer import testing
 
 from voi import config
 from voi.cli import app as app_module
-from voi.cli import money_commands, settings_file
+from voi.cli import money_commands
 from voi.memory import database, ledger, state_store
 from voi.security import files
 
@@ -54,7 +54,7 @@ def test_the_limit_is_saved_in_one_step(monkeypatch: pytest.MonkeyPatch) -> None
         writes.append(path)
         return real(path, *args, **options)
 
-    monkeypatch.setattr(settings_file, "write_file", write)
+    monkeypatch.setattr(files, "write_file", write)
     assert _run("spending-limit", "30").exit_code == 0
     assert len(writes) == 1
     assert money_commands.monthly_limit() == 30.0

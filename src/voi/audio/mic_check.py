@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
-from voi.audio.backend import AudioBackend, AudioUnavailableError
+from voi.audio import backend
 
 __all__ = ["QUIET_PEAK", "MicrophoneLevel", "describe", "measure", "peak_of"]
 
@@ -44,7 +44,7 @@ def peak_of(frame: bytes) -> int:
 
 def measure(
     name: str,
-    audio: AudioBackend,
+    audio: backend.AudioBackend,
     seconds: float = 3.0,
     wait: Callable[[float], object] = time.sleep,
 ) -> MicrophoneLevel:
@@ -67,7 +67,7 @@ def measure(
 
     try:
         audio.start_capture(heard)
-    except AudioUnavailableError:
+    except backend.AudioUnavailableError:
         return MicrophoneLevel(name, None)
     try:
         wait(seconds)

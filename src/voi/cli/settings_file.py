@@ -16,8 +16,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-from voi.config import MAX_CONFIG_BYTES, VoiSettings, load_settings
-from voi.security.files import FileAccessError, content_hash, read_file, write_file
+from voi import config
+from voi.security import files
 
 __all__ = ["save_microphone", "save_setting", "save_settings"]
 
@@ -93,12 +93,16 @@ def save_settings(path: Path, table: str, values: Mapping[str, Value]) -> None:
     Raises ``ConfigError`` if the current file is broken, and ``FileAccessError`` if it
     cannot be edited or written safely.
     """
-    load_settings(path)
+    config.load_settings(path)
     # A linked config.toml is fine (D-021), so edit the file behind the link.
     path = path.resolve()
     # The one place allowed into Voi's own folder: this code runs for the user, not
     # for a task.
-    old = read_file(str(path), allow_voi_folder=True) if os.path.lexists(path) else None
+    old = (
+        files.read_file(str(path), allow_voi_folder=True)
+        if os.path.lexists(path)
+        else None
+    )
     try:
         text = (old or b"").decode("utf-8")
         wanted = tomllib.loads(text)
@@ -109,21 +113,23 @@ def save_settings(path: Path, table: str, values: Mapping[str, Value]) -> None:
         for key, value in values.items():
             section[key] = value
             new = _with_setting(new, table, key, value)
-        VoiSettings.model_validate(tomllib.loads(new))
+        config.VoiSettings.model_validate(tomllib.loads(new))
         safe = tomllib.loads(new) == wanted
     except ValueError:  # Includes TOML and schema errors.
         safe = False
     if not safe:
-        raise FileAccessError("config.toml has a layout that Voi cannot edit safely")
-    if len(new.encode("utf-8")) > MAX_CONFIG_BYTES:
-        raise FileAccessError("config.toml would become too large")
+        raise files.FileAccessError(
+            "config.toml has a layout that Voi cannot edit safely"
+        )
+    if len(new.encode("utf-8")) > config.MAX_CONFIG_BYTES:
+        raise files.FileAccessError("config.toml would become too large")
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError:
-        raise FileAccessError("Voi's folder could not be created") from None
-    write_file(
+        raise files.FileAccessError("Voi's folder could not be created") from None
+    files.write_file(
         str(path),
         new.encode("utf-8"),
-        expected=None if old is None else content_hash(old),
+        expected=None if old is None else files.content_hash(old),
         allow_voi_folder=True,
     )

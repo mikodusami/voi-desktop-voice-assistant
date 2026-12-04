@@ -56,12 +56,10 @@ from typing import Any, Final
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from voi.config import ConfigError, VoiSettings, default_config_path, load_settings
-from voi.security.credentials import CREDENTIAL_NAMES, KEYCHAIN_SERVICE
+from voi import config
+from voi.security import credentials
 
 __all__ = [
-    "CREDENTIAL_NAMES",
-    "KEYCHAIN_SERVICE",
     "CheckResult",
     "CheckStatus",
     "DoctorEnvironment",
@@ -200,7 +198,7 @@ class DoctorEnvironment:
     python_version: tuple[int, int, int]
     macos_version: Callable[[], str]
     config_path: Path
-    load_settings: Callable[[Path], VoiSettings]
+    load_settings: Callable[[Path], config.VoiSettings]
     config_exists: Callable[[Path], bool]
     which: Callable[[str], str | None]
     keychain_lookup: Callable[[str], int | None]
@@ -271,9 +269,9 @@ def check_macos(version_string: str) -> CheckResult:
 
 def check_config(
     path: Path,
-    load: Callable[[Path], VoiSettings],
+    load: Callable[[Path], config.VoiSettings],
     exists: Callable[[Path], bool],
-) -> tuple[CheckResult, VoiSettings | None]:
+) -> tuple[CheckResult, config.VoiSettings | None]:
     """Load the configuration file and report whether it is valid.
 
     :param path: Configuration file location.
@@ -292,7 +290,7 @@ def check_config(
     shown = _printable(str(path))
     try:
         settings = load(path)
-    except ConfigError as error:
+    except config.ConfigError as error:
         return (
             CheckResult(
                 name="config",
@@ -309,7 +307,7 @@ def check_config(
     return CheckResult(name="config", status=CheckStatus.PASS, detail=detail), settings
 
 
-def check_voice_model(settings: VoiSettings | None) -> CheckResult:
+def check_voice_model(settings: config.VoiSettings | None) -> CheckResult:
     """Report whether a realtime voice model is configured (ADR-06).
 
     :param settings: Loaded settings, or ``None`` when the file is invalid.
@@ -340,7 +338,7 @@ def check_voice_model(settings: VoiSettings | None) -> CheckResult:
     )
 
 
-def check_claude_enabled(settings: VoiSettings | None) -> CheckResult:
+def check_claude_enabled(settings: config.VoiSettings | None) -> CheckResult:
     """Report the Claude agent setting without implying readiness (R13.2).
 
     :param settings: Loaded settings, or ``None`` when the file is invalid.
@@ -425,13 +423,13 @@ def run_keychain_lookup(
        item's attributes nor any API key variable in Voi's environment can
        reach Voi's output or the child.
     """
-    if name not in CREDENTIAL_NAMES:
+    if name not in credentials.CREDENTIAL_NAMES:
         raise ValueError("unknown credential name")
     argv = [
         _SECURITY_BINARY,
         "find-generic-password",
         "-s",
-        KEYCHAIN_SERVICE,
+        credentials.KEYCHAIN_SERVICE,
         "-a",
         name,
     ]
@@ -472,7 +470,8 @@ def check_credential(name: str, lookup: Callable[[str], int | None]) -> CheckRes
     if code == _KEYCHAIN_PRESENT:
         status = CheckStatus.PASS
         detail = (
-            f"{name} present in Keychain (service {KEYCHAIN_SERVICE}); value not read"
+            f"{name} present in Keychain (service {credentials.KEYCHAIN_SERVICE}); "
+            "value not read"
         )
     elif code == _KEYCHAIN_MISSING:
         # A trailing -w with no value makes security prompt for the secret,
@@ -480,7 +479,7 @@ def check_credential(name: str, lookup: Callable[[str], int | None]) -> CheckRes
         status = CheckStatus.WARN
         detail = (
             f"{name} missing from Keychain; add with: security "
-            f"add-generic-password -s {KEYCHAIN_SERVICE} -a {name} -w"
+            f"add-generic-password -s {credentials.KEYCHAIN_SERVICE} -a {name} -w"
         )
     elif code is None:
         status = CheckStatus.NOT_CHECKED
@@ -515,7 +514,10 @@ def run_diagnostics(env: DoctorEnvironment) -> tuple[CheckResult, ...]:
         check_voice_model(settings),
         check_claude_enabled(settings),
         check_claude_cli(env.which),
-        *(check_credential(name, env.keychain_lookup) for name in CREDENTIAL_NAMES),
+        *(
+            check_credential(name, env.keychain_lookup)
+            for name in credentials.CREDENTIAL_NAMES
+        ),
     )
 
 
@@ -574,13 +576,13 @@ def default_environment(config_path: Path | None = None) -> DoctorEnvironment:
     :returns: The environment. No probe runs until :func:`run_diagnostics`.
     """
     if config_path is None:
-        config_path = default_config_path(Path.home())
+        config_path = config.default_config_path(Path.home())
     major, minor, micro = sys.version_info[:3]
     return DoctorEnvironment(
         python_version=(major, minor, micro),
         macos_version=_macos_version,
         config_path=config_path,
-        load_settings=load_settings,
+        load_settings=config.load_settings,
         config_exists=os.path.lexists,
         which=shutil.which,
         keychain_lookup=run_keychain_lookup,
