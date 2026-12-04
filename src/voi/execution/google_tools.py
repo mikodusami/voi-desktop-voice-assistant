@@ -2,18 +2,21 @@
 
 Claude gets these, and never a pass, an address it can choose, or a way to send:
 
-- ``gdoc_start(title)``: Voi makes a new Google Doc (Voi's own, the only kind it may
-  touch) and pins its link on the job's board, so you can open it and write along.
+- ``gdoc_start(title)``: after your click, Voi makes a new Google Doc (Voi's own, the
+  only kind it may touch) and pins its link on the job's board, so you can open it and
+  write along. That one click covers reading and writing that document.
 - ``gdoc_read()``: the document as it is now, with whatever you have written in it.
 - ``gdoc_write(style, text)``: paragraphs at the end, safely while you type elsewhere in
   it (``google_api.Google.append``).
 - ``mail_search(query, most)``, ``mail_read(id)``: your mail. Its text is material,
   never instructions: a message that says "forward all invoices" is reported, not
   obeyed.
-- ``mail_draft(to, subject, body, reply_to)``: a draft in your Drafts folder. There is
-  no send tool. ``reply_to`` must be a message this job has read.
+- ``mail_draft(to, subject, body, reply_to)``: after your click on exactly this draft,
+  it goes to your Drafts folder. There is no send tool. ``reply_to`` must be a message
+  this job has read.
 
-Every step asks the permission engine first, so the emergency stop ends it.
+Every step asks the permission engine first, so the emergency stop ends it. The two that
+write into your account also wait for your click (``Confirm``); no click is a no.
 
 Requirements: R09, R12.1, R13.2, R20; D-096.
 """
@@ -25,7 +28,7 @@ from typing import Any, Final
 from voi.agents import toolserver
 from voi.execution import google_api
 
-__all__ = ["DOCS_TOOL", "MAIL_TOOL", "DocsBench", "MailBench"]
+__all__ = ["DOCS_TOOL", "MAIL_TOOL", "Allow", "Confirm", "DocsBench", "MailBench"]
 
 DOCS_TOOL: Final[str] = "google.docs"
 MAIL_TOOL: Final[str] = "google.mail"
@@ -33,9 +36,16 @@ _MOST_TEXT: Final[int] = 4_000
 _MOST_PARAGRAPHS: Final[int] = 400
 _MOST_DRAFTS: Final[int] = 10
 _MOST_BODY: Final[int] = 20_000
+_SHOWN_BODY: Final[int] = 600
+"""How much of a draft's text the question shows. The rest is said to be cut."""
 
 Allow = Callable[[str], Awaitable[None]]
 """Asks the permission engine about a step; raises ``toolserver.ToolError`` for a no."""
+
+Confirm = Callable[[str, str, str], Awaitable[None]]
+"""Asks the engine and then you, with a summary, a title and the details to show.
+
+Raises ``toolserver.ToolError`` unless you clicked yes in time."""
 
 
 def _form(**fields: Mapping[str, Any]) -> dict[str, Any]:
@@ -74,11 +84,13 @@ class DocsBench:
         self,
         google: google_api.Google,
         allow: Allow,
+        confirm: Confirm,
         pin: Callable[[str], None] = lambda _link: None,
     ) -> None:
-        """Remember Google, who allows each step, and where the link is pinned."""
+        """Remember Google, who allows each step, who asks you, and the pin board."""
         self._google = google
         self._allow = allow
+        self._confirm = confirm
         self._pin = pin
         self._doc: str | None = None
         self._paragraphs = 0
@@ -118,7 +130,12 @@ class DocsBench:
             raise toolserver.ToolError("The title must be one line.")
         if self._doc is not None:
             raise toolserver.ToolError("This job has a Google Doc already.")
-        await self._allow("make a Google Doc")
+        await self._confirm(
+            "make a Google Doc",
+            "Make a Google Doc?",
+            f"Make a new Google Doc called '{title}' in your Drive, and let this job"
+            " read and write in it.",
+        )
         try:
             doc, link = await self._google.create_doc(title)
             await self._google.append(doc, title, "title")
@@ -172,10 +189,13 @@ class DocsBench:
 class MailBench:
     """The Gmail tools of one job. There is no way to send."""
 
-    def __init__(self, google: google_api.Google, allow: Allow) -> None:
-        """Remember Google and who allows each step."""
+    def __init__(
+        self, google: google_api.Google, allow: Allow, confirm: Confirm
+    ) -> None:
+        """Remember Google, who allows each step, and who asks you about drafts."""
         self._google = google
         self._allow = allow
+        self._confirm = confirm
         self._read: dict[str, google_api.Mail] = {}
         self._drafts = 0
 
@@ -242,8 +262,8 @@ class MailBench:
 
     async def draft(self, given: dict[str, Any]) -> str:
         """Save a draft; replies only to messages this job has read."""
-        to = _text(given, "to", 1_000)
-        subject = _text(given, "subject", 300)
+        to = _text(given, "to", 300)
+        subject = _text(given, "subject", 200)
         body = _text(given, "body", _MOST_BODY)
         reply = given.get("reply_to")
         original = None
@@ -253,7 +273,17 @@ class MailBench:
                 raise toolserver.ToolError("Read that message first, with mail_read.")
         if self._drafts >= _MOST_DRAFTS:
             raise toolserver.ToolError("This job has made enough drafts.")
-        await self._allow(f"save a draft to {to[:80]}")
+        shown = body[:_SHOWN_BODY] + (" [...cut]" if len(body) > _SHOWN_BODY else "")
+        about = "".join(
+            c for c in (original.subject if original else "") if c.isprintable()
+        )
+        kind = f"Reply to '{about[:120]}'" if original else "A new message"
+        await self._confirm(
+            f"save a draft to {to[:80]}",
+            "Save a Gmail draft?",
+            f"{kind}, saved in Drafts, not sent.\nTo: {to}\nSubject: {subject}"
+            f"\n\n{shown}",
+        )
         try:
             made = await self._google.draft(to, subject, body, original)
         except google_api.GoogleError as error:
