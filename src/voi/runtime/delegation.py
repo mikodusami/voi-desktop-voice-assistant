@@ -186,6 +186,7 @@ def make_policies(
     hands: by_hand.BrowserDesk | None = None,
     choose: Callable[[str], suite.Plan] = suite.plan_for,
     pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
+    screen: Callable[[], worker.Screen | None] = lambda: None,
 ) -> dict[str, executor.ExecutorPolicy]:
     """Hire the workers that can work today.
 
@@ -200,6 +201,7 @@ def make_policies(
     ``board`` is where they pin their steps for the live map.
 
     ``pages`` returns the Voi app while it runs, so that jobs can write into Pages.
+    ``screen`` returns it too, so that the browser's window can go beside yours.
 
     ``ask`` returns the permission engine. The engine needs the workers' allowances
     first, and the workers need the engine, so they get a way to find it later.
@@ -241,6 +243,7 @@ def make_policies(
                     (line.split()[0], line.split()[1:])
                     for line in settings.browser.helpers
                 ),
+                screen=screen,
             ),
             # One profile, one browser.
             max_concurrent=1,
