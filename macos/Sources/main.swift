@@ -597,6 +597,10 @@ func selfTest() -> Never {
     panel.jobs = [Job(title: "Fix", status: "running", since: minuteStart)]
     panel.take(reading, at: minuteStart.addingTimeInterval(64))
     check(panel.now == minuteStart.addingTimeInterval(64), "active jobs advance the clock every tick")
+    let overviewShape = panel.layoutShape
+    check(panel.tab == .overview && DashboardTab.allCases.count == 5, "dashboard opens on Overview with five interactive tabs")
+    panel.tab = .processor
+    check(panel.layoutShape != overviewShape, "switching tabs updates the dashboard layout shape")
 
     print("ok")
     exit(0)
@@ -618,6 +622,10 @@ func drawPictures(into folder: String) -> Never {
     let views: [(String, DashboardModel, ColorScheme)] = [
         ("panel-light", sampleDashboard(), .light), ("panel-dark", sampleDashboard(), .dark),
         ("panel-trouble", sampleDashboard(trouble: true), .light), ("panel-empty", DashboardModel(), .dark),
+        ("panel-tab-processor", sampleDashboard(tab: .processor), .light),
+        ("panel-tab-voice", sampleDashboard(tab: .voice), .light),
+        ("panel-tab-network", sampleDashboard(tab: .network), .dark),
+        ("panel-tab-guard", sampleDashboard(trouble: true, tab: .guardJobs), .light),
     ]
     for (name, model, scheme) in views {
         let renderer = ImageRenderer(
@@ -799,8 +807,9 @@ func sampleMap() -> MapModel {
 
 /// Made-up numbers, for pictures only. The real panel never uses them.
 @MainActor
-func sampleDashboard(trouble: Bool = false) -> DashboardModel {
+func sampleDashboard(trouble: Bool = false, tab: DashboardTab = .overview) -> DashboardModel {
     let model = DashboardModel()
+    model.tab = tab
     for step in 0..<60 {
         var vitals = Vitals()
         let wave = 0.35 + 0.2 * sin(Double(step) / 5)
