@@ -31,7 +31,7 @@ from voi.audio import backend, buffers, mic_check
 from voi.context import screen
 from voi.conversation import file_tools, tools
 from voi.core import models
-from voi.execution import steps
+from voi.execution import bookings, steps
 from voi.ipc import companion
 from voi.memory import ledger, state_store
 from voi.memory import notices as memory_notices
@@ -134,6 +134,7 @@ def load_instruction(
     workers: Collection[str] = (),
     can_look: bool = False,
     can_see: bool = False,
+    can_book: bool = False,
 ) -> str:
     """Fetch the pep talk Gemini gets before every conversation.
 
@@ -148,6 +149,8 @@ def load_instruction(
     pages += [f"can_{name}" for name in order if name in workers]
     if can_see:
         pages.append("can_see")
+    if can_book:
+        pages.append("can_book")
     pages.append("jobs" if workers else "no_jobs")
     if "claude" not in workers:
         pages.append("no_claude")
@@ -211,6 +214,7 @@ class Foreground:
         voice_model: str = "",
         notices: memory_notices.Notices | None = None,
         board: steps.StepBoard | None = None,
+        booking: bookings.BookingTools | None = None,
     ) -> None:
         """Collect the parts. Nothing starts yet, and the mic stays shut.
 
@@ -239,6 +243,7 @@ class Foreground:
         - ``voice_model``: the name of the model that talks, for the book.
         - ``notices``: the news that the user may not have heard yet.
         - ``board``: where workers pin their steps, for the live map.
+        - ``booking``: finds free time in the calendar and books it after a click.
         """
         self._store = store
         self._provider = provider
@@ -261,6 +266,7 @@ class Foreground:
         self._voice_model = voice_model
         self._notices = notices
         self._board = board or steps.StepBoard()
+        self._booking = booking
         self._board.changed = self._note_step
         self._map_open = False
         self._map_old = True
@@ -750,6 +756,8 @@ class Foreground:
             and call.name in self._seeing.names
         ):
             return await self._seeing.handle(call, self._session.send_picture)
+        if self._booking is not None and call.name in self._booking.names:
+            return await self._booking.handle(call.name, call.arguments)
         if self._line is not None and call.name == PANEL_TOOL["name"]:
             visible = call.arguments.get("visible")
             if not isinstance(visible, bool) or len(call.arguments) != 1:
