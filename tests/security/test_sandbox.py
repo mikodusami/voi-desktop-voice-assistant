@@ -163,3 +163,37 @@ def test_the_crash_folder_is_closed_too(room: Room, kind: str) -> None:
     assert done.returncode != 0
     assert not target.exists()
     assert '(xpc-service-name-prefix "")' in rules
+
+
+@pytest.mark.parametrize("kind", ["claude", "code"])
+def test_google_sign_in_is_out_of_reach(room: Room, kind: str) -> None:
+    """Neither wall lets a job read your Google key file or Voi's Google Keychain items.
+
+    The key's usual place is under ``~/.config``, which no wall opens. The Keychain
+    lookup must fail without a word: the result is never printed, even on failure.
+    """
+    from voi.execution import toolbox
+
+    usual = Path.home() / ".config" / "voi" / "google_credentials.json"
+    opened = toolbox.programs()
+    assert not any(usual.is_relative_to(place) for place in opened)
+    key = room.path.parent / ".config" / "voi" / "google_credentials.json"
+    key.parent.mkdir(parents=True)
+    key.write_text('{"installed": {}}')
+    lookup = ["find-generic-password", "-s", "Voi", "-a", "GOOGLE_REFRESH_TOKEN", "-w"]
+    for command in (("/bin/cat", str(key)), ("/usr/bin/security", *lookup)):
+        rules = (
+            sandbox.profile(command[0], str(room.path), room.allowed)
+            if kind == "claude"
+            else sandbox.code_profile(str(room.path), opened, never=toolbox.closed())
+        )
+        done = subprocess.run(  # noqa: S603 (fixed test commands)
+            [sandbox.SANDBOX_EXEC, "-p", rules, *command],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        refused, silent = done.returncode != 0, done.stdout == ""
+        assert refused
+        assert silent
