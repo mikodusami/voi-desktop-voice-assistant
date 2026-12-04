@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from store_builders import CORRELATION, make_attempt, make_task
 
 from voi import config
-from voi.agents import claude, workspace
+from voi.agents import claude, steering, workspace
 from voi.core import models
 from voi.execution import purse, steps
 from voi.memory import ledger, state_store
@@ -65,6 +65,8 @@ class Processes:
         self.tries: list[tuple[str, str]] = []
         self.script: list[dict[str, Any]] = []
         self.brief = ""
+        self.during: Callable[[], None] = lambda: None
+        self.heard: list[bytes] = []
 
     async def run(
         self,
@@ -86,6 +88,16 @@ class Processes:
         self.environment = environment
         self.seen = sorted(os.listdir(folder))
         self.brief = (Path(environment["HOME"]) / "brief.md").read_text()
+        stdin = _extra.get("stdin")
+        if stdin is not None:
+            # Like the real supervisor, this end is taken over and closed.
+            self.during()
+            os.set_blocking(stdin, False)
+            try:
+                self.heard.append(os.read(stdin, 65536))
+            except BlockingIOError:
+                self.heard.append(b"")
+            os.close(stdin)
         return supervisor.ProcessOutcome(**self.outcome)
 
     async def stop_attempt(self, _attempt_id: UUID) -> bool:
@@ -494,6 +506,41 @@ async def test_real_claude_knows_every_model(job: Job, place: int) -> None:
 
 @pytest.mark.macos
 @pytest.mark.asyncio
+@pytest.mark.parametrize("at_request", [1, 2])
+async def test_real_claude_hears_a_change_while_it_works(
+    job: Job, at_request: int
+) -> None:
+    """A change during a step reaches the model with its next request (F9, D-101).
+
+    Voi's record of whether it was used agrees with what the model really got, also
+    when the change comes just as the last request goes out. The job ends as usual.
+    """
+    fake = FakeAnthropic(("Read", {"file_path": "a.py"}))
+    _use_real_claude(job, fake)
+    desk = steering.SteeringDesk()
+    asked: list[bool] = []
+
+    async def connect() -> Any:
+        """Pass the change on just as the chosen request goes out."""
+        if len(fake.bodies) + 1 == at_request:
+            asked.append(desk.tell(job.task.id, "skip the tests folder"))
+        return await fake.connect()
+
+    job.options = {"connect": connect, "steering": desk}
+    result = await job.run()
+    fake.close()
+
+    assert result.error is None
+    assert asked == [True]
+    words = b"The user adds, by voice: skip the tests folder"
+    [change] = desk.changes_of(job.task.id)
+    assert change.used is (words in fake.bodies[-1])
+    if at_request == 1:
+        assert change.used
+
+
+@pytest.mark.macos
+@pytest.mark.asyncio
 async def test_real_claude_meets_the_turn_limit(job: Job) -> None:
     """The doorman, not Claude, counts the turns."""
     fake = FakeAnthropic(*[("Glob", {"pattern": "*"})] * 10)
@@ -530,6 +577,59 @@ async def test_real_claude_stops_when_told(job: Job) -> None:
 
     assert result.error == "Claude was stopped"
     assert await job.processes.stop_attempt(job.attempt.id)
+
+
+@pytest.mark.asyncio
+async def test_the_job_goes_in_as_the_first_message(job: Job) -> None:
+    """Claude reads its job from its open input, not from its arguments (D-101)."""
+    await job.run()
+    given = job.processes.template.arguments
+    assert given[given.index("--input-format") + 1] == "stream-json"
+    assert "Do the job in your instructions." not in given
+    [first] = [json.loads(line) for line in job.processes.heard[0].splitlines()]
+    assert first == {
+        "type": "user",
+        "message": {"role": "user", "content": "Do the job in your instructions."},
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_change_while_it_runs_reaches_claude(job: Job) -> None:
+    """Said while the job runs, the words go into Claude's input as yours."""
+    desk = steering.SteeringDesk()
+    job.options = {"steering": desk}
+    told: list[bool] = []
+    job.processes.during = lambda: told.append(desk.tell(job.task.id, "skip tests"))
+    await job.run()
+    assert told == [True]
+    lines = [json.loads(line) for line in job.processes.heard[0].splitlines()]
+    assert lines[1]["message"]["content"] == "The user adds, by voice: skip tests"
+    # This stand-in never repeats what it takes in, so the change counts as unused.
+    assert [(c.words, c.used) for c in desk.changes_of(job.task.id)] == [
+        ("skip tests", False)
+    ]
+    assert desk.tell(job.task.id, "after the end") is False
+
+
+@pytest.mark.asyncio
+async def test_a_better_model_hears_the_changes_too(job: Job) -> None:
+    """When a stronger model takes over, it is told what you added meanwhile."""
+    await job.begin(needs=models.Needs(difficulty=models.Difficulty.SIMPLE))
+    desk = steering.SteeringDesk()
+    job.options = {"steering": desk}
+    job.processes.script = [HARD, {"result": "Done."}]
+    briefs: list[str] = []
+
+    def during() -> None:
+        """Change the job during the first try only."""
+        briefs.append(job.processes.brief)
+        if len(briefs) == 1:
+            desk.tell(job.task.id, "only the last two years")
+
+    job.processes.during = during
+    await job.run()
+    assert "the user added" not in briefs[0]
+    assert "the user added:\n- only the last two years\n" in briefs[1]
 
 
 @pytest.mark.asyncio
