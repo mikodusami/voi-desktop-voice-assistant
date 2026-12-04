@@ -19,6 +19,7 @@ from fake_web import FLAGS, FakeWeb, fake_web
 
 from voi.agents import toolserver
 from voi.browser import chrome, pages
+from voi.context import free_space
 from voi.memory import state_store
 from voi.runtime import supervisor
 from voi.security import models as security_models
@@ -81,6 +82,62 @@ async def tab(
         await page.begin()
         yield Tab(web, page, asked)
     assert await processes._unended(context.attempt_id) == []
+
+
+def _front_process() -> int:
+    """The process number of the app really in front, from macOS itself."""
+    asn = subprocess.run(
+        ["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    said = subprocess.run(  # noqa: S603 (a fixed program; the name is from macOS)
+        ["/usr/bin/lsappinfo", "info", "-only", "pid", asn],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return int(said.strip().rpartition("=")[2])
+
+
+async def test_a_shown_window_lands_in_place_without_focus(
+    store: state_store.StateStore, tmp_path: Path
+) -> None:
+    """Voi's window opens exactly where asked, and you keep the front (F7, D-101).
+
+    A real window appears for a moment, behind the window you work in.
+    """
+    context = security_models.ExecutionContext(
+        task_id=uuid4(), attempt_id=uuid4(), revision=1
+    )
+    processes = supervisor.ProcessSupervisor(store)
+    before = await asyncio.to_thread(_front_process)
+    async with (
+        fake_web(tmp_path) as web,
+        web.make_gate(("shop.example",)) as door,
+        chrome.window(
+            processes, context, tmp_path / "profile", door.port, FLAGS, shown=True
+        ) as browser,
+    ):
+        number = await browser.process()
+        assert number is not None
+        assert number != before
+        page = pages.Pages(
+            browser, door, _yes, window=free_space.Rect(100, 120, 700, 500)
+        )
+        await page.begin()
+        web.add("shop.example/", "<title>Shop</title>Tea")
+        tools = {tool.name: tool.work for tool in page.tools}
+        assert "Tea" in await tools["open_page"]({"url": "https://shop.example/"})
+        found = await browser.ask("Browser.getWindowForTarget", targetId=page._target)
+        bounds = found["bounds"]
+        assert (bounds["left"], bounds["top"]) == (100, 120)
+        assert (bounds["width"], bounds["height"]) == (700, 500)
+        assert await asyncio.to_thread(_front_process) != number
+    assert await processes._unended(context.attempt_id) == []
+
+
+async def _yes(*_args: Any) -> bool:
+    """Approve, as the permission engine does for looking."""
+    return True
 
 
 async def test_reading_and_following(
