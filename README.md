@@ -42,10 +42,16 @@ Details and the risks that remain: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Where it stands
 
-Built and tested: 1,593 automated tests, including 48 on a real Mac with the real Claude Code, Chrome and Swift app against fake services. What has and has not been proved with the real services and a real person is listed in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md). In short: real conversations with Gemini work; real billed Claude jobs, real web searches and real websites have not been run yet.
+Built and tested: 2,094 automated tests, plus free tests on a real Mac with the real Claude Code, Chrome, Pages, Calendar and Swift app against fake services. What has and has not been proved with the real services and a real person is listed in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 
-Not built: acting in your Mac's apps (calendar, mail), starting at login, and Windows or Linux.
+Also built: booking in the Mac's Calendar after your click, results written live into Pages beside you, a research browser window beside yours that never takes focus and that you can steer by voice, and Google Docs and Gmail drafts (never sent) with your own Google project ([docs/GOOGLE-SETUP.md](docs/GOOGLE-SETUP.md)). Google has not yet been tried against the real service.
+
+Not built: starting at login, and Windows or Linux.
 
 ## For developers
 
 `uv run pytest` runs the standard tests; `uv run pytest -m "macos and not real_provider"` adds the free tests that need this Mac. Tests that would cost money are skipped unless `VOI_SPEND_MONEY=yes` is set by a person who means it. Rules for contributors are in [AGENTS.md](AGENTS.md), decisions in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DECISIONS-LOG.md](docs/DECISIONS-LOG.md), requirements in [.claude/specs/voi-mvp/](.claude/specs/voi-mvp/). `.kiro/` keeps the original Kiro planning as it was.
+
+## How Kiro was used
+
+Kiro designed Voi before the first line of code: the requirements (R01 to R20, in EARS form), the system design (architecture, data flow, error handling, source layout) and the test design (correctness properties P01 to P14, each traced to a requirement and to how it is verified). It also wrote the steering rules: voice first, never take focus, fail closed, tests with every change. All of it is in [`.kiro/`](.kiro/), unchanged. Claude Code then wrote the code to those designs. The full account is in [KIRO.md](KIRO.md).
