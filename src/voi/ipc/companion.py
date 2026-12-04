@@ -519,6 +519,18 @@ class Companion:
             return None
         return found, _rect(answer.get("front"))
 
+    async def front_process(self) -> int | None:
+        """Return the process number of the app in front, or ``None`` if unknown.
+
+        It tells Voi's own Chrome apart from yours, which has the same name.
+        """
+        if self._writer is None:
+            return None
+        async with self._asking:
+            answer = await self._ask("layout", {})
+        number = answer.get("pid") if isinstance(answer, dict) else None
+        return number if type(number) is int and number > 0 else None
+
     async def pages_new(self) -> str:
         """Make a new Pages document; return its identifier. Raises ``PagesError``."""
         answer = await self._ask_app("pages_new", {}, _PAGES_SECONDS, PagesError)
