@@ -542,7 +542,7 @@ def start(
     from voi.context import screen
     from voi.conversation import file_tools
     from voi.events import bus as event_bus
-    from voi.execution import documents, file_map, steps, suite
+    from voi.execution import bookings, documents, file_map, steps, suite
     from voi.ipc import companion, control, sockets
     from voi.memory import notices
     from voi.notifications import announcer
@@ -682,6 +682,7 @@ def start(
                 stage: runtime_foreground.Foreground | None = None
                 line: companion.Companion | None = None
                 seeing: screen.ScreenTools | None = None
+                booking: bookings.BookingTools | None = None
                 waking = settings.audio.wake_enabled
                 if runtime_wake.is_built() or waking:
                     try:
@@ -716,6 +717,10 @@ def start(
                         seeing = screen.ScreenTools(
                             line, allowed, permissions, typer.echo
                         )
+                        booking = bookings.BookingTools(
+                            line, asks, permissions, typer.echo, bookings.local_zone()
+                        )
+                        offered += bookings.DECLARATIONS
                         microphone = audio_companion.CompanionAudio(
                             line,
                             microphone,
@@ -742,6 +747,7 @@ def start(
                         workers=tasks.workers,
                         can_look=looking is not None,
                         can_see=seeing is not None,
+                        can_book=booking is not None,
                     ),
                     offered,
                 )
@@ -761,6 +767,7 @@ def start(
                     wake_enabled=waking,
                     looking=looking,
                     seeing=seeing,
+                    booking=booking,
                     desk=desk,
                     book=book,
                     voice_price=lambda used: _voice_cost(settings.models, used),
