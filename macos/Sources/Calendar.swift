@@ -122,9 +122,14 @@ struct Message: @unchecked Sendable {
 
     init(_ values: [String: Any]) { self.values = values }
 
+    /// A number, or `nil` if the value is missing or not a number.
+    func double(_ key: String) -> Double? {
+        values[key] as? Double
+    }
+
     /// A time given as seconds since 1970, within any real calendar.
     func date(_ key: String) -> Date? {
-        guard let seconds = values[key] as? Double, seconds.isFinite, abs(seconds) < 1e11 else { return nil }
+        guard let seconds = double(key), seconds.isFinite, abs(seconds) < 1e11 else { return nil }
         return Date(timeIntervalSince1970: seconds)
     }
 
