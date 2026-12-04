@@ -233,11 +233,41 @@ struct Job: Equatable {
     var cost = ""
 }
 
+/// Interactive navigation tabs along the midnight-indigo left rail.
+enum DashboardTab: String, CaseIterable, Equatable {
+    case overview
+    case processor
+    case voice
+    case network
+    case guardJobs
+
+    var title: String {
+        switch self {
+        case .overview: "Overview"
+        case .processor: "Processor"
+        case .voice: "Voice"
+        case .network: "Network"
+        case .guardJobs: "Jobs & Guard"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .overview: "square.grid.2x2.fill"
+        case .processor: "cpu"
+        case .voice: "waveform"
+        case .network: "network"
+        case .guardJobs: "shield.lefthalf.filled"
+        }
+    }
+}
+
 /// The parts of the panel that can change its height. Everything else fits in fixed space.
 struct DashboardLayoutShape: Equatable {
     let busiestRows: Int
     let jobRows: Int
     let hasBattery: Bool
+    let tab: DashboardTab
 }
 
 /// What is known about hearing you. Nil means that nobody measured it.
@@ -273,6 +303,7 @@ final class DashboardModel: ObservableObject {
     @Published var muted = false
     @Published var microphone = Hearing()
     @Published var now = Date()
+    @Published var tab: DashboardTab = .overview
     let meter = LevelModel()
 
     /// Whether the panel's row count or optional sections changed since last layout.
@@ -280,7 +311,8 @@ final class DashboardModel: ObservableObject {
         DashboardLayoutShape(
             busiestRows: max(1, vitals.busiest.count),
             jobRows: max(1, min(jobs.count, 3)),
-            hasBattery: vitals.battery != nil
+            hasBattery: vitals.battery != nil,
+            tab: tab
         )
     }
 
@@ -535,6 +567,7 @@ private struct HalftoneSplineWave: View {
     let values: [Double]
     let alarmState: Alarm
     let palette: JarvisPalette
+    var chartHeight: CGFloat = 100
 
     var body: some View {
         let primaryColor: Color = switch alarmState {
@@ -666,7 +699,7 @@ private struct HalftoneSplineWave: View {
                         with: .color(.white))
                 }
             }
-            .frame(height: 100)
+            .frame(height: chartHeight)
 
             HStack {
                 Text("-2m")
@@ -721,6 +754,7 @@ private struct DualIndigoSplineChart: View {
     let downValues: [Double]
     let upValues: [Double]
     let palette: JarvisPalette
+    var chartHeight: CGFloat = 92
 
     var body: some View {
         Canvas { context, area in
@@ -796,7 +830,7 @@ private struct DualIndigoSplineChart: View {
                     style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
             }
         }
-        .frame(height: 92)
+        .frame(height: chartHeight)
         .accessibilityHidden(true)
     }
 }
@@ -848,11 +882,77 @@ struct MicRow: View {
     }
 }
 
+/// Large 24-segment studio input meter for the Voice tab. Observes only `meter` so
+/// 10-25 Hz audio ticks never redraw `DashboardView`.
+private struct VoiceStudioMeter: View {
+    let name: String
+    let fallbackLevel: Double?
+    let muted: Bool
+    let palette: JarvisPalette
+    @ObservedObject var meter: LevelModel
+
+    var body: some View {
+        let level = muted ? nil : (meter.level ?? fallbackLevel)
+        let active = min((level ?? 0) * 3, 1)
+        let statusText = muted ? "Muted" : level == nil ? "Idle" : "Live"
+        let statusColor = muted ? palette.crimson : (level == nil ? palette.secondary : palette.mint)
+        let emptySlot = palette.isDark ? Color.white.opacity(0.11) : palette.track
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Studio Input Meter")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.primary)
+                    Text(name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                StatusPill(label: statusText, color: statusColor, dot: !muted && level != nil)
+            }
+
+            HStack(spacing: 4) {
+                ForEach(0..<24, id: \.self) { index in
+                    let lit = !muted && level != nil && Double(index) / 24.0 < active
+                    let barColor: Color = index >= 20 ? palette.crimson : index >= 15 ? palette.amber : palette.mint
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(lit ? barColor : emptySlot)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 26)
+                }
+            }
+            .accessibilityHidden(true)
+
+            HStack {
+                Text("-48 dB")
+                Spacer()
+                Text("-24 dB")
+                Spacer()
+                Text("-12 dB")
+                Spacer()
+                Text("0 dB")
+            }
+            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(palette.secondary.opacity(0.85))
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(palette.elevatedCard)
+                .shadow(color: palette.cardShadow, radius: 14, y: 4))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Studio input meter for \(name): \(statusText)")
+    }
+}
+
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
     var close: () -> Void = {}
     var mute: () -> Void = {}
     var stop: () -> Void = {}
+    var onTabChange: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -874,59 +974,55 @@ struct DashboardView: View {
         .clipShape(shape)
     }
 
-    // MARK: - Left Midnight-Indigo Rail with Curved Active Cutout
+    // MARK: - Left Midnight-Indigo Rail with Interactive Tabs & Curved Active Cutout
 
     private func leftRail(_ palette: JarvisPalette) -> some View {
         let stopActive = model.stopping.isOn
         return VStack(spacing: 0) {
-            // Brand emblem at top of rail.
-            VStack(spacing: 5) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: stopActive
-                                    ? [Ink.hex(0xFF5E6C), Ink.hex(0xD82038)]
-                                    : [Ink.hex(0x6D68FF), Ink.hex(0x463FD0)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 34, height: 34)
-                        .shadow(color: Color.black.opacity(0.28), radius: 6, y: 2)
-                    HStack(spacing: 3) {
-                        Capsule().fill(.white.opacity(0.88)).frame(width: 3.2, height: 9)
-                        Capsule().fill(.white).frame(width: 3.5, height: 18)
-                        Capsule().fill(.white.opacity(0.88)).frame(width: 3.2, height: 9)
+            // Brand emblem at top of rail — clicking returns to Overview.
+            Button {
+                selectTab(.overview)
+            } label: {
+                VStack(spacing: 5) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: stopActive
+                                        ? [Ink.hex(0xFF5E6C), Ink.hex(0xD82038)]
+                                        : [Ink.hex(0x6D68FF), Ink.hex(0x463FD0)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 34, height: 34)
+                            .shadow(color: Color.black.opacity(0.28), radius: 6, y: 2)
+                        HStack(spacing: 3) {
+                            Capsule().fill(.white.opacity(0.88)).frame(width: 3.2, height: 9)
+                            Capsule().fill(.white).frame(width: 3.5, height: 18)
+                            Capsule().fill(.white.opacity(0.88)).frame(width: 3.2, height: 9)
+                        }
                     }
+                    Text("VOI")
+                        .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
+                        .tracking(1.8)
+                        .foregroundStyle(.white.opacity(0.92))
                 }
-                Text("VOI")
-                    .font(.system(size: 9.5, weight: .heavy, design: .monospaced))
-                    .tracking(1.8)
-                    .foregroundStyle(.white.opacity(0.92))
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("Overview")
+            .accessibilityLabel("Voi Overview")
             .padding(.top, 22)
-            .padding(.bottom, 34)
+            .padding(.bottom, 26)
 
-            // Navigation icons with the signature concave active cutout flowing into the canvas.
-            VStack(spacing: 6) {
-                railGlyph("cpu", palette: palette)
-                ZStack {
-                    RailCutoutShape()
-                        .fill(palette.canvas)
-                        .frame(width: 68, height: 78)
-                    Image(systemName: "square.grid.2x2.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.railActiveIcon)
-                        .offset(x: 4)
+            // Interactive navigation tabs: active tab carries the concave cutout into the canvas.
+            VStack(spacing: 2) {
+                ForEach(DashboardTab.allCases, id: \.self) { tab in
+                    railTabButton(tab, palette: palette)
                 }
-                .accessibilityHidden(true)
-                railGlyph("waveform", palette: palette)
-                railGlyph("network", palette: palette)
-                railGlyph("checklist", palette: palette)
-                railGlyph("shield.lefthalf.filled", palette: palette)
             }
 
             Spacer(minLength: 24)
 
-            // Quiet bottom status dot + close affordance on the rail.
+            // Close affordance at bottom of the rail.
             Button(action: close) {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
                     .font(.system(size: 14, weight: .medium))
@@ -935,6 +1031,7 @@ struct DashboardView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("Close dashboard")
             .accessibilityLabel("Close")
             .padding(.bottom, 18)
         }
@@ -945,17 +1042,57 @@ struct DashboardView: View {
                 startPoint: .top, endPoint: .bottom))
     }
 
-    private func railGlyph(_ symbol: String, palette: JarvisPalette) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(palette.railIcon)
-            .frame(width: 68, height: 42)
-            .accessibilityHidden(true)
+    private func selectTab(_ tab: DashboardTab) {
+        guard model.tab != tab else { return }
+        model.tab = tab
+        onTabChange()
     }
 
-    // MARK: - Center Pure-White / Obsidian Canvas
+    private func railTabButton(_ tab: DashboardTab, palette: JarvisPalette) -> some View {
+        let selected = model.tab == tab
+        return Button {
+            selectTab(tab)
+        } label: {
+            ZStack {
+                if selected {
+                    RailCutoutShape()
+                        .fill(palette.canvas)
+                        .frame(width: 68, height: 78)
+                }
+                Image(systemName: tab.symbol)
+                    .font(.system(size: selected ? 16 : 15, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? palette.railActiveIcon : palette.railIcon)
+                    .offset(x: selected ? 4 : 0)
+            }
+            .frame(width: 68, height: selected ? 78 : 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tab.title)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
+    // MARK: - Center Pure-White / Obsidian Canvas (Tab Router)
+
+    @ViewBuilder
     private func centerCanvas(_ palette: JarvisPalette) -> some View {
+        Group {
+            switch model.tab {
+            case .overview: overviewTab(palette)
+            case .processor: processorTab(palette)
+            case .voice: voiceTab(palette)
+            case .network: networkTab(palette)
+            case .guardJobs: guardJobsTab(palette)
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func overviewTab(_ palette: JarvisPalette) -> some View {
         let vitals = model.vitals
         let cpuAlarm = alarm(vitals.cpu)
         let cpuBadgeColor: Color = vitals.cpu == nil
@@ -963,9 +1100,6 @@ struct DashboardView: View {
             : palette.alarmColor(cpuAlarm, calm: palette.mint)
         let cpuBadgeLabel = vitals.cpu == nil ? "Idle" : word(for: cpuAlarm)
         let wifi = wifiQuality(vitals.wifiSignal)
-        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
-        let memAlarm = alarm(vitals.memory)
-        let diskAlarm = alarm(diskUsed)
 
         return VStack(alignment: .leading, spacing: 16) {
             heroBanner(palette, wifi: wifi)
@@ -1027,83 +1161,664 @@ struct DashboardView: View {
             }
 
             // Compact busiest apps row (keeps layoutShape.busiestRows reflected cleanly).
-            busiestStrip(palette)
+            busiestStrip(palette, maxRows: 3)
 
             // Paired White + Royal-Indigo circular donut gauge cards.
+            memoryAndStoragePair(palette)
+        }
+    }
+
+    /// Processor & Cores deep-dive tab.
+    private func processorTab(_ palette: JarvisPalette) -> some View {
+        let vitals = model.vitals
+        let cpuAlarm = alarm(vitals.cpu)
+        let cpuBadgeColor: Color = vitals.cpu == nil
+            ? palette.secondary
+            : palette.alarmColor(cpuAlarm, calm: palette.mint)
+        let cpuBadgeLabel = vitals.cpu == nil ? "Idle" : word(for: cpuAlarm)
+        let finiteHistory = model.cpuHistory.filter(\.isFinite)
+        let peakCpu = finiteHistory.max()
+        let avgCpu = finiteHistory.isEmpty ? nil : finiteHistory.reduce(0, +) / Double(finiteHistory.count)
+
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    StatusPill(label: cpuBadgeLabel, color: cpuBadgeColor, dot: vitals.cpu != nil)
+                    Text("Processor & Cores")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.primary)
+                    Text(
+                        vitals.cores.isEmpty
+                            ? "Waiting for per-core telemetry from macOS"
+                            : "\(vitals.cores.count) logical cores · 2-minute live history"
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.secondary)
+                }
+                Spacer(minLength: 8)
+                SpectrumArcGauge(value: vitals.cpu, palette: palette)
+            }
+
+            HStack(spacing: 10) {
+                metricTile(
+                    symbol: "gauge.with.dots.needle.67percent",
+                    tint: cpuBadgeColor,
+                    label: "Current",
+                    value: percent(vitals.cpu),
+                    unit: cpuBadgeLabel,
+                    palette: palette)
+                metricTile(
+                    symbol: "arrow.up.right",
+                    tint: palette.amber,
+                    label: "2m Peak",
+                    value: percent(peakCpu),
+                    unit: "Highest reading",
+                    palette: palette)
+                metricTile(
+                    symbol: "chart.line.flattrend.xyaxis",
+                    tint: palette.royalStart,
+                    label: "2m Average",
+                    value: percent(avgCpu),
+                    unit: "\(finiteHistory.count) samples",
+                    palette: palette)
+            }
+
+            // Full Per-Core Load Matrix Card.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Per-Core Load Matrix")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.primary)
+                    Spacer()
+                    Text(vitals.cores.isEmpty ? "WAITING" : "\(vitals.cores.count) CORES")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.secondary)
+                }
+                if vitals.cores.isEmpty {
+                    Text("Waiting for processor telemetry")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 82, alignment: .center)
+                } else {
+                    HStack(alignment: .bottom, spacing: 6) {
+                        ForEach(Array(vitals.cores.enumerated()), id: \.offset) { idx, load in
+                            let c = load.isFinite ? min(max(load, 0), 1) : 0
+                            let barColor = c >= 0.92 ? palette.crimson : c >= 0.75 ? palette.amber : palette.royalStart
+                            VStack(spacing: 4) {
+                                ZStack(alignment: .bottom) {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(palette.track)
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(LinearGradient(colors: [barColor, barColor.opacity(0.62)], startPoint: .top, endPoint: .bottom))
+                                        .frame(height: max(5, 72 * c))
+                                }
+                                .frame(height: 72)
+                                Text("C\(idx + 1)")
+                                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(palette.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(palette.elevatedCard)
+                    .shadow(color: palette.cardShadow, radius: 12, y: 3))
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Processor Load Wave")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.primary)
+                    Spacer()
+                    Text("0–100% · LIVE")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.secondary)
+                }
+                HalftoneSplineWave(values: model.cpuHistory, alarmState: cpuAlarm, palette: palette, chartHeight: 116)
+            }
+
+            busiestStrip(palette, maxRows: 4)
+        }
+    }
+
+    /// Voice & Audio deep-dive tab (keeps microphone level strictly isolated inside VoiceStudioMeter).
+    private func voiceTab(_ palette: JarvisPalette) -> some View {
+        let hearing = model.microphone
+        let stopOn = model.stopping.isOn
+        let stateColor: Color = stopOn
+            ? palette.crimson
+            : (model.muted ? palette.crimson
+                : model.voice == .listening ? palette.mint
+                : model.voice == .speaking ? palette.royalStart
+                : palette.secondary)
+        let voiceStateLabel = model.muted ? "Muted" : (model.voice?.label ?? "Standing by")
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Voice status banner with direct Mute / Unmute control.
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: model.muted
+                                ? [Ink.hex(0x6E142D), Ink.hex(0xA81D3A)]
+                                : [palette.heroTop, palette.heroBottom],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                BannerSheenShape()
+                    .fill(Color.white.opacity(0.045))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Circle().fill(stateColor).frame(width: 6, height: 6)
+                            Text(voiceStateLabel.uppercased())
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .tracking(1.1)
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+
+                        Text("Voice & Acoustics")
+                            .font(.system(size: 18, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text(hearing.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button { mute() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: model.muted ? "mic.fill" : "mic.slash.fill")
+                                .font(.system(size: 11.5, weight: .bold))
+                            Text(model.muted ? "Unmute" : "Mute Mic")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundStyle(model.muted ? Ink.hex(0x241654) : .white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Capsule().fill(model.muted ? Color.white : Color.white.opacity(0.18)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.muted ? "Unmute microphone" : "Mute microphone")
+                }
+                .padding(.horizontal, 18).padding(.vertical, 14)
+            }
+            .frame(height: 98)
+
+            // Isolated 24-segment studio LED input meter.
+            VoiceStudioMeter(
+                name: hearing.name,
+                fallbackLevel: hearing.level,
+                muted: model.muted,
+                palette: palette,
+                meter: model.meter)
+
+            // Paired White (Conversation Link) + Royal-Indigo (Turn Latency) cards.
             HStack(spacing: 12) {
-                // White card (Memory)
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Memory")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Conversation")
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(palette.primary)
-                        Text(vitals.memoryUsed == nil ? "n/a" : "\(size(vitals.memoryUsed)) used")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(hearing.note)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(hearing.connected ? palette.mint : palette.secondary)
+                        Text(hearing.talking ? "Live session active" : "Waiting for wake word")
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(palette.secondary)
-                            .lineLimit(1)
-                        Text(vitals.memory == nil ? "Waiting" : word(for: memAlarm))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(vitals.memory == nil ? palette.secondary : palette.alarmColor(memAlarm, calm: palette.mint))
                     }
-                    Spacer(minLength: 4)
-                    Rectangle()
-                        .fill(palette.hairline)
-                        .frame(width: 1, height: 42)
-                    DonutGauge(
-                        value: vitals.memory,
-                        ringColor: palette.alarmColor(memAlarm, calm: palette.royalStart),
-                        trackColor: palette.track,
-                        textColor: palette.primary)
+                    Spacer()
+                    Image(systemName: hearing.connected ? "checkmark.circle.fill" : "waveform.and.mic")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(hearing.connected ? palette.mint : palette.secondary.opacity(0.6))
                 }
-                .padding(.horizontal, 14).padding(.vertical, 12)
+                .padding(.horizontal, 14).padding(.vertical, 14)
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(palette.elevatedCard)
                         .shadow(color: palette.cardShadow, radius: 14, y: 4))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Memory: \(percent(vitals.memory)), \(size(vitals.memoryUsed)) used")
 
-                // Royal-indigo card (Storage)
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Storage")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Turn Latency")
                             .font(.system(size: 13.5, weight: .bold))
                             .foregroundStyle(.white)
-                        Text(vitals.diskFree == nil ? "n/a" : "\(size(vitals.diskFree)) free")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.76))
+                        Text("Speech to first audio")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
                             .lineLimit(1)
-                        Text(diskUsed == nil ? "Waiting" : word(for: diskAlarm))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(
-                                diskAlarm == .critical ? Ink.hex(0xFF8FA3)
-                                    : diskAlarm == .warning ? Ink.hex(0xFDE047)
-                                    : Ink.hex(0xA7F3D0))
                     }
-                    Spacer(minLength: 4)
-                    Rectangle()
-                        .fill(Color.white.opacity(0.18))
-                        .frame(width: 1, height: 42)
-                    DonutGauge(
-                        value: diskUsed,
-                        ringColor: diskAlarm == .critical ? Ink.hex(0xFF6B81) : Ink.hex(0xFFAB5E),
-                        trackColor: Color.white.opacity(0.22),
-                        textColor: .white)
+                    Spacer()
+                    Text(hearing.delay.map { String(format: "%.1fs", $0) } ?? "—")
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 12)
+                .padding(.horizontal, 14).padding(.vertical, 14)
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(LinearGradient(colors: [palette.royalStart, palette.royalEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
                         .shadow(color: palette.royalStart.opacity(palette.isDark ? 0.35 : 0.28), radius: 14, y: 5))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Storage: \(percent(diskUsed)), \(size(vitals.diskFree)) free")
+            }
+
+            // Honest acoustic pipeline summary strip (derived purely from DashboardModel).
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Audio Pipeline State")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(palette.primary)
+                HStack(spacing: 10) {
+                    metricTile(
+                        symbol: model.muted ? "mic.slash.fill" : "mic.fill",
+                        tint: model.muted ? palette.crimson : palette.mint,
+                        label: "Capture",
+                        value: model.muted ? "Muted" : "Open",
+                        unit: model.muted ? "Audio blocked" : "Ready to listen",
+                        palette: palette)
+                    metricTile(
+                        symbol: "antenna.radiowaves.left.and.right",
+                        tint: hearing.connected ? palette.mint : palette.cobalt,
+                        label: "Session",
+                        value: hearing.talking ? "Active" : "Idle",
+                        unit: hearing.note,
+                        palette: palette)
+                    metricTile(
+                        symbol: "speaker.wave.2.fill",
+                        tint: palette.royalStart,
+                        label: "Assistant",
+                        value: model.voice?.label ?? "Standby",
+                        unit: "Reported by Voi",
+                        palette: palette)
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(palette.tileSurface))
+        }
+    }
+
+    /// Network & Storage deep-dive tab.
+    private func networkTab(_ palette: JarvisPalette) -> some View {
+        let vitals = model.vitals
+        let wifi = wifiQuality(vitals.wifiSignal)
+        let peakDown = model.downHistory.filter(\.isFinite).max()
+        let peakUp = model.upHistory.filter(\.isFinite).max()
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Wi-Fi Signal Header Card.
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    StatusPill(
+                        label: wifi.word,
+                        color: vitals.wifiSignal == nil ? palette.secondary : (wifi.level <= 1 ? palette.amber : palette.mint),
+                        dot: vitals.wifiSignal != nil)
+                    Text(vitals.wifiName ?? "Network & Storage")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.primary)
+                    Text(
+                        vitals.wifiSpeed.map { "Router link speed: \(whole($0)) Mbit/s" }
+                            ?? (vitals.wifiSignal == nil ? "No active Wi-Fi interface reported" : "Link speed not reported")
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.secondary)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 6) {
+                    SignalBars(level: wifi.level, ink: Ink.of(scheme))
+                    Text(vitals.wifiSignal.map { "\($0) dBm" } ?? "n/a")
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.primary)
+                }
+            }
+
+            HStack(spacing: 10) {
+                metricTile(
+                    symbol: "arrow.down.circle.fill",
+                    tint: palette.royalStart,
+                    label: "Download",
+                    value: vitals.download == nil ? "n/a" : size(vitals.download),
+                    unit: "Live per second",
+                    suffix: vitals.download == nil ? nil : "/s",
+                    palette: palette)
+                metricTile(
+                    symbol: "arrow.up.circle.fill",
+                    tint: palette.periwinkle,
+                    label: "Upload",
+                    value: vitals.upload == nil ? "n/a" : size(vitals.upload),
+                    unit: "Live per second",
+                    suffix: vitals.upload == nil ? nil : "/s",
+                    palette: palette)
+                metricTile(
+                    symbol: "arrow.down",
+                    tint: palette.cobalt,
+                    label: "Peak Down",
+                    value: peakDown == nil ? "n/a" : size(peakDown),
+                    unit: "Last 2 minutes",
+                    suffix: peakDown == nil ? nil : "/s",
+                    palette: palette)
+                metricTile(
+                    symbol: "arrow.up",
+                    tint: palette.violet,
+                    label: "Peak Up",
+                    value: peakUp == nil ? "n/a" : size(peakUp),
+                    unit: "Last 2 minutes",
+                    suffix: peakUp == nil ? nil : "/s",
+                    palette: palette)
+            }
+
+            // Full-Width Dual-Layered Indigo Spline Network Chart Card.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Live Traffic Wave")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.primary)
+                    Spacer()
+                    HStack(spacing: 12) {
+                        HStack(spacing: 4) {
+                            Circle().fill(palette.royalStart).frame(width: 6.5, height: 6.5)
+                            Text("Download")
+                        }
+                        HStack(spacing: 4) {
+                            Circle().fill(palette.periwinkle).frame(width: 6.5, height: 6.5)
+                            Text("Upload")
+                        }
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.secondary)
+                }
+
+                if model.downHistory.count < 2 && model.upHistory.count < 2 {
+                    Text("Waiting for network traffic readings")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 152, alignment: .center)
+                } else {
+                    DualIndigoSplineChart(
+                        downValues: model.downHistory,
+                        upValues: model.upHistory,
+                        palette: palette,
+                        chartHeight: 152)
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(palette.elevatedCard)
+                    .shadow(color: palette.cardShadow, radius: 14, y: 4))
+
+            // Paired White + Royal-Indigo Memory & Storage donut cards.
+            memoryAndStoragePair(palette)
+        }
+    }
+
+    /// Jobs & Guard deep-dive tab (Emergency Stop latch + full Voi's Jobs + Thermal & Power).
+    private func guardJobsTab(_ palette: JarvisPalette) -> some View {
+        let vitals = model.vitals
+        let hot = heat(vitals.heat)
+        let stopWords = model.stopping.words(at: Date())
+        let isStopping = model.stopping.isOn || stopWords != nil
+
+        return VStack(alignment: .leading, spacing: 16) {
+            // Emergency Stop Guard Banner with direct tactile STOP button.
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: isStopping
+                                ? [Ink.hex(0x6E142D), Ink.hex(0xA81D3A)]
+                                : [palette.heroTop, palette.heroBottom],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                BannerSheenShape()
+                    .fill(Color.white.opacity(0.045))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(isStopping ? Ink.hex(0xFF6B7D) : Ink.hex(0x34E8A5))
+                                .frame(width: 6, height: 6)
+                            Text(isStopping ? "LATCH ENGAGED" : "SAFETY GUARD")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .tracking(1.1)
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+
+                        Text(isStopping ? "Emergency Stop Active" : "Voi Guard Ready")
+                            .font(.system(size: 17.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        Text(stopWords ?? "One click writes STOP to Voi's database and blocks all new work.")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.80))
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Button { stop() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "octagon.fill")
+                                .font(.system(size: 11))
+                            Text(model.stopping.isOn ? "ENGAGED" : "STOP NOW")
+                                .font(.system(size: 11, weight: .heavy, design: .monospaced))
+                                .tracking(0.8)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(
+                            Capsule().fill(
+                                LinearGradient(
+                                    colors: [Ink.hex(0xFF5666), Ink.hex(0xD92136)],
+                                    startPoint: .top, endPoint: .bottom)))
+                        .opacity(model.stopping.isOn ? 0.55 : 1.0)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stop all of Voi's work")
+                }
+                .padding(.horizontal, 18).padding(.vertical, 14)
+            }
+            .frame(height: 102)
+
+            // Full Voi's Jobs Card.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Voi's Jobs")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(palette.primary)
+                    Spacer()
+                    Text("\(model.jobs.count) TRACKED · UP \(duration(vitals.uptime))")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.secondary)
+                }
+
+                if model.jobs.isEmpty {
+                    Text("Idle — ask Voi to start something")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 110, alignment: .center)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(Array(model.jobs.prefix(6).enumerated()), id: \.offset) { _, job in
+                            let dotColor = job.status == "running"
+                                ? palette.royalStart
+                                : job.status == "completed" ? palette.mint : palette.secondary
+                            HStack(spacing: 10) {
+                                Circle().fill(dotColor).frame(width: 7, height: 7)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(job.title)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(palette.primary)
+                                        .lineLimit(1)
+                                    Text(job.cost.isEmpty ? job.status.capitalized : "\(job.status.capitalized) · \(job.cost)")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(palette.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Text(duration(model.now.timeIntervalSince(job.since)))
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(palette.secondary)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Capsule().fill(palette.tileSurface))
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(palette.tileSurface))
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(palette.elevatedCard)
+                    .shadow(color: palette.cardShadow, radius: 14, y: 4))
+
+            // System Thermal, Power & Uptime row.
+            HStack(spacing: 10) {
+                metricTile(
+                    symbol: "thermometer.medium",
+                    tint: palette.alarmColor(hot.alarm, calm: palette.violet),
+                    label: "Thermal",
+                    value: hot.word,
+                    unit: "macOS thermal state",
+                    unitColor: hot.alarm == .none ? nil : palette.alarmColor(hot.alarm, calm: palette.secondary),
+                    palette: palette)
+
+                if let battery = vitals.battery {
+                    let bAlarm: Alarm = battery <= 0.1 ? .critical : battery <= 0.2 ? .warning : .none
+                    metricTile(
+                        symbol: vitals.charging ? "battery.100percent.bolt" : "battery.75percent",
+                        tint: palette.alarmColor(bAlarm, calm: palette.mint),
+                        label: "Battery",
+                        value: percent(battery),
+                        unit: vitals.charging ? "Charging" : battery <= 0.2 ? "Low power" : "On battery",
+                        unitColor: bAlarm == .none ? nil : palette.alarmColor(bAlarm, calm: palette.secondary),
+                        palette: palette)
+                } else {
+                    metricTile(
+                        symbol: "bolt.circle.fill",
+                        tint: palette.mint,
+                        label: "Power",
+                        value: "AC Power",
+                        unit: "No internal battery",
+                        palette: palette)
+                }
+
+                metricTile(
+                    symbol: "clock.fill",
+                    tint: palette.royalStart,
+                    label: "Uptime",
+                    value: duration(vitals.uptime),
+                    unit: "Since boot",
+                    palette: palette)
+            }
+
+            if isStopping {
+                HStack(spacing: 8) {
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.crimson)
+                    Text("To resume work after checking Voi, run: voi emergency-reset")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.crimson.opacity(palette.isDark ? 0.14 : 0.08)))
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 18)
-        .padding(.bottom, 20)
+    }
+
+    /// Paired White (Memory) + Royal-Indigo (Storage) circular donut gauge cards.
+    private func memoryAndStoragePair(_ palette: JarvisPalette) -> some View {
+        let vitals = model.vitals
+        let diskUsed = vitals.diskFree.flatMap { free in vitals.diskTotal.flatMap { $0 > 0 ? 1 - free / $0 : nil } }
+        let memAlarm = alarm(vitals.memory)
+        let diskAlarm = alarm(diskUsed)
+
+        return HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Memory")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.primary)
+                    Text(vitals.memoryUsed == nil ? "n/a" : "\(size(vitals.memoryUsed)) used")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                    Text(vitals.memory == nil ? "Waiting" : word(for: memAlarm))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(vitals.memory == nil ? palette.secondary : palette.alarmColor(memAlarm, calm: palette.mint))
+                }
+                Spacer(minLength: 4)
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(width: 1, height: 42)
+                DonutGauge(
+                    value: vitals.memory,
+                    ringColor: palette.alarmColor(memAlarm, calm: palette.royalStart),
+                    trackColor: palette.track,
+                    textColor: palette.primary)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(palette.elevatedCard)
+                    .shadow(color: palette.cardShadow, radius: 14, y: 4))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Memory: \(percent(vitals.memory)), \(size(vitals.memoryUsed)) used")
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Storage")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text(vitals.diskFree == nil ? "n/a" : "\(size(vitals.diskFree)) free")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.76))
+                        .lineLimit(1)
+                    Text(diskUsed == nil ? "Waiting" : word(for: diskAlarm))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(
+                            diskAlarm == .critical ? Ink.hex(0xFF8FA3)
+                                : diskAlarm == .warning ? Ink.hex(0xFDE047)
+                                : Ink.hex(0xA7F3D0))
+                }
+                Spacer(minLength: 4)
+                Rectangle()
+                    .fill(Color.white.opacity(0.18))
+                    .frame(width: 1, height: 42)
+                DonutGauge(
+                    value: diskUsed,
+                    ringColor: diskAlarm == .critical ? Ink.hex(0xFF6B81) : Ink.hex(0xFFAB5E),
+                    trackColor: Color.white.opacity(0.22),
+                    textColor: .white)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(LinearGradient(colors: [palette.royalStart, palette.royalEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .shadow(color: palette.royalStart.opacity(palette.isDark ? 0.35 : 0.28), radius: 14, y: 5))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Storage: \(percent(diskUsed)), \(size(vitals.diskFree)) free")
+        }
     }
 
     /// Deep indigo hero status banner echoing Screenshot 2's top command card.
@@ -1313,7 +2028,7 @@ struct DashboardView: View {
     }
 
     /// Quiet compact strip of the busiest apps so heavy processes remain visible at a glance.
-    private func busiestStrip(_ palette: JarvisPalette) -> some View {
+    private func busiestStrip(_ palette: JarvisPalette, maxRows: Int = 3) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("Busiest Apps")
@@ -1332,7 +2047,7 @@ struct DashboardView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(palette.secondary)
             } else {
-                ForEach(model.vitals.busiest.prefix(3), id: \.name) { app in
+                ForEach(model.vitals.busiest.prefix(maxRows), id: \.name) { app in
                     let share = app.share.isFinite ? min(max(app.share, 0), 1) : 0
                     HStack(spacing: 8) {
                         Text(app.name)
@@ -1750,7 +2465,10 @@ final class Dashboard {
         host = ClickableHost(
             rootView: DashboardView(
                 model: model, close: { [weak self] in self?.show(false) }, mute: { [weak self] in self?.onMute() },
-                stop: { [weak self] in self?.stop() }))
+                stop: { [weak self] in self?.stop() },
+                onTabChange: { [weak self] in
+                    DispatchQueue.main.async { self?.fit() }
+                }))
         panel = FloatingPanel(content: host)
         panel.ignoresMouseEvents = false
         panel.isMovableByWindowBackground = true
