@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import UUID
 
-from voi.core.models import ExecutionAttempt, ExecutionResult, Task
-from voi.security.models import Allowance
+from voi.core import models
+from voi.security import models as security_models
 
 __all__ = ["CancellationToken", "ExecutorPolicy", "TaskExecutor"]
 
@@ -42,8 +42,11 @@ class TaskExecutor(Protocol):
     """Performs task attempts."""
 
     async def execute(
-        self, task: Task, attempt: ExecutionAttempt, cancellation: CancellationToken
-    ) -> ExecutionResult:
+        self,
+        task: models.Task,
+        attempt: models.ExecutionAttempt,
+        cancellation: CancellationToken,
+    ) -> models.ExecutionResult:
         """Perform one attempt.
 
         :param task: The task as it was when the attempt started.
@@ -86,6 +89,6 @@ class ExecutorPolicy:
     executor: TaskExecutor
     max_concurrent: int | None = None
     attempt_timeout_seconds: float | None = None
-    allowance: Allowance | None = None
+    allowance: security_models.Allowance | None = None
     counts_as: str | None = None
     max_tool_calls: int | None = None
