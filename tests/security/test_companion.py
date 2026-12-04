@@ -11,8 +11,9 @@ import os
 import sqlite3
 import subprocess
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -815,3 +816,182 @@ async def test_the_map_fits_into_one_message() -> None:
         assert a.end.open_map(True)
         await eventually(lambda: app.last("map_panel") != {})
         assert [m["type"] for m in app.told].count("map") == 1
+
+
+# --- The calendar ---------------------------------------------------------------------
+
+MONDAY = datetime(2026, 12, 7, 14, tzinfo=UTC)
+"""Nine in the morning in New York."""
+
+
+async def _calendar_answer(
+    a: Line, app: FakeApp, kind: str, asking: Awaitable[Any], answer: Any
+) -> Any:
+    """Wait for the question, answer it with ``answer``, and return the result."""
+    waiting = asyncio.ensure_future(asking)
+    await eventually(lambda: app.last(kind) != {})
+    app.say(type="answer", id=app.last(kind)["id"], answer=answer)
+    return await waiting
+
+
+async def test_busy_times_are_asked_for_and_come_back_in_utc() -> None:
+    """The question carries the stretch as seconds; the answer becomes UTC times."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        start = MONDAY.timestamp()
+        busy = await _calendar_answer(
+            a,
+            app,
+            "calendar_busy",
+            a.end.ask_busy(MONDAY, MONDAY + timedelta(days=7)),
+            {"busy": [[start, start + 3600], [start + 7200, start + 7200]]},
+        )
+        question = app.last("calendar_busy")
+        assert (question["from"], question["until"]) == (start, start + 7 * 86400)
+        # The event of no length takes no time, so it is left out.
+        assert busy == [(MONDAY, MONDAY + timedelta(hours=1))]
+        assert all(one.tzinfo is UTC for pair in busy for one in pair)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        [],
+        {"busy": "all day"},
+        {"busy": [[1, "2"]]},
+        {"busy": [[1, 2, 3]]},
+        {"busy": [[float("nan"), 2]]},
+        {"busy": [[1, float("inf")]]},
+        {"busy": [[True, 2]]},
+        {"busy": [[1, 1e20]]},
+        {"busy": [[0, 1]] * 2001},
+    ],
+)
+async def test_unreadable_busy_times_are_refused_whole(answer: Any) -> None:
+    """One bad entry spoils the answer: dropping it could double-book the user."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        with pytest.raises(companion.CalendarError):
+            await _calendar_answer(
+                a,
+                app,
+                "calendar_busy",
+                a.end.ask_busy(MONDAY, MONDAY + timedelta(days=1)),
+                answer,
+            )
+
+
+async def test_the_apps_reason_is_passed_on_cleaned() -> None:
+    """A refusal from the app arrives as one clean line."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        with pytest.raises(companion.CalendarError, match=r"^Allow Voi") as caught:
+            await _calendar_answer(
+                a,
+                app,
+                "calendar_busy",
+                a.end.ask_busy(MONDAY, MONDAY + timedelta(days=1)),
+                {"problem": "Allow Voi\x1b[31m in Settings." + "x" * 500},
+            )
+        assert "\x1b" not in str(caught.value) and len(str(caught.value)) <= 200
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda end: end.ask_busy(MONDAY, MONDAY + timedelta(days=1)),
+        lambda end: end.add_event("Talk", MONDAY, MONDAY + timedelta(hours=1), ""),
+        lambda end: end.remove_event("ABC"),
+    ],
+)
+async def test_calendar_without_the_app_or_its_answer(
+    monkeypatch: pytest.MonkeyPatch, ask: Callable[[companion.Companion], Any]
+) -> None:
+    """No app, or no answer in time: a clear error, never an empty calendar."""
+    monkeypatch.setattr(companion, "_CALENDAR_SECONDS", 0.2)
+    async with line() as a:
+        with pytest.raises(companion.CalendarError, match="not running"):
+            await ask(a.end)
+        await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        with pytest.raises(companion.CalendarError, match="did not answer"):
+            await ask(a.end)
+
+
+async def test_times_without_a_zone_are_refused() -> None:
+    """A calendar question about a time nowhere in particular is a mistake."""
+    async with line() as a:
+        with pytest.raises(ValueError, match="zone"):
+            await a.end.ask_busy(datetime(2026, 12, 7), MONDAY)
+        with pytest.raises(ValueError, match="zone"):
+            await a.end.add_event("Talk", MONDAY, datetime(2026, 12, 8), "")
+
+
+async def test_adding_an_event_sends_exactly_what_was_approved() -> None:
+    """Title, times and notes go as given; the app's identifier comes back."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        made = await _calendar_answer(
+            a,
+            app,
+            "calendar_add",
+            a.end.add_event(
+                "Follow-up with Sam", MONDAY, MONDAY + timedelta(minutes=30), "Agenda"
+            ),
+            {"event": "E1:abc"},
+        )
+        sent = app.last("calendar_add")
+        assert made == "E1:abc"
+        assert (sent["title"], sent["notes"]) == ("Follow-up with Sam", "Agenda")
+        assert (sent["start"], sent["end"]) == (
+            MONDAY.timestamp(),
+            MONDAY.timestamp() + 1800,
+        )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"event": 5}, {"event": ""}, {"event": "x" * 300}, {"event": "a\nb"}, {}, None],
+)
+async def test_a_strange_event_identifier_is_refused(answer: Any) -> None:
+    """Only a short, printable identifier is kept for undoing later."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        with pytest.raises(companion.CalendarError):
+            await _calendar_answer(
+                a,
+                app,
+                "calendar_add",
+                a.end.add_event("Talk", MONDAY, MONDAY + timedelta(hours=1), ""),
+                answer,
+            )
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        ({"removed": True}, None),
+        ({"problem": "Voi did not make that event."}, "Voi did not make"),
+        ({"removed": "yes"}, "could not be read"),
+    ],
+)
+async def test_removing_an_event(answer: Any, problem: str | None) -> None:
+    """Only a plain yes counts as removed."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        removing = _calendar_answer(
+            a, app, "calendar_remove", a.end.remove_event("E1:abc"), answer
+        )
+        if problem is None:
+            assert await removing is None
+            assert app.last("calendar_remove")["event"] == "E1:abc"
+        else:
+            with pytest.raises(companion.CalendarError, match=problem):
+                await removing
