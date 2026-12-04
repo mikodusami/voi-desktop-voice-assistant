@@ -3,6 +3,7 @@
 import asyncio
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -16,6 +17,7 @@ from store_builders import CORRELATION, make_attempt, make_task
 
 from voi import config
 from voi.browser import by_hand, chrome, gate, worker
+from voi.context import free_space
 from voi.core import models
 from voi.execution import steps
 from voi.memory import ledger, state_store
@@ -75,6 +77,7 @@ class Job:
         self.board = steps.StepBoard()
         self.token = executor.CancellationToken()
         self.warned: tuple[str, ...] = ()
+        self.screen: Any = None
 
     async def run(
         self, web: Any, fake: FakeAnthropic, sites: tuple[str, ...] = ("shop.example",)
@@ -112,7 +115,57 @@ class Job:
             warned=self.warned,
             make_gate=web.make_gate if web else gate.Gate,
             extra=FLAGS,
+            screen=lambda: self.screen,
         ).execute(task, attempt, self.token)
+
+
+class InTheWindow:
+    """The Voi app, saying that you are in Voi's window for the first few looks.
+
+    It also asks macOS which app is really in front, every time, to catch Voi's window
+    taking focus.
+    """
+
+    def __init__(self, profile: Path, looks: int) -> None:
+        """You are in Voi's window for ``looks`` questions."""
+        self.profile = profile
+        self.looks = looks
+        self.voi_in_front: list[int] = []
+
+    async def ask_layout(
+        self,
+    ) -> tuple[list[free_space.Rect], free_space.Rect | None]:
+        """A display with your window on its left part, leaving room on the right."""
+        return [DISPLAY], free_space.Rect(0, 30, 480, 770)
+
+    async def front_process(self) -> int | None:
+        """Voi's Chrome for a while, then someone else."""
+        voi = int(os.readlink(self.profile / "SingletonLock").rpartition("-")[2])
+        really = await asyncio.to_thread(_front_process)
+        if really == voi:
+            self.voi_in_front.append(really)
+        if self.looks > 0:
+            self.looks -= 1
+            return voi
+        return None
+
+
+DISPLAY = free_space.Rect(0, 30, 1280, 770)
+"""A display that fits on any Mac, so the window lands on the main one."""
+
+
+def _front_process() -> int:
+    """The process number of the app really in front, from macOS itself."""
+    asn = subprocess.run(
+        ["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    said = subprocess.run(  # noqa: S603 (a fixed program; the name is from macOS)
+        ["/usr/bin/lsappinfo", "info", "-only", "pid", asn],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return int(said.strip().rpartition("=")[2])
 
 
 needs_chrome = [
@@ -161,6 +214,34 @@ class TestWithChrome:
         kinds = [(step.kind, step.place) for step in job.board.of(job.task.id, 99)]
         assert ("open", "shop.example") in kinds
         assert ("edit", "shop.example") in kinds
+        assert not chrome.is_open(job.hands.profile)
+
+    async def test_a_window_beside_you_waits_while_you_use_it(
+        self, store: state_store.StateStore, tmp_path: Path
+    ) -> None:
+        """With the app, the window goes beside yours; a step waits while you are in it.
+
+        A real window appears on the right half of the main display for a moment.
+        """
+        job = Job(store, tmp_path)
+        screen = InTheWindow(job.hands.profile, looks=2)
+        job.screen = screen
+        fake = FakeAnthropic(
+            ("mcp__voi__open_page", {"url": "https://shop.example/"}),
+            ("mcp__voi__open_page", {"url": "https://shop.example/"}),
+        )
+        async with fake_web(tmp_path) as web:
+            web.add("shop.example/", "<title>Shop</title>Tea 4 euros")
+            result = await job.run(web, fake)
+        fake.close()
+        assert result.error is None
+        answers = [str(answer["content"]) for answer in fake.results]
+        assert "nothing was done" in answers[0]
+        assert "Tea 4 euros" in answers[1]
+        notes = [(step.kind, step.place) for step in job.board.of(job.task.id, 99)]
+        assert ("open", "Voi's window, beside yours") in notes
+        assert ("open", "waiting while you use Voi's window") in notes
+        assert screen.voi_in_front == []
         assert not chrome.is_open(job.hands.profile)
 
     async def test_stopping_at_a_challenge(
