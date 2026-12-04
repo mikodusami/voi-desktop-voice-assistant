@@ -14,6 +14,8 @@
     <string>Only to show the name of your Wi-Fi network. Voi does not read, store or send your location.</string>
     <key>NSLocationUsageDescription</key>
     <string>Only to show the name of your Wi-Fi network. Voi does not read, store or send your location.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>Only when you ask Voi for free time or a booking: it reads when you are busy, never titles or people, and adds an event only after your click.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Voi listens for "Hey Voi" on this Mac. After that, the conversation is sent to Google Gemini.</string>
 </dict>
