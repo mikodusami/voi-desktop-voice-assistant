@@ -267,6 +267,14 @@ class PermissionEngine:
         """
         return await self._may("look", tool, None, ())
 
+    async def may_act(self, tool: str) -> bool:
+        """Decide about one action outside any job, right after the user clicked yes.
+
+        Adding one calendar event is such an action. The click is the user's decision;
+        this checks only that the emergency stop is off, and records the decision.
+        """
+        return await self._may("act", tool, None, ())
+
     async def may_arrange(
         self, folder: str, places: Sequence[str], *, on: bool
     ) -> bool:
