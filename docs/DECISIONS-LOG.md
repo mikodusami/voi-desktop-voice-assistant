@@ -2893,6 +2893,43 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Probe output and test runs on the developer's Mac.
 
+### D-098: Designs A to D approved; B (calendar) built
+
+- **Timestamp (UTC):** recorded 2026-12-04T19:55:02Z (`date -u`)
+- **Task/step:** T20, branch `feat/t20-parallel-demos`.
+- **Status:** Designs A (visible research window and steering), B (calendar), C (Google
+  Docs and Gmail) and D (Pages) approved by the developer as shown ("approve all"). B
+  built; A, C and D not yet. Concurrency stays at three jobs at a time (R05 unchanged),
+  because six at once was not chosen.
+- **Decisions made while building B:**
+  1. The Swift app reads busy times through EventKit (full access): everything except
+     free time, cancelled events and declined invitations. Only times leave the app.
+  2. Voi's events carry a `voi://event/...` link. The app removes only events with it;
+     Python also keeps the list of what it booked in this conversation, so undo needs
+     both locks.
+  3. More than 1,000 busy times are refused, not cut, because a cut list looks free; a
+     thousand pairs fit into one 64 KB message. One bad entry spoils the whole answer.
+  4. Booking: the click window shows the exact title, time, zone and notes, and warns
+     about a clash; titles are one printable line, notes may have line breaks. After the
+     click, `PermissionEngine.may_act` checks STOP and records the decision. A spoken yes
+     does not count. Undo needs no click, only STOP off.
+  5. The time zone comes from where `/etc/localtime` points; anything odd gives UTC.
+  6. Calendar questions may wait 60 seconds, because the first one waits for the user's
+     answer to macOS.
+- **Process note:** a mypy failure was hidden by a pipe into `tail` and one commit went in
+  with it (`137ae5a`); fixed in `a9fa3d3`. The gate now runs with `pipefail`.
+- **Evidence:** 1,902 tests pass, 90.93% coverage; `bookings.py` 100%. On the developer's
+  Mac the real app returned 13 busy stretches for 60 days and three correct free slots.
+- **Not tested:** adding and removing a real event (needs the developer's yes, because the
+  calendar may sync to an account), a click by the developer, and the whole thing by
+  voice (Gemini is billed, D-050).
+- **Affected files:** `macos/Sources/Calendar.swift`, `macos/Sources/main.swift`,
+  `macos/Info.plist`, `src/voi/ipc/companion.py`, `src/voi/security/engine.py`,
+  `src/voi/execution/bookings.py`, `src/voi/runtime/foreground.py`,
+  `src/voi/cli/app.py`, `src/voi/voice/can_book.md`, tests, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer message ("approve all"); test runs on the developer's Mac.
+
 ---
 
 ## Open items
