@@ -610,6 +610,11 @@ def start(
         desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
         # The app connects later; jobs look for it when they start.
         app_line: list[companion.Companion] = []
+
+        def the_app() -> companion.Companion | None:
+            """Return the Voi app while it is connected."""
+            return app_line[0] if app_line and app_line[0].is_connected else None
+
         policies = delegation.make_policies(
             store,
             lambda: keeper[0],
@@ -625,9 +630,8 @@ def start(
             asks,
             hands,
             suite.chooser(project_commands.remembered),
-            pages=lambda: (
-                app_line[0] if app_line and app_line[0].is_connected else None
-            ),
+            pages=the_app,
+            screen=the_app,
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
