@@ -94,6 +94,7 @@ final class PagesDesk: @unchecked Sendable {
         do {
             switch kind {
             case "pages_new":
+                launchQuietly()
                 return ["document": try call("newdocument", []).stringValue ?? ""]
             case "pages_add":
                 guard let doc = message.text("document", limit: 100), let text = message.text("text", limit: 4000),
@@ -124,6 +125,20 @@ final class PagesDesk: @unchecked Sendable {
         } catch {
             return ["problem": "Pages did not do it."]
         }
+    }
+
+    /// Starts Pages hidden and in the background if it is not running. A script would
+    /// start it too, but macOS might then bring it to the front; this way it cannot.
+    private func launchQuietly() {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundle).isEmpty,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundle)
+        else { return }
+        let done = DispatchSemaphore(value: 0)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.hides = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in done.signal() }
+        _ = done.wait(timeout: .now() + 15)
     }
 
     /// Runs one handler of the fixed script with its arguments.
