@@ -29,20 +29,8 @@ from uuid import UUID, uuid4
 import aiosqlite
 from pydantic import JsonValue
 
-from voi.core.models import (
-    Artifact,
-    AttemptStatus,
-    Command,
-    Event,
-    EventPayload,
-    EventType,
-    ExecutionAttempt,
-    ExecutionResult,
-    Task,
-    TaskStatus,
-)
-from voi.core.transitions import IllegalTransitionError, check_update
-from voi.memory.database import migrate, open_connection
+from voi.core import models, transitions
+from voi.memory import database
 
 __all__ = [
     "CommandConflictError",
@@ -54,15 +42,15 @@ __all__ = [
     "Transaction",
 ]
 
-_STATUS_EVENTS: Final[dict[TaskStatus, EventType]] = {
-    TaskStatus.QUEUED: EventType.TASK_QUEUED,
-    TaskStatus.RUNNING: EventType.TASK_RUNNING,
-    TaskStatus.BLOCKED: EventType.TASK_BLOCKED,
-    TaskStatus.CANCELLING: EventType.TASK_CANCELLING,
-    TaskStatus.CANCELLED: EventType.TASK_CANCELLED,
-    TaskStatus.COMPLETED: EventType.TASK_COMPLETED,
-    TaskStatus.FAILED: EventType.TASK_FAILED,
-    TaskStatus.INTERRUPTED: EventType.TASK_INTERRUPTED,
+_STATUS_EVENTS: Final[dict[models.TaskStatus, models.EventType]] = {
+    models.TaskStatus.QUEUED: models.EventType.TASK_QUEUED,
+    models.TaskStatus.RUNNING: models.EventType.TASK_RUNNING,
+    models.TaskStatus.BLOCKED: models.EventType.TASK_BLOCKED,
+    models.TaskStatus.CANCELLING: models.EventType.TASK_CANCELLING,
+    models.TaskStatus.CANCELLED: models.EventType.TASK_CANCELLED,
+    models.TaskStatus.COMPLETED: models.EventType.TASK_COMPLETED,
+    models.TaskStatus.FAILED: models.EventType.TASK_FAILED,
+    models.TaskStatus.INTERRUPTED: models.EventType.TASK_INTERRUPTED,
 }
 
 _MANAGED_FIELDS: Final[frozenset[str]] = frozenset(
@@ -172,7 +160,7 @@ class _Reader:
         async with self._connection.execute(sql, parameters) as cursor:
             return [str(row[0]) async for row in cursor]
 
-    async def get_task(self, task_id: UUID) -> Task:
+    async def get_task(self, task_id: UUID) -> models.Task:
         """Return one task.
 
         :param task_id: The task's identity.
@@ -184,18 +172,20 @@ class _Reader:
         )
         if not rows:
             raise RecordNotFoundError(f"task {task_id}")
-        return Task.model_validate_json(rows[0])
+        return models.Task.model_validate_json(rows[0])
 
     async def list_tasks(
-        self, statuses: Collection[TaskStatus] = tuple(TaskStatus), limit: int = 100
-    ) -> tuple[Task, ...]:
+        self,
+        statuses: Collection[models.TaskStatus] = tuple(models.TaskStatus),
+        limit: int = 100,
+    ) -> tuple[models.Task, ...]:
         """Return tasks with one of ``statuses``, newest first.
 
         :param statuses: Statuses to include.
         :param limit: Maximum number of tasks.
         :returns: The stored tasks.
         """
-        if set(statuses) == set(TaskStatus):
+        if set(statuses) == set(models.TaskStatus):
             rows = await self._records(
                 "SELECT record_json FROM tasks ORDER BY created_at DESC, id LIMIT ?",
                 (limit,),
@@ -207,9 +197,9 @@ class _Reader:
                 " ORDER BY created_at DESC, id LIMIT ?",
                 (json.dumps([status.value for status in statuses]), limit),
             )
-        return tuple(Task.model_validate_json(row) for row in rows)
+        return tuple(models.Task.model_validate_json(row) for row in rows)
 
-    async def list_queue(self) -> tuple[Task, ...]:
+    async def list_queue(self) -> tuple[models.Task, ...]:
         """Return every queued task in submission order, ignoring priority.
 
         :returns: The stored tasks.
@@ -219,9 +209,9 @@ class _Reader:
             " ORDER BY created_at, rowid",
             (),
         )
-        return tuple(Task.model_validate_json(row) for row in rows)
+        return tuple(models.Task.model_validate_json(row) for row in rows)
 
-    async def list_live(self) -> tuple[Task, ...]:
+    async def list_live(self) -> tuple[models.Task, ...]:
         """Return every task whose execution may be alive, oldest first.
 
         :returns: The stored tasks that hold an active attempt.
@@ -231,9 +221,9 @@ class _Reader:
             " ORDER BY created_at, rowid",
             (),
         )
-        return tuple(Task.model_validate_json(row) for row in rows)
+        return tuple(models.Task.model_validate_json(row) for row in rows)
 
-    async def list_unfinished(self) -> tuple[Task, ...]:
+    async def list_unfinished(self) -> tuple[models.Task, ...]:
         """Return every queued, live or interrupted task, oldest first.
 
         :returns: The stored tasks. Failed, completed and cancelled tasks are
@@ -245,9 +235,9 @@ class _Reader:
             " ORDER BY created_at, rowid",
             (),
         )
-        return tuple(Task.model_validate_json(row) for row in rows)
+        return tuple(models.Task.model_validate_json(row) for row in rows)
 
-    async def get_attempt(self, attempt_id: UUID) -> ExecutionAttempt:
+    async def get_attempt(self, attempt_id: UUID) -> models.ExecutionAttempt:
         """Return one execution attempt.
 
         :param attempt_id: The attempt's identity.
@@ -260,9 +250,9 @@ class _Reader:
         )
         if not rows:
             raise RecordNotFoundError(f"attempt {attempt_id}")
-        return ExecutionAttempt.model_validate_json(rows[0])
+        return models.ExecutionAttempt.model_validate_json(rows[0])
 
-    async def list_attempts(self, task_id: UUID) -> tuple[ExecutionAttempt, ...]:
+    async def list_attempts(self, task_id: UUID) -> tuple[models.ExecutionAttempt, ...]:
         """Return a task's attempts, oldest first.
 
         :param task_id: The task's identity.
@@ -273,9 +263,9 @@ class _Reader:
             " WHERE task_id = ? ORDER BY attempt_number",
             (str(task_id),),
         )
-        return tuple(ExecutionAttempt.model_validate_json(row) for row in rows)
+        return tuple(models.ExecutionAttempt.model_validate_json(row) for row in rows)
 
-    async def list_artifacts(self, task_id: UUID) -> tuple[Artifact, ...]:
+    async def list_artifacts(self, task_id: UUID) -> tuple[models.Artifact, ...]:
         """Return a task's artifacts, oldest first, from every attempt.
 
         :param task_id: The task's identity.
@@ -286,7 +276,7 @@ class _Reader:
             " ORDER BY created_at, id",
             (str(task_id),),
         )
-        return tuple(Artifact.model_validate_json(row) for row in rows)
+        return tuple(models.Artifact.model_validate_json(row) for row in rows)
 
     async def last_sequence(self) -> int:
         """Return the newest event's number, or 0 if nothing has ever happened."""
@@ -296,7 +286,9 @@ class _Reader:
             row = await cursor.fetchone()
         return int(row[0]) if row is not None else 0
 
-    async def events_after(self, sequence: int, limit: int = 100) -> tuple[Event, ...]:
+    async def events_after(
+        self, sequence: int, limit: int = 100
+    ) -> tuple[models.Event, ...]:
         """Return committed events that follow ``sequence``, in order.
 
         :param sequence: The last sequence already seen; 0 for the beginning.
@@ -308,7 +300,7 @@ class _Reader:
             " WHERE sequence > ? ORDER BY sequence LIMIT ?",
             (sequence, limit),
         )
-        return tuple(Event.model_validate_json(row) for row in rows)
+        return tuple(models.Event.model_validate_json(row) for row in rows)
 
 
 class Transaction(_Reader):
@@ -330,7 +322,7 @@ class Transaction(_Reader):
         self._source = source
         self._correlation_id = correlation_id
 
-    async def add_task(self, task: Task) -> Task:
+    async def add_task(self, task: models.Task) -> models.Task:
         """Store a new task.
 
         :param task: A queued task at revision 1 and state version 1.
@@ -338,11 +330,13 @@ class Transaction(_Reader):
         :raises IllegalTransitionError: If ``task`` is not in its initial state.
         """
         if (task.status, task.revision, task.state_version) != (
-            TaskStatus.QUEUED,
+            models.TaskStatus.QUEUED,
             1,
             1,
         ) or task.redirect_pending:
-            raise IllegalTransitionError("a new task must be in its initial state")
+            raise transitions.IllegalTransitionError(
+                "a new task must be in its initial state"
+            )
         await self._connection.execute(
             "INSERT INTO tasks (id, status, revision, state_version,"
             " active_attempt_id, created_at, record_json)"
@@ -356,10 +350,10 @@ class Transaction(_Reader):
                 task.model_dump_json(),
             ),
         )
-        await self._append(EventType.TASK_CREATED, task)
+        await self._append(models.EventType.TASK_CREATED, task)
         return task
 
-    async def update_task(self, task: Task, **changes: Any) -> Task:
+    async def update_task(self, task: models.Task, **changes: Any) -> models.Task:
         """Apply ``changes`` to a stored task.
 
         :param task: The task as the caller last read it.
@@ -376,7 +370,9 @@ class Transaction(_Reader):
         """
         return await self._update_task(task, changes, starting=False)
 
-    async def start_attempt(self, task: Task, attempt: ExecutionAttempt) -> Task:
+    async def start_attempt(
+        self, task: models.Task, attempt: models.ExecutionAttempt
+    ) -> models.Task:
         """Store a new attempt and move its queued task to ``RUNNING``.
 
         :param task: The task as the caller last read it.
@@ -400,10 +396,10 @@ class Transaction(_Reader):
             attempt.task_revision,
             attempt.attempt_number,
             attempt.status,
-        ) != (task.id, task.revision, previous + 1, AttemptStatus.RUNNING):
-            raise IllegalTransitionError("attempt does not match the task")
-        if task.status is not TaskStatus.QUEUED:
-            raise IllegalTransitionError("only a queued task can start")
+        ) != (task.id, task.revision, previous + 1, models.AttemptStatus.RUNNING):
+            raise transitions.IllegalTransitionError("attempt does not match the task")
+        if task.status is not models.TaskStatus.QUEUED:
+            raise transitions.IllegalTransitionError("only a queued task can start")
         await self._connection.execute(
             "INSERT INTO execution_attempts (id, task_id, task_revision,"
             " attempt_number, status, record_json) VALUES (?, ?, ?, ?, ?, ?)",
@@ -416,12 +412,12 @@ class Transaction(_Reader):
                 attempt.model_dump_json(),
             ),
         )
-        changes = {"status": TaskStatus.RUNNING, "active_attempt_id": attempt.id}
+        changes = {"status": models.TaskStatus.RUNNING, "active_attempt_id": attempt.id}
         return await self._update_task(task, changes, starting=True)
 
     async def finish_attempt(
-        self, attempt_id: UUID, status: AttemptStatus
-    ) -> ExecutionAttempt:
+        self, attempt_id: UUID, status: models.AttemptStatus
+    ) -> models.ExecutionAttempt:
         """Record that an attempt has verifiably ended without a result.
 
         Call this only once the process supervisor has confirmed that the
@@ -434,20 +430,24 @@ class Transaction(_Reader):
             ``status`` is ``RUNNING`` or ``SUCCEEDED``.
         :raises RecordNotFoundError: If the attempt does not exist.
         """
-        if status in {AttemptStatus.RUNNING, AttemptStatus.SUCCEEDED}:
-            raise IllegalTransitionError(f"an attempt cannot finish as {status}")
+        if status in {models.AttemptStatus.RUNNING, models.AttemptStatus.SUCCEEDED}:
+            raise transitions.IllegalTransitionError(
+                f"an attempt cannot finish as {status}"
+            )
         attempt = await self.get_attempt(attempt_id)
-        if attempt.status is not AttemptStatus.RUNNING:
-            raise IllegalTransitionError("the attempt has already finished")
+        if attempt.status is not models.AttemptStatus.RUNNING:
+            raise transitions.IllegalTransitionError("the attempt has already finished")
         finished = await self._save_finished(
             attempt.evolve(status=status, finished_at=self._clock())
         )
         await self._append(
-            EventType.ATTEMPT_FINISHED, await self.get_task(attempt.task_id), finished
+            models.EventType.ATTEMPT_FINISHED,
+            await self.get_task(attempt.task_id),
+            finished,
         )
         return finished
 
-    async def record_result(self, result: ExecutionResult) -> ResultOutcome:
+    async def record_result(self, result: models.ExecutionResult) -> ResultOutcome:
         """Record what an ended attempt reported, and apply it if still current.
 
         The result and its artifacts are always kept with the attempt. They
@@ -467,14 +467,18 @@ class Transaction(_Reader):
             result.task_id,
             result.revision,
         ):
-            raise IllegalTransitionError("result does not match its attempt")
-        if attempt.status is not AttemptStatus.RUNNING:
+            raise transitions.IllegalTransitionError(
+                "result does not match its attempt"
+            )
+        if attempt.status is not models.AttemptStatus.RUNNING:
             return ResultOutcome.DUPLICATE
 
         finished = await self._save_finished(
             attempt.evolve(
                 status=(
-                    AttemptStatus.SUCCEEDED if result.success else AttemptStatus.FAILED
+                    models.AttemptStatus.SUCCEEDED
+                    if result.success
+                    else models.AttemptStatus.FAILED
                 ),
                 finished_at=result.finished_at,
                 result=result,
@@ -496,8 +500,8 @@ class Transaction(_Reader):
         )
 
         task = await self.get_task(result.task_id)
-        applies = task.status is TaskStatus.RUNNING or (
-            task.status is TaskStatus.BLOCKED and not result.success
+        applies = task.status is models.TaskStatus.RUNNING or (
+            task.status is models.TaskStatus.BLOCKED and not result.success
         )
         if (
             not applies
@@ -505,12 +509,14 @@ class Transaction(_Reader):
             or task.active_attempt_id != attempt.id
             or task.revision != result.revision
         ):
-            await self._append(EventType.RESULT_DISCARDED, task, finished)
+            await self._append(models.EventType.RESULT_DISCARDED, task, finished)
             return ResultOutcome.DISCARDED
 
-        await self._append(EventType.ATTEMPT_FINISHED, task, finished)
+        await self._append(models.EventType.ATTEMPT_FINISHED, task, finished)
         changes: dict[str, Any] = {
-            "status": TaskStatus.COMPLETED if result.success else TaskStatus.FAILED,
+            "status": models.TaskStatus.COMPLETED
+            if result.success
+            else models.TaskStatus.FAILED,
             "active_attempt_id": None,
         }
         if result.success:
@@ -518,7 +524,7 @@ class Transaction(_Reader):
         await self._update_task(task, changes, starting=False)
         return ResultOutcome.ACCEPTED
 
-    async def _require_current(self, task: Task) -> Task:
+    async def _require_current(self, task: models.Task) -> models.Task:
         """Return the stored task if it equals the caller's copy.
 
         :param task: The task as the caller last read it.
@@ -532,8 +538,8 @@ class Transaction(_Reader):
         return stored
 
     async def _update_task(
-        self, task: Task, changes: dict[str, Any], *, starting: bool
-    ) -> Task:
+        self, task: models.Task, changes: dict[str, Any], *, starting: bool
+    ) -> models.Task:
         """Validate and store a change, then append its event.
 
         :param task: The task as the caller last read it.
@@ -542,22 +548,28 @@ class Transaction(_Reader):
         :returns: The stored successor.
         """
         if managed := _MANAGED_FIELDS & changes.keys():
-            raise IllegalTransitionError(f"the store manages {sorted(managed)}")
+            raise transitions.IllegalTransitionError(
+                f"the store manages {sorted(managed)}"
+            )
         stored = await self._require_current(task)
         updated = stored.evolve(
             **changes,
             state_version=stored.state_version + 1,
             updated_at=max(self._clock(), stored.updated_at),
         )
-        check_update(stored, updated)
-        if updated.status is TaskStatus.RUNNING and (
-            stored.status is TaskStatus.QUEUED and not starting
+        transitions.check_update(stored, updated)
+        if updated.status is models.TaskStatus.RUNNING and (
+            stored.status is models.TaskStatus.QUEUED and not starting
         ):
-            raise IllegalTransitionError("use start_attempt to run a queued task")
+            raise transitions.IllegalTransitionError(
+                "use start_attempt to run a queued task"
+            )
         if stored.active_attempt_id is not None and updated.active_attempt_id is None:
             attempt = await self.get_attempt(stored.active_attempt_id)
-            if attempt.status is AttemptStatus.RUNNING:
-                raise IllegalTransitionError("the active attempt has not ended")
+            if attempt.status is models.AttemptStatus.RUNNING:
+                raise transitions.IllegalTransitionError(
+                    "the active attempt has not ended"
+                )
 
         await self._connection.execute(
             "UPDATE tasks SET status = ?, revision = ?, state_version = ?,"
@@ -572,14 +584,16 @@ class Transaction(_Reader):
             ),
         )
         kind = (
-            EventType.TASK_MODIFIED
+            models.EventType.TASK_MODIFIED
             if updated.status is stored.status
             else _STATUS_EVENTS[updated.status]
         )
         await self._append(kind, updated, previous=stored.status)
         return updated
 
-    async def _save_finished(self, attempt: ExecutionAttempt) -> ExecutionAttempt:
+    async def _save_finished(
+        self, attempt: models.ExecutionAttempt
+    ) -> models.ExecutionAttempt:
         """Store an attempt that has just finished.
 
         :param attempt: The finished attempt.
@@ -593,11 +607,11 @@ class Transaction(_Reader):
 
     async def _append(
         self,
-        kind: EventType,
-        task: Task,
-        attempt: ExecutionAttempt | None = None,
+        kind: models.EventType,
+        task: models.Task,
+        attempt: models.ExecutionAttempt | None = None,
         *,
-        previous: TaskStatus | None = None,
+        previous: models.TaskStatus | None = None,
     ) -> None:
         """Append an event about ``task`` to the history.
 
@@ -606,7 +620,7 @@ class Transaction(_Reader):
         :param attempt: The attempt concerned, if the event is about one.
         :param previous: The task's status before the change.
         """
-        event = Event(
+        event = models.Event(
             id=uuid4(),
             sequence=1,  # Placeholder; events_after supplies the real sequence.
             type=kind,
@@ -615,7 +629,7 @@ class Transaction(_Reader):
             revision=attempt.task_revision if attempt else task.revision,
             attempt_id=attempt.id if attempt else task.active_attempt_id,
             source=self._source,
-            payload=EventPayload(
+            payload=models.EventPayload(
                 previous_status=previous,
                 status=task.status,
                 attempt_status=attempt.status if attempt else None,
@@ -658,10 +672,10 @@ class StateStore(_Reader):
         :returns: A ready store.
         :raises voi.memory.database.DatabaseError: If it cannot be used.
         """
-        writer = await open_connection(path)
+        writer = await database.open_connection(path)
         try:
-            await migrate(writer)
-            reader = await open_connection(path, read_only=True)
+            await database.migrate(writer)
+            reader = await database.open_connection(path, read_only=True)
         except BaseException:
             await writer.close()
             raise
@@ -734,7 +748,7 @@ class StateStore(_Reader):
 
     async def execute(
         self,
-        command: Command,
+        command: models.Command,
         handler: Callable[[Transaction], Awaitable[dict[str, JsonValue]]],
     ) -> CommandOutcome:
         """Run ``handler`` at most once for a command and record its response.
