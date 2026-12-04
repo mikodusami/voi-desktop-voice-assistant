@@ -53,9 +53,9 @@ _MAP: Final[int] = 15_000
 _CALENDAR_SECONDS: Final[float] = 60.0
 """How long a calendar question may take. The first one waits for the user's answer to
 macOS, which asks whether Voi may see the calendar."""
-_MOST_BUSY: Final[int] = 2_000
+_MOST_BUSY: Final[int] = 1_000
 """More busy times than this are refused rather than cut, because a cut calendar would
-look free where it is not."""
+look free where it is not. A thousand pairs fit well inside one 64 KB message."""
 _LATEST: Final[float] = 1e11
 """Seconds since 1970 beyond any real calendar (the year 5138), and within Python's."""
 _MOST_ID: Final[int] = 200
