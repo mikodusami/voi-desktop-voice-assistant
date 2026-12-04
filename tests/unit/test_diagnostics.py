@@ -25,8 +25,6 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from voi.cli.diagnostics import (
-    CREDENTIAL_NAMES,
-    KEYCHAIN_SERVICE,
     CheckResult,
     CheckStatus,
     DoctorEnvironment,
@@ -44,6 +42,7 @@ from voi.cli.diagnostics import (
     run_keychain_lookup,
 )
 from voi.config import ConfigError, VoiSettings, default_config_path, load_settings
+from voi.security import credentials
 
 _CANARY = "sk-test-SECRET-1234567890"
 """A fake credential that must never appear in any output."""
@@ -325,7 +324,7 @@ def test_check_claude_cli() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", CREDENTIAL_NAMES)
+@pytest.mark.parametrize("name", credentials.CREDENTIAL_NAMES)
 def test_keychain_lookup_runs_exactly_the_presence_command(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -345,7 +344,7 @@ def test_keychain_lookup_runs_exactly_the_presence_command(
                 "/usr/bin/security",
                 "find-generic-password",
                 "-s",
-                KEYCHAIN_SERVICE,
+                credentials.KEYCHAIN_SERVICE,
                 "-a",
                 name,
             ],
@@ -389,7 +388,10 @@ def test_keychain_lookup_rejects_unlisted_names(name: str) -> None:
 @pytest.mark.parametrize("code", [0, 44, 1, 51, -9])
 def test_keychain_lookup_returns_exit_code(code: int) -> None:
     """The exit code is passed through, including death by signal."""
-    assert run_keychain_lookup(CREDENTIAL_NAMES[0], runner=_Runner(code)) == code
+    assert (
+        run_keychain_lookup(credentials.CREDENTIAL_NAMES[0], runner=_Runner(code))
+        == code
+    )
 
 
 @pytest.mark.parametrize(
@@ -403,7 +405,10 @@ def test_keychain_lookup_returns_exit_code(code: int) -> None:
 )
 def test_keychain_lookup_returns_none_when_it_cannot_complete(error: Exception) -> None:
     """A timeout or an unstartable binary means "unknown", never "present"."""
-    assert run_keychain_lookup(CREDENTIAL_NAMES[0], runner=_Runner(error)) is None
+    assert (
+        run_keychain_lookup(credentials.CREDENTIAL_NAMES[0], runner=_Runner(error))
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -459,7 +464,7 @@ def test_run_diagnostics_order() -> None:
         "voice.model",
         "agents.claude",
         "claude cli",
-        *CREDENTIAL_NAMES,
+        *credentials.CREDENTIAL_NAMES,
     ]
     assert not has_failures(results)
 
@@ -486,7 +491,7 @@ def test_run_diagnostics_continues_after_failures() -> None:
         CheckStatus.FAIL,
         CheckStatus.NOT_CHECKED,
         CheckStatus.NOT_CHECKED,
-        *[CheckStatus.PASS] * (1 + len(CREDENTIAL_NAMES)),
+        *[CheckStatus.PASS] * (1 + len(credentials.CREDENTIAL_NAMES)),
     ]
 
 
