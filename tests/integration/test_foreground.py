@@ -643,6 +643,37 @@ async def test_glancing_needs_a_conversation(store: state_store.StateStore) -> N
     assert "look_at_window" not in foreground.load_instruction()
 
 
+async def test_calendar_calls_reach_the_booking_tools(
+    store: state_store.StateStore,
+) -> None:
+    """Calendar functions go to the booking tools, with their arguments; others not."""
+
+    class Diary:
+        """Pretends to find time."""
+
+        names = frozenset({"find_free_time"})
+
+        def __init__(self) -> None:
+            """Remember nothing yet."""
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def handle(self, name: str, arguments: Any) -> dict[str, Any]:
+            """Record the call."""
+            self.calls.append((name, dict(arguments)))
+            return {"slots": []}
+
+    async with desk(store) as d:
+        diary = Diary()
+        d.app._booking = diary  # type: ignore[assignment]
+        call = provider.ToolCall("1", "find_free_time", {"minutes": 30})
+        assert await d.app._handle_tool(call) == {"slots": []}
+        assert diary.calls == [("find_free_time", {"minutes": 30})]
+        other = provider.ToolCall("2", "book_a_flight")
+        assert "no such function" in (await d.app._handle_tool(other))["error"]
+    assert "find_free_time" in foreground.load_instruction(can_book=True)
+    assert "find_free_time" not in foreground.load_instruction()
+
+
 async def test_voi_cannot_approve_by_talking(store: state_store.StateStore) -> None:
     """A spoken yes counts only if Voi was silent then, and three seconds before."""
     async with desk(store) as d:
