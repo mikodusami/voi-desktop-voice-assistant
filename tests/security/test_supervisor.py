@@ -672,6 +672,73 @@ async def test_output_can_be_watched_as_it_comes(runner: Runner) -> None:
     assert (again.exit_code, again.stdout) == (0, b"fine\n")
 
 
+@pytest.mark.asyncio
+async def test_a_program_can_be_given_an_input(runner: Runner) -> None:
+    """It reads what Voi writes, until Voi closes the writing end (D-101)."""
+    reading, writing = os.pipe()
+    os.write(writing, b"skip Amazon\n")
+    os.close(writing)
+    seen = await runner.supervisor.run(
+        python("import sys; print(sys.stdin.read().upper(), end='')"),
+        runner.workspace,
+        runner.context,
+        runner.token,
+        stdin=reading,
+    )
+    assert (seen.exit_code, seen.stdout) == (0, b"SKIP AMAZON\n")
+    # Handed over: Voi's copy of the reading end is closed.
+    with pytest.raises(OSError):
+        os.fstat(reading)
+
+
+@pytest.mark.asyncio
+async def test_without_an_input_a_program_reads_nothing(runner: Runner) -> None:
+    """As before: the input is empty, not Voi's own."""
+    seen = await runner.run(python("import sys; print(repr(sys.stdin.read()))"))
+    assert seen.stdout == b"''\n"
+
+
+@pytest.mark.asyncio
+async def test_an_open_input_does_not_stop_a_stop(runner: Runner) -> None:
+    """A program waiting on its input is stopped like any other, with proof."""
+    reading, writing = os.pipe()
+    try:
+        running = asyncio.ensure_future(
+            runner.supervisor.run(
+                python("import sys; sys.stdin.read()"),
+                runner.workspace,
+                runner.context,
+                runner.token,
+                stdin=reading,
+            )
+        )
+        await asyncio.sleep(0.3)
+        runner.token.cancel()
+        seen = await running
+    finally:
+        os.close(writing)
+    assert (seen.stopped, seen.timed_out, seen.verified) == (True, False, True)
+    assert await runner.unended() == []
+
+
+@pytest.mark.asyncio
+async def test_an_input_is_closed_even_if_the_start_fails(runner: Runner) -> None:
+    """A program that cannot start leaves no open copy of the input behind."""
+    reading, writing = os.pipe()
+    os.close(writing)
+    runner.token.cancel()
+    with pytest.raises(CommandError):
+        await runner.supervisor.run(
+            python("pass"),
+            runner.workspace,
+            runner.context,
+            runner.token,
+            stdin=reading,
+        )
+    with pytest.raises(OSError):
+        os.fstat(reading)
+
+
 # ---------------------------------------------------------------------------
 # Disk quota watchdog
 # ---------------------------------------------------------------------------
