@@ -39,11 +39,11 @@ from uuid import UUID, uuid4
 
 from pydantic import Field, model_validator
 
-from voi.core.models import Record, Title, UtcDatetime
-from voi.memory.state_store import StateStore
-from voi.orchestration.executor import CancellationToken
+from voi.core import models
+from voi.memory import state_store
+from voi.orchestration import executor
 from voi.runtime import process_identity, quota
-from voi.security.models import AbsolutePath, ExecutionContext, Operation, RiskLevel
+from voi.security import models as security_models
 
 __all__ = [
     "VOI_RUN_ID",
@@ -87,7 +87,7 @@ class CommandError(Exception):
     """A command could not be started safely."""
 
 
-class CommandTemplate(Record):
+class CommandTemplate(models.Record):
     """One approved command, taken from local configuration.
 
     :ivar name: The tool name that a grant must allow.
@@ -96,10 +96,10 @@ class CommandTemplate(Record):
     :ivar risk: Running project code is at least ``REVERSIBLE``.
     """
 
-    name: Title
-    executable: AbsolutePath
+    name: models.Title
+    executable: security_models.AbsolutePath
     arguments: Annotated[tuple[str, ...], Field(max_length=100)] = ()
-    risk: RiskLevel = RiskLevel.REVERSIBLE
+    risk: security_models.RiskLevel = security_models.RiskLevel.REVERSIBLE
     timeout_seconds: float = Field(default=600, gt=0, le=86_400)
     max_output_bytes: int = Field(default=1_000_000, ge=0, le=10_000_000)
 
@@ -116,35 +116,37 @@ class CommandTemplate(Record):
             raise ValueError("an argument contains a NUL character")
         return self
 
-    def operation(self, workspace: str) -> Operation:
+    def operation(self, workspace: str) -> security_models.Operation:
         """Describe running this command, for the permission engine.
 
         :param workspace: The absolute working directory.
         :returns: The operation to authorise.
         """
-        return Operation(
+        return security_models.Operation(
             tool=self.name,
             risk=self.risk,
             summary=f"run {self.name}",
             reads=(workspace,),
-            writes=(workspace,) if self.risk > RiskLevel.READ_ONLY else (),
+            writes=(workspace,)
+            if self.risk > security_models.RiskLevel.READ_ONLY
+            else (),
             arguments=(self.executable, *self.arguments),
         )
 
 
-class ManagedProcess(Record):
+class ManagedProcess(models.Record):
     """A process that Voi started, kept so a later run can recognise it."""
 
     id: UUID
     attempt_id: UUID
     pid: int = Field(gt=1)
     start_identity: str
-    started_at: UtcDatetime
+    started_at: models.UtcDatetime
     run_id: str | None = None
     private_roots: tuple[str, ...] = ()
 
 
-class ProcessOutcome(Record):
+class ProcessOutcome(models.Record):
     """How a command ended.
 
     :ivar exit_code: Negative for a signal; ``None`` if it never ended.
@@ -314,7 +316,7 @@ class ProcessSupervisor:
 
     def __init__(
         self,
-        store: StateStore,
+        store: state_store.StateStore,
         *,
         term_seconds: float = 2.0,
         kill_seconds: float = 2.0,
@@ -340,8 +342,8 @@ class ProcessSupervisor:
         self,
         template: CommandTemplate,
         workspace: str,
-        context: ExecutionContext,
-        cancellation: CancellationToken,
+        context: security_models.ExecutionContext,
+        cancellation: executor.CancellationToken,
         environment: Mapping[str, str] | None = None,
         on_output: Callable[[bytes], None] = lambda _chunk: None,
         pass_fds: Sequence[int] = (),
@@ -371,8 +373,8 @@ class ProcessSupervisor:
         self,
         template: CommandTemplate,
         workspace: str,
-        context: ExecutionContext,
-        cancellation: CancellationToken,
+        context: security_models.ExecutionContext,
+        cancellation: executor.CancellationToken,
         environment: Mapping[str, str] | None,
         on_output: Callable[[bytes], None],
         pass_fds: Sequence[int],
@@ -433,8 +435,8 @@ class ProcessSupervisor:
         process: asyncio.subprocess.Process,
         outputs: tuple[_Output, _Output],
         template: CommandTemplate,
-        context: ExecutionContext,
-        cancellation: CancellationToken,
+        context: security_models.ExecutionContext,
+        cancellation: executor.CancellationToken,
         run_id: str,
         private_roots: tuple[str, ...],
     ) -> ProcessOutcome:
@@ -719,7 +721,7 @@ class ProcessSupervisor:
         self,
         pid: int,
         identity: str | None,
-        context: ExecutionContext,
+        context: security_models.ExecutionContext,
         *,
         run_id: str | None = None,
         private_roots: tuple[str, ...] = (),
