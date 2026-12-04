@@ -536,6 +536,7 @@ def start(
 
     # Gemini's library takes ages to get out of bed, so we only wake it when we
     # need it. ``voi version`` should not have to wait for Google.
+    from voi.agents import steering
     from voi.audio import companion as audio_companion
     from voi.audio import wake as audio_wake
     from voi.browser import by_hand, chrome
@@ -615,6 +616,9 @@ def start(
             """Return the Voi app while it is connected."""
             return app_line[0] if app_line and app_line[0].is_connected else None
 
+        # Changes you make reach running jobs here, never while STOP is on.
+        wheel = steering.SteeringDesk(lambda: keeper[0].emergency_engaged())
+
         policies = delegation.make_policies(
             store,
             lambda: keeper[0],
@@ -632,6 +636,7 @@ def start(
             suite.chooser(project_commands.remembered),
             pages=the_app,
             screen=the_app,
+            wheel=wheel,
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
@@ -655,6 +660,7 @@ def start(
                             asks, lambda: keeper[0], allowed.places, typer.echo
                         ),
                         news,
+                        wheel,
                     )
                 )
                 bus = event_bus.EventBus(store.events_after)
