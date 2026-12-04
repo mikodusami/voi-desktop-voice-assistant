@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from voi.agents import handyman, toolserver
-from voi.execution import research, steps, toolbox
+from voi.execution import pages_tools, research, steps, toolbox
 from voi.orchestration import executor
 from voi.security import models as security_models
 
@@ -29,9 +29,12 @@ class Owner:
         self._search_model = "m"
         self._searched: dict[Any, int] = {}
         self._unproved: set[Any] = set()
+        self._pages: Any = lambda: None
+        self.decisions: list[Any] = []
 
-        async def authorize(*_parts: Any) -> Any:
-            """Say yes."""
+        async def authorize(_context: Any, operation: Any) -> Any:
+            """Say yes, and remember what was asked."""
+            self.decisions.append(operation)
             return SimpleNamespace(decision=security_models.Decision.ALLOW)
 
         self._permissions = lambda: SimpleNamespace(authorize=authorize)
@@ -210,3 +213,35 @@ def test_a_stopped_job_stops_copying(tmp_path: Path) -> None:
 
     assert handyman._keep(work, place, stopped).names == ["a"]
     assert handyman._Kept().describe(place) == "No files were made."
+
+
+@pytest.mark.asyncio
+async def test_pages_tools_only_with_the_app_and_only_through_the_engine(
+    tmp_path: Path,
+) -> None:
+    """Without the app, no Pages tools. With it, three, and each step is asked first."""
+    owner = Owner()
+    plain = _bench(owner, tmp_path / "a", uuid4(), executor.CancellationToken())
+    assert not any(tool.name.startswith("pages_") for tool in plain.tools)
+
+    class App:
+        """A Pages that agrees to everything and keeps nothing."""
+
+        async def ask_layout(self) -> None:
+            """Do not know the screen."""
+
+        async def pages_new(self) -> str:
+            """Make a document."""
+            return "D"
+
+        async def pages_add(self, *_parts: Any) -> None:
+            """Add nothing."""
+
+    owner._pages = App
+    bench = _bench(owner, tmp_path / "b", uuid4(), executor.CancellationToken())
+    offered = {tool.name: tool for tool in bench.tools}
+    assert {"pages_start", "pages_write", "pages_finish"} <= set(offered)
+    await offered["pages_start"].work({"title": "Brief"})
+    (asked,) = owner.decisions
+    assert (asked.tool, asked.summary) == (pages_tools.TOOL, "start a Pages document")
+    assert pages_tools.TOOL in handyman.ALLOWANCE.tools
