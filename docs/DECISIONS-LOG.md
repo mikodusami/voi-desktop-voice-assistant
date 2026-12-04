@@ -2988,6 +2988,58 @@ Verified time sources:
 - **Source:** Developer messages ("approve all"; "I confirm and give permission. Yes.
   Continue once done wih D.Pages"); test runs on the developer's Mac.
 
+### D-101: A (visible research window and steering) built; tests now cover the main methods
+
+- **Timestamp (UTC):** recorded 2026-12-04T20:39:02Z (`date -u`)
+- **Task/step:** T20, branch `feat/t20-parallel-demos`.
+- **Status:** Design A built (approved in D-098). Process change by the developer.
+- **Decisions made while building A:**
+  1. F7 was only half right: a Chrome started directly with a window takes focus at
+     launch, with or without the pipe (6 of 6 runs). Voi now starts it with
+     `--no-startup-window` and opens the tab's window through the pipe with
+     `Target.createTarget(newWindow, background, left, top, width, height)`. Focus
+     stays with the user (3 of 3 probe runs, and real tests that ask macOS through
+     `lsappinfo front`). Without the Voi app, the browser stays headless as before.
+  2. The window goes beside the user's window via `context.free_space` (wanted
+     960 by 1100, smallest 640 by 480), else behind it.
+  3. While the user is in Voi's window (the front process is Voi's Chrome, from the
+     app's layout answer and Chrome's `SystemInfo.getProcessInfo`), a step waits, lets
+     go of the turn, then reads the page again and does nothing until Claude decides
+     anew. The longest wait is ten minutes.
+  4. F9 (free probe, `experiments/steering/probe.py`): with `--input-format
+     stream-json`, Claude Code takes a message written while it works into the running
+     turn, before its next model request. With `--replay-user-messages` it repeats each
+     message as it takes it in. A message after its final answer is never taken in.
+  5. Steering: Claude jobs read the job as their first input message; changes follow
+     as "The user adds, by voice: ..."; the input closes at the final answer. The
+     supervisor gained one optional `stdin` pipe, handed over like `pass_fds`.
+  6. A live change does not touch the task's constraints or revision, because a new
+     revision makes the permission engine refuse the running attempt. It is kept by the
+     steering desk; a stronger model's later try is told about it; `check_task` says
+     whether each change was used (counted from Claude Code's repeats). A change cannot
+     add sites, folders or permissions. It is refused while STOP is on or when that
+     cannot be asked. Jobs that do not listen, queued jobs and changes over 500
+     characters are restarted as before.
+  7. Pages is started hidden through `NSWorkspace.openApplication` with
+     `activates = false` when it is not running, so a script never brings it forward.
+     The developer had seen windows take focus; those were the direct-start probes in
+     point 1.
+- **Process change:** the developer asked to go faster: still tests first, but only the
+  main methods get tests, not every one (developer message, 2026-12-04).
+- **Evidence:** 2,038 tests pass, 92.02% coverage; `steering.py` 100%. Free real tests
+  with Chrome and with Claude Code against a fake Anthropic pass.
+- **Not tested:** a cold start of Pages (Pages was open with documents that may be the
+  developer's), and A end to end by voice (billed, D-050).
+- **Affected files:** `src/voi/browser/chrome.py`, `pages.py`, `worker.py`,
+  `macos/Sources/Layout.swift`, `macos/Sources/Pages.swift`, `src/voi/ipc/companion.py`,
+  `src/voi/agents/steering.py`, `stream.py`, `claude.py`,
+  `src/voi/runtime/supervisor.py`, `delegation.py`, `src/voi/conversation/tools.py`,
+  `src/voi/cli/app.py`, `experiments/steering/probe.py`, `docs/FEASIBILITY.md`, tests,
+  this log.
+- **Supersedes / Superseded by:** Corrects F7's conclusion in D-097 / None.
+- **Source:** Developer messages ("approve all"; the focus report and "test just the main
+  ones"); probe and test runs on the developer's Mac.
+
 ---
 
 ## Open items
