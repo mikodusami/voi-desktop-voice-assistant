@@ -2944,6 +2944,50 @@ Verified time sources:
 - **Supersedes / Superseded by:** Corrects D-098's timestamp / None.
 - **Source:** Found by Claude Code when checking its own entry.
 
+### D-100: D (Pages) built; the real calendar write test passed
+
+- **Timestamp (UTC):** recorded 2026-12-04T20:09:04Z (`date -u`)
+- **Task/step:** T20, branch `feat/t20-parallel-demos`.
+- **Status:** D built and wired into the general worker. B's real write test done with
+  the developer's yes ("I confirm and give permission").
+- **Decisions made while building D:**
+  1. Claude gets three tools and no scripting: `pages_start(title)`,
+     `pages_write(style, text)`, `pages_finish(name)` (`execution/pages_tools.py`).
+     The Swift app runs four fixed AppleScript handlers compiled once; text goes in as
+     an argument, never into a script.
+  2. Appending rewrites only the last paragraph (old, return, new) and then styles the
+     new paragraph. Pages refuses "make new paragraph", and rewriting the whole body
+     spreads the first paragraph's style.
+  3. Voi decides the look: four styles (heading, paragraph, bullet, source) and a title,
+     all Helvetica Neue in fixed sizes. The app accepts only those fonts and sizes 6–48.
+  4. One document per job, at most 400 paragraphs and 4,000 characters a call; printable
+     text only. After the save, the document is the user's and the tools stop.
+  5. The file is saved into the room's `work` folder under a checked name (no paths, no
+     ending, numbered if taken), so it comes out with the job's results. Pages saves
+     without answering; Python looks for the file for up to ten seconds.
+  6. The window goes beside the user's window through `context.free_space`, else behind
+     it, and is shown with `unhide`, never brought to the front. The layout skips windows
+     under 200 points on a side, because Chrome in full screen draws its toolbar as
+     separate thin windows.
+  7. Every step asks the permission engine (tool `pages.write`), so STOP ends the
+     writing. The tools exist only while the Voi app is connected.
+  8. The developer granted Voi control of Pages in macOS Automation.
+- **Evidence:** 1,963 tests pass, 91.09% coverage; `pages_tools.py` 100%. On the
+  developer's Mac the real app wrote and saved a document without taking focus, and put
+  it behind a centred window whose side gaps (352 points) were under the 480-point
+  minimum, as designed. The real calendar test added an event in 2030, saw it as busy,
+  removed it, and was then refused a second removal.
+- **Not tested:** a whole Pages job by voice and Claude (both billed, D-050), and the
+  developer's own voice booking (approved; needs the developer to speak and click).
+- **Affected files:** `macos/Sources/Pages.swift`, `macos/Sources/Layout.swift`,
+  `macos/Sources/main.swift`, `macos/Info.plist`, `src/voi/ipc/companion.py`,
+  `src/voi/execution/pages_tools.py`, `src/voi/agents/handyman.py`,
+  `src/voi/runtime/delegation.py`, `src/voi/cli/app.py`,
+  `src/voi/voice/can_worker.md`, tests, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer messages ("approve all"; "I confirm and give permission. Yes.
+  Continue once done wih D.Pages"); test runs on the developer's Mac.
+
 ---
 
 ## Open items
