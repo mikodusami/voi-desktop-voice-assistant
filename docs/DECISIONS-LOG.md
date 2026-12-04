@@ -2930,6 +2930,20 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Developer message ("approve all"); test runs on the developer's Mac.
 
+### D-099: Correction to D-098: timestamp
+
+- **Timestamp (UTC):** recorded 2026-12-04T19:49:03Z, as `date -u` gave it for D-098.
+- **Task/step:** T20, this log.
+- **Status:** Correction.
+- **Decision:** D-098 was recorded at 2026-12-04T19:49:03Z, not 19:55:02Z as written
+  there. The entry itself is left as it is, because this log is append-only.
+- **Rationale:** The written time was not the one `date -u` returned.
+- **Alternatives considered:** Editing D-098 (not allowed in this log).
+- **Evidence:** The command output in the session.
+- **Affected files:** this log.
+- **Supersedes / Superseded by:** Corrects D-098's timestamp / None.
+- **Source:** Found by Claude Code when checking its own entry.
+
 ---
 
 ## Open items
