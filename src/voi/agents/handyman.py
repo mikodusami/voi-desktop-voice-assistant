@@ -25,7 +25,7 @@ from uuid import UUID
 from voi import config
 from voi.agents import claude, editor, gatekeeper, toolserver, workspace
 from voi.core import models
-from voi.execution import documents, reports, research, suite, toolbox
+from voi.execution import documents, pages_tools, reports, research, suite, toolbox
 from voi.memory import ledger
 from voi.orchestration import executor
 from voi.security import files
@@ -39,7 +39,7 @@ EXECUTOR_ID: Final[str] = "worker"
 _MAKE: Final[str] = "room.make"
 
 ALLOWANCE: Final[security_models.Allowance] = security_models.Allowance(
-    tools=(_MAKE, toolbox.TOOL, suite.TOOL, research.TOOL),
+    tools=(_MAKE, toolbox.TOOL, suite.TOOL, research.TOOL, pages_tools.TOOL),
     domains=(gatekeeper.HOST, research.HOST),
     risk=security_models.RiskLevel.REVERSIBLE,
 )
@@ -75,6 +75,10 @@ missing package makes the job impossible, say which one. read_document gives you
 text of PDFs and office files. ask_the_web researches a question with sources. Never \
 put private content of the files into such a question.
 
+If the user wants the result in Pages and pages_start is on offer, write it there \
+with pages_start, pages_write and pages_finish instead of a file: the user watches it \
+appear beside their work.
+
 Leave only what the user should get: results in sensible formats with clear names, and \
 for existing projects small changes in the style of what is there. Delete your scratch \
 files. If there are tests, run them, and do not weaken them to make them pass.
@@ -102,6 +106,7 @@ class Handyman(editor.ClaudeEditor):
         prices: config.ModelSettings,
         search_model: str = "gemini",
         results: Path,
+        pages: Callable[[], pages_tools.PagesLine | None] = lambda: None,
         **options: Any,
     ) -> None:
         """Take the same parts as an editing Claude, and some more.
@@ -109,6 +114,7 @@ class Handyman(editor.ClaudeEditor):
         - ``reader``: gets text out of documents.
         - ``search`` and ``prices``: research on the web, and what it costs.
         - ``results``: where files of jobs without a folder are kept.
+        - ``pages``: the Voi app, if it is running, to write results into Pages.
         """
         super().__init__(*parts, **options)
         self._reader = reader
@@ -116,6 +122,7 @@ class Handyman(editor.ClaudeEditor):
         self._prices = prices
         self._search_model = search_model
         self._results = results
+        self._pages = pages
         self._searched: dict[UUID, int] = {}
         """Questions to the web so far, per attempt. All its models share the limit."""
         self._unproved: set[UUID] = set()
@@ -257,6 +264,16 @@ class _Bench:
         # Not Claude's own home: a command must not be able to change Claude's settings.
         self._scratch = f"{room}/scratch"
         os.mkdir(self._scratch, 0o700)
+        line = owner._pages()
+        self._writer = (
+            None
+            if line is None
+            else pages_tools.PagesBench(
+                line,
+                Path(self._work),
+                lambda summary: self._allow(pages_tools.TOOL, summary),
+            )
+        )
 
     @property
     def tools(self) -> tuple[toolserver.Tool, ...]:
@@ -293,6 +310,7 @@ class _Bench:
                 form("question", "The whole question."),
                 self._web,
             ),
+            *(self._writer.tools if self._writer is not None else ()),
         )
 
     async def _allow(
