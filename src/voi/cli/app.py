@@ -608,6 +608,8 @@ def start(
                 may_open=lambda where: _may_open(asks, lambda: keeper[0], where),
             )
         desk, changed = change_commands.make_desk(lambda: keeper[0], allowed.places)
+        # The app connects later; jobs look for it when they start.
+        app_line: list[companion.Companion] = []
         policies = delegation.make_policies(
             store,
             lambda: keeper[0],
@@ -623,6 +625,9 @@ def start(
             asks,
             hands,
             suite.chooser(project_commands.remembered),
+            pages=lambda: (
+                app_line[0] if app_line and app_line[0].is_connected else None
+            ),
         )
         permissions = engine.PermissionEngine(
             store, delegation.grant_template(allowed.places, policies)
@@ -708,6 +713,7 @@ def start(
                             # not, it would be closed right here.
                             running.push_async_exit(trying.pop_all().__aexit__)
                         desk.window = asks.window = line
+                        app_line.append(line)
                         offered += (
                             runtime_foreground.PANEL_TOOL,
                             runtime_foreground.VITALS_TOOL,
