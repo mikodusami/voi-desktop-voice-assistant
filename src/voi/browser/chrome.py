@@ -1,9 +1,10 @@
 """Starts a Chrome of its own and talks to it through a private pipe.
 
 This is not your Chrome. It has another profile, so it shares no windows, tabs, cookies
-or history with yours, and it has no window at all. Voi speaks to it through two pipes
-that only these two programs have, instead of the usual port that any program on this
-Mac could use.
+or history with yours. Usually it has no window at all; with ``shown`` it gets one that
+Voi places beside yours (``pages.Pages``), without taking focus. Voi speaks to it
+through two pipes that only these two programs have, instead of the usual port that any
+program on this Mac could use.
 
 .. warning::
 
@@ -45,7 +46,6 @@ CHROME: Final[str] = "/Applications/Google Chrome.app/Contents/MacOS/Google Chro
 """The program. Voi installs no browser by itself."""
 
 _FLAGS: Final[tuple[str, ...]] = (
-    "--headless=new",
     "--remote-debugging-pipe",
     "--no-first-run",
     "--no-default-browser-check",
@@ -61,12 +61,16 @@ _FLAGS: Final[tuple[str, ...]] = (
     "--deny-permission-prompts",
     "--metrics-recording-only",
     "--mute-audio",
-    "--window-size=1280,1600",
     # Names are looked up by the gate only. Nothing goes around it.
     "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
     "--proxy-bypass-list=<-loopback>",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 )
+_HIDDEN: Final[tuple[str, ...]] = ("--headless=new", "--window-size=1280,1600")
+"""No window: the page is drawn for nobody."""
+_SHOWN: Final[tuple[str, ...]] = ("--no-startup-window",)
+"""A real window, but none at the start. A Chrome that starts with a window takes focus
+from you; a window that Voi opens later in the background does not (F7, D-101)."""
 _PYTHON: Final[str] = os.path.realpath(sys.executable)
 _MAX_MESSAGE: Final[int] = 32 * 1024 * 1024
 _SECONDS: Final[float] = 30.0
@@ -154,6 +158,24 @@ class Chrome:
         )
         """Called for everything Chrome reports by itself. It must not wait."""
 
+    async def process(self) -> int | None:
+        """Return the number of Chrome's main process, or ``None`` if it does not say.
+
+        Voi uses it to tell whether you are working in Voi's window. A Chrome that does
+        not say still works, only without that.
+        """
+        try:
+            found = (await self.ask("SystemInfo.getProcessInfo")).get("processInfo")
+        except ChromeError:
+            return None
+        for one in found if isinstance(found, list) else ():
+            if not isinstance(one, dict) or one.get("type") != "browser":
+                continue
+            number = one.get("id")
+            if type(number) is int and number > 0:
+                return number
+        return None
+
     async def ask(
         self, method: str, session: str = "", **details: Any
     ) -> dict[str, Any]:
@@ -221,9 +243,11 @@ async def window(
     proxy_port: int,
     extra: Sequence[str] = (),
     program: str = CHROME,
+    shown: bool = False,
 ) -> AsyncIterator[Chrome]:
     """Run Chrome for as long as the ``async with`` block lasts.
 
+    With ``shown``, it can have windows, but has none until one is opened through it.
     It is supervised like every other program: recorded, and stopped with proof. Raises
     ``ChromeError`` if the profile is in use or Chrome does not start, and
     ``RuntimeError`` if it cannot be proved to have stopped.
@@ -265,12 +289,7 @@ async def window(
                     launch.__file__,
                     str(to_chrome[0]),
                     str(from_chrome[1]),
-                    program,
-                    *_FLAGS,
-                    f"--user-data-dir={profile}",
-                    f"--proxy-server=http://127.0.0.1:{proxy_port}",
-                    *extra,
-                    "about:blank",
+                    *_command(program, profile, proxy_port, extra, shown),
                 ),
                 timeout_seconds=24 * 3600,
                 max_output_bytes=10_000,
@@ -309,6 +328,22 @@ async def window(
             outgoing.close()
         if not outcome.verified:
             raise RuntimeError("the browser could not be proved to have stopped")
+
+
+def _command(
+    program: str, profile: Path, proxy_port: int, extra: Sequence[str], shown: bool
+) -> tuple[str, ...]:
+    """Return Chrome's command line, with or without windows."""
+    return (
+        program,
+        *_FLAGS,
+        *(_SHOWN if shown else _HIDDEN),
+        f"--user-data-dir={profile}",
+        f"--proxy-server=http://127.0.0.1:{proxy_port}",
+        *extra,
+        # A first address would open a window, in front of yours.
+        *(() if shown else ("about:blank",)),
+    )
 
 
 def _close_all(numbers: list[int]) -> None:
