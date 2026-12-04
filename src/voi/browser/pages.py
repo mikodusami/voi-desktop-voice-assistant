@@ -8,6 +8,10 @@ Everything a page says is untrusted. It cannot add a site, approve a step or cha
 job. Voi's own script runs in a separate world inside the page, where the page's scripts
 cannot reach it.
 
+The tab may be in a window beside yours. Then, while you work in that window, Voi keeps
+its hands off: a step waits until you leave, and afterwards the page is read again,
+because you may have changed it.
+
 Requirements: R18.2 to R18.7, R12.2, R13.1; property P16.
 """
 
@@ -25,6 +29,7 @@ from urllib.parse import urlsplit
 
 from voi.agents import toolserver
 from voi.browser import chrome, gate
+from voi.context import free_space
 
 __all__ = ["Ask", "Pages"]
 
@@ -36,6 +41,8 @@ _PART: Final[int] = 12_000
 _LOAD_SECONDS: Final[float] = 20.0
 _SETTLE_SECONDS: Final[float] = 0.6
 _MOST_LINKS: Final[int] = 80
+_YOUR_TURN_LOOKS: Final[int] = 1_200
+"""How often a step looks whether you have left Voi's window: ten minutes."""
 
 _RISKY: Final[re.Pattern[str]] = re.compile(
     r"\b(log.?out|sign.?out|delete|remove|unsubscribe|cancel|confirm|accept|agree|pay|buy"
@@ -108,12 +115,25 @@ class Pages:
         door: gate.Gate,
         ask: Ask,
         note: Callable[[str, str], None] = lambda _kind, _place: None,
+        window: free_space.Rect | None = None,
+        yours: Callable[[], Awaitable[bool]] | None = None,
+        pause: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
-        """Remember the browser, the gate with the sites, and who allows steps."""
+        """Remember the browser, the gate with the sites, and who allows steps.
+
+        - ``window``: where the tab's window goes, for a browser started ``shown``.
+          Without it, the tab gets no window of its own.
+        - ``yours``: whether you are working in Voi's window right now. Steps wait
+          while it says yes.
+        - ``pause``: how long to wait between looks; tests replace it.
+        """
         self._browser = browser
         self._gate = door
         self._ask = ask
         self._note = note
+        self._window = window
+        self._yours = yours
+        self._pause = pause or _half_a_second
         self._session = ""
         self._frame = ""
         self._target = ""
@@ -165,7 +185,20 @@ class Pages:
         self._browser.on_event = self._hear
         ask = self._browser.ask
         await ask("Browser.setDownloadBehavior", behavior="deny")
-        target = (await ask("Target.createTarget", url="about:blank"))["targetId"]
+        where: dict[str, Any] = {}
+        if self._window is not None:
+            left, top, width, height = self._window.pixels()
+            # In the background, so focus stays with you (F7, D-101).
+            where = {
+                "newWindow": True,
+                "background": True,
+                "left": left,
+                "top": top,
+                "width": width,
+                "height": height,
+            }
+        made = await ask("Target.createTarget", url="about:blank", **where)
+        target = made["targetId"]
         # Known before attaching, so that its own attachment is not taken for a popup.
         self._target = target
         attached = await ask("Target.attachToTarget", targetId=target, flatten=True)
@@ -458,6 +491,8 @@ class Pages:
             self._holding.set(holding)
             try:
                 await holding.take()
+                if self._yours is not None and await self._yours():
+                    return await self._after_you(holding, self._yours)
                 return await work(given)
             except chrome.ChromeError as error:
                 raise toolserver.ToolError(f"It did not work: {error}.") from None
@@ -465,6 +500,37 @@ class Pages:
                 holding.give()
 
         return wait_and_work
+
+    async def _after_you(
+        self, holding: "_Holding", yours: Callable[[], Awaitable[bool]]
+    ) -> str:
+        """Wait while you use Voi's window, then show the page as you left it.
+
+        The step itself is not done: it was chosen for a page that may have changed.
+        The turn is let go meanwhile, so that you can also take the browser over.
+        """
+        self._note("open", "waiting while you use Voi's window")
+        holding.give()
+        try:
+            for _ in range(_YOUR_TURN_LOOKS):
+                await self._pause()
+                if not await yours():
+                    break
+            else:
+                raise toolserver.ToolError(
+                    "The user is still working in Voi's window. Nothing was done. Try"
+                    " again later."
+                )
+        finally:
+            await holding.take()
+        self._check()
+        said = "The user worked in Voi's window, so nothing was done."
+        if not self._page:
+            return f"{said} Carry on."
+        await self._look()
+        return f"{said} Here is the page as it is now. Check it before you act.\n\n" + (
+            self._tell()
+        )
 
     async def _allowed(self, kind: str, host: str, words: str, risky: bool) -> bool:
         """Ask about a step, and let go of the browser while the question waits.
@@ -740,6 +806,11 @@ class _Holding:
         if self._held:
             self._held = False
             self._turn.release()
+
+
+async def _half_a_second() -> None:
+    """Wait a moment between looks."""
+    await asyncio.sleep(0.5)
 
 
 def _text(given: dict[str, Any], key: str) -> str:
