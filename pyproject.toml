@@ -17,6 +17,7 @@ dependencies = [
     "aiosqlite>=0.22.1",
     "google-genai>=3.6.1",
     "pydantic>=2",
+    "requests>=2.32",
     "sounddevice>=0.5.6",
     "typer",
 ]
