@@ -2831,6 +2831,38 @@ Verified time sources:
 - **Supersedes / Superseded by:** None / None.
 - **Source:** Developer message.
 
+### D-096: Six parallel demo workflows; official connectors first
+
+- **Timestamp (UTC):** recorded 2026-12-04T18:58:53Z (`date -u`)
+- **Task/step:** New demo track (T20), first batch.
+- **Status:** Approved by the developer.
+- **Decision:**
+  1. Six workflows, each running beside the user's own work: (1) research in Voi's own
+     browser, shown in free screen space without taking focus, and steered while it runs;
+     (2) writing in the same Google Doc as the user through the Docs API; (3) notes to a
+     booking in the Mac's Calendar app; (4) the existing code fix on a copy; (5) files to a
+     summary written in Pages; (6) inbox to done: Gmail drafts, never sent, and meeting
+     requests turned into Calendar proposals.
+  2. Connectors: an official API through Voi's own tools first; the browser only where no
+     API exists; the user's own Chrome profile (through an extension) only when a job needs
+     the user's login, and later. Downloaded MCP servers are not used; tokens stay with Voi.
+  3. LinkedIn is dropped: its terms forbid automation and its open API cannot do enough.
+  4. R18 stays the default. Working in the user's own profile is a later, separate design.
+  5. Calendar is the Mac's Calendar app (EventKit in the companion).
+  6. Fast mode, with this order per module: problem, documented stubs, tests with edge
+     cases, then the code, run method by method.
+- **Rationale:** Official APIs are reliable, need no screen space and do not take focus.
+  Chrome 136 and later refuse remote control of the default profile, so the user's own
+  profile is only reachable through an extension, which is a containment decision.
+- **Alternatives considered:** Safari through AppleScript (synthetic typing is ignored by
+  Google Docs, and its script setting opens every tab to any permitted app); third-party
+  MCP servers (someone else's code holding the user's tokens); LinkedIn through the browser.
+- **Still needs a design approved before coding:** the visible window's containment, the
+  Google and Calendar write approvals and token storage, and Pages control.
+- **Affected files:** this log; later files are named in their own entries.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer messages of 2026-12-04.
+
 ---
 
 ## Open items
