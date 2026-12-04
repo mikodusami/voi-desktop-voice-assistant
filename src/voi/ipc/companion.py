@@ -24,12 +24,13 @@ import json
 import logging
 import math
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
 from voi.ipc import protocol, sockets
 
-__all__ = ["MENU_ACTIONS", "Companion", "CompanionError"]
+__all__ = ["MENU_ACTIONS", "CalendarError", "Companion", "CompanionError"]
 
 _log = logging.getLogger(__name__)
 
@@ -48,6 +49,16 @@ _JPEG: Final[bytes] = b"\xff\xd8\xff"
 _PIECE: Final[int] = 5_000
 _MAP: Final[int] = 15_000
 """Characters of text per message. One can take twelve bytes on the way."""
+
+_CALENDAR_SECONDS: Final[float] = 60.0
+"""How long a calendar question may take. The first one waits for the user's answer to
+macOS, which asks whether Voi may see the calendar."""
+_MOST_BUSY: Final[int] = 2_000
+"""More busy times than this are refused rather than cut, because a cut calendar would
+look free where it is not."""
+_LATEST: Final[float] = 1e11
+"""Seconds since 1970 beyond any real calendar (the year 5138), and within Python's."""
+_MOST_ID: Final[int] = 200
 
 _OLDEST_PHRASE: Final[float] = 15.0
 """A spoken answer that took longer to arrive does not count."""
@@ -70,6 +81,46 @@ _NUMBERS: Final[tuple[str, ...]] = (
 
 class CompanionError(Exception):
     """The line cannot be opened. The message is safe to show."""
+
+
+class CalendarError(Exception):
+    """A calendar question got no usable answer. The message is safe to show."""
+
+
+def _seconds(moment: datetime) -> float:
+    """Seconds since 1970 for a time with a zone. Times without one are refused."""
+    if moment.utcoffset() is None:
+        raise ValueError("a calendar time needs a time zone")
+    return moment.timestamp()
+
+
+def _clean_busy(answer: Any) -> list[tuple[datetime, datetime]]:
+    """Turn the app's busy times into UTC pairs, or refuse the whole answer.
+
+    One bad entry spoils everything: leaving it out could make a busy hour look free.
+    Entries of no length take no time and are left out.
+    """
+    raw = answer.get("busy") if isinstance(answer, dict) else None
+    if not isinstance(raw, list) or len(raw) > _MOST_BUSY:
+        raise CalendarError("The calendar's answer could not be read.")
+    busy: list[tuple[datetime, datetime]] = []
+    for entry in raw:
+        if not (
+            isinstance(entry, list)
+            and len(entry) == 2
+            and all(
+                isinstance(n, int | float)
+                and not isinstance(n, bool)
+                and math.isfinite(n)
+                and abs(n) < _LATEST
+                for n in entry
+            )
+        ):
+            raise CalendarError("The calendar's answer could not be read.")
+        start, end = (datetime.fromtimestamp(n, UTC) for n in entry)
+        if end > start:
+            busy.append((start, end))
+    return busy
 
 
 def _line(value: Any, limit: int) -> str | None:
@@ -362,7 +413,67 @@ class Companion:
             return name, picture
         return _line(answer.get("problem"), 200), None
 
-    async def _ask(self, kind: str, details: dict[str, Any]) -> Any:
+    async def ask_busy(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[datetime, datetime]]:
+        """Ask when the user is busy between ``start`` and ``end``, in all calendars.
+
+        Only times come back, never titles, places or people. Raises ``CalendarError``
+        with a reason that is safe to say, and ``ValueError`` for times without a zone.
+        """
+        details = {"from": _seconds(start), "until": _seconds(end)}
+        return _clean_busy(await self._ask_calendar("calendar_busy", details))
+
+    async def add_event(
+        self, title: str, start: datetime, end: datetime, notes: str
+    ) -> str:
+        """Add one event, exactly as the user approved it, and return its identifier.
+
+        Only call this after the user's click on these exact words and times. Raises
+        ``CalendarError`` with a reason that is safe to say.
+        """
+        details = {
+            "title": title,
+            "start": _seconds(start),
+            "end": _seconds(end),
+            "notes": notes,
+        }
+        answer = await self._ask_calendar("calendar_add", details)
+        made = answer.get("event") if isinstance(answer, dict) else None
+        if (
+            not isinstance(made, str)
+            or not 0 < len(made) <= _MOST_ID
+            or not made.isprintable()
+        ):
+            raise CalendarError("The calendar's answer could not be read.")
+        return made
+
+    async def remove_event(self, event: str) -> None:
+        """Remove one event that Voi added. The app refuses any other.
+
+        Raises ``CalendarError`` with a reason that is safe to say.
+        """
+        answer = await self._ask_calendar("calendar_remove", {"event": event})
+        if not isinstance(answer, dict) or answer.get("removed") is not True:
+            raise CalendarError("The calendar's answer could not be read.")
+
+    async def _ask_calendar(self, kind: str, details: dict[str, Any]) -> Any:
+        """Ask the app a calendar question. A refusal from the app becomes an error."""
+        if self._writer is None:
+            raise CalendarError("The Voi app is not running.")
+        async with self._asking:
+            answer = await self._ask(kind, details, _CALENDAR_SECONDS)
+        if answer is None:
+            raise CalendarError("The Voi app did not answer.")
+        if isinstance(answer, dict) and "problem" in answer:
+            raise CalendarError(
+                _line(answer["problem"], 200) or "The calendar refused."
+            )
+        return answer
+
+    async def _ask(
+        self, kind: str, details: dict[str, Any], seconds: float | None = None
+    ) -> Any:
         """Ask one question and wait for its answer, or return ``None``.
 
         Each question has a number, so a late answer to an old one is ignored. Only one
@@ -374,7 +485,7 @@ class Companion:
         waiting = self._waiting = asyncio.get_running_loop().create_future()
         self._send({"type": kind, "id": self._question, **details})
         try:
-            async with asyncio.timeout(_VITALS_SECONDS):
+            async with asyncio.timeout(seconds or _VITALS_SECONDS):
                 return await waiting
         except TimeoutError:
             return None
