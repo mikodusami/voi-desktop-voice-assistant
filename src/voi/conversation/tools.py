@@ -17,6 +17,7 @@ from uuid import UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from voi.agents import steering
 from voi.browser import by_hand, chrome, gate
 from voi.context import screen
 from voi.core import models
@@ -313,8 +314,11 @@ DECLARATIONS: Final[tuple[Mapping[str, Any], ...]] = (
     {
         "name": "change_task",
         "description": (
-            "Add a correction to one unfinished or failed task. A running job stops and"
-            " starts again with the correction."
+            "Add a correction to one unfinished or failed task. A running job that"
+            " can listen gets it at once and keeps going ('delivered'); others stop"
+            " and start again with it. A change can narrow or redirect a job, never"
+            " add websites, folders or permissions: for those, start a new job."
+            " check_task says whether a change was used."
         ),
         "parameters": {
             "type": "object",
@@ -472,10 +476,14 @@ class TaskTools:
         hands: by_hand.BrowserDesk | None = None,
         propose: Callable[[str, str], None] | None = None,
         notices: memory_notices.Notices | None = None,
+        wheel: steering.SteeringDesk | None = None,
     ) -> None:
         """Remember the database, for facts, the orchestrator, for decisions, the map,
         the desk where changes wait for the user, and the household book.
+
+        ``wheel`` reaches running jobs that listen, so a change needs no restart.
         """
+        self._wheel = wheel
         self._desk = desk
         self._book = book
         self._hands = hands
@@ -564,6 +572,13 @@ class TaskTools:
                     )
                 case "change_task":
                     change = _Change.model_validate(call.arguments)
+                    if await self._steer(change.task_id, change.instruction):
+                        return {
+                            "accepted": True,
+                            "task_id": str(change.task_id),
+                            "status": models.TaskStatus.RUNNING.value,
+                            "delivered": "while it runs",
+                        }
                     return await self._send(
                         call,
                         models.ModifyTask(
@@ -792,6 +807,23 @@ class TaskTools:
             return False
         return await asyncio.to_thread(screen.has_changed, context)
 
+    async def _steer(self, task_id: UUID, words: str) -> bool:
+        """Give a change to a running job that listens. Return whether it went in.
+
+        Anything else, such as a job that is queued, or one whose worker cannot listen,
+        is changed the old way: stopped and started again with the change.
+        """
+        if self._wheel is None:
+            return False
+        task = await self._store.get_task(task_id)
+        if task.status is not models.TaskStatus.RUNNING:
+            return False
+        try:
+            return await self._wheel.steer(task_id, words)
+        except ValueError:
+            # Too long or odd for a live change; the restart has its own checks.
+            return False
+
     async def _check(self, task_id: UUID) -> Mapping[str, Any]:
         """Read one task's facts from the database. No guessing.
 
@@ -804,6 +836,17 @@ class TaskTools:
             answer["note"] = (
                 "The document that was open when this job began has changed since."
             )
+        changes = [] if self._wheel is None else self._wheel.changes_of(task_id)
+        if changes:
+            answer["changes_while_running"] = [
+                {
+                    "said": change.words,
+                    "used": {None: "not yet", True: "yes", False: "no, too late"}[
+                        change.used
+                    ],
+                }
+                for change in changes
+            ]
         spent = None if self._book is None else await self._book.of_task(task_id)
         if spent is not None:
             answer["model"] = ", ".join(spent.models) or "none yet"
