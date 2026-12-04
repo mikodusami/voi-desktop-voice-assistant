@@ -36,6 +36,7 @@ class FakeLine:
         self.added: list[tuple[str, datetime, datetime, str]] = []
         self.removed: list[str] = []
         self.problem: str | None = None
+        self.add_problem: str | None = None
         self.remove_problem: str | None = None
 
     async def ask_busy(
@@ -51,8 +52,8 @@ class FakeLine:
         self, title: str, start: datetime, end: datetime, notes: str
     ) -> str:
         """Add, or fail."""
-        if self.problem:
-            raise companion.CalendarError(self.problem)
+        if self.problem or self.add_problem:
+            raise companion.CalendarError(self.problem or self.add_problem or "")
         self.added.append((title, start, end, notes))
         return f"E{len(self.added)}"
 
@@ -351,12 +352,7 @@ async def test_a_calendar_that_cannot_be_checked_books_nothing(world: World) -> 
 
 async def test_a_failed_add_is_said_and_not_remembered(world: World) -> None:
     """If the calendar refuses after the click, the user hears why."""
-
-    async def refuse(*_args: Any) -> str:
-        """Fail like a calendar with no default."""
-        raise companion.CalendarError("There is no calendar for new events.")
-
-    world.line.add_event = refuse  # type: ignore[method-assign]
+    world.line.add_problem = "There is no calendar for new events."
     done = await world.call(
         "book_event", title="Call", start="2026-12-08T10:00", minutes=15
     )
