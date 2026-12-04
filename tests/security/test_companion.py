@@ -1108,6 +1108,34 @@ async def test_layout_without_the_app_is_none() -> None:
         assert await a.end.ask_layout() is None
 
 
+@pytest.mark.parametrize(
+    ("answer", "number"),
+    [
+        ({"screens": [], "pid": 4242}, 4242),
+        ({"pid": 0}, None),
+        ({"pid": -5}, None),
+        ({"pid": True}, None),
+        ({"pid": 4242.0}, None),
+        ({"pid": "4242"}, None),
+        ({}, None),
+        (None, None),
+    ],
+)
+async def test_the_front_process_number(answer: Any, number: int | None) -> None:
+    """Only a real, positive whole number counts. Anything else is unknown."""
+    async with line() as a:
+        app = await FakeApp.connect(a.path)
+        await eventually(lambda: a.end.is_connected)
+        found = await _calendar_answer(a, app, "layout", a.end.front_process(), answer)
+        assert found == number
+
+
+async def test_front_process_without_the_app_is_none() -> None:
+    """No app, no number, and no error."""
+    async with line() as a:
+        assert await a.end.front_process() is None
+
+
 async def test_writing_into_pages_sends_exactly_the_text(tmp_path: Path) -> None:
     """New document, one paragraph, a place and a save, each as asked."""
     async with line() as a:
@@ -1187,6 +1215,30 @@ async def test_pages_without_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
         await eventually(lambda: a.end.is_connected)
         with pytest.raises(companion.PagesError, match="did not answer"):
             await a.end.pages_new()
+
+
+@pytest.mark.macos
+async def test_real_app_names_the_process_in_front() -> None:
+    """The number the app gives is the one macOS itself names as in front."""
+
+    def front() -> int:
+        """Ask macOS which app is in front, by its process number."""
+        asn = subprocess.run(
+            ["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        said = subprocess.run(  # noqa: S603 (a fixed program; the name is from macOS)
+            ["/usr/bin/lsappinfo", "info", "-only", "pid", asn],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        return int(said.strip().rpartition("=")[2])
+
+    async with real_app() as a:
+        before = await asyncio.to_thread(front)
+        number = await a.end.front_process()
+        after = await asyncio.to_thread(front)
+    assert number in {before, after}
 
 
 @pytest.mark.macos
