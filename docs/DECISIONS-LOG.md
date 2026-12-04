@@ -3040,6 +3040,48 @@ Verified time sources:
 - **Source:** Developer messages ("approve all"; the focus report and "test just the main
   ones"); probe and test runs on the developer's Mac.
 
+### D-102: C (Google Docs and Gmail) built against a fake Google
+
+- **Timestamp (UTC):** recorded 2026-12-04T20:54:01Z (`date -u`)
+- **Task/step:** T20, branch `feat/t20-parallel-demos`.
+- **Status:** Design C built (approved in D-098); the developer is making the Google
+  Cloud project. Not yet run against the real Google.
+- **Decisions:**
+  1. `voi google-sign-in KEY_FILE` signs in once in the browser: a "Desktop app" key,
+     PKCE, a random state, an answer to `127.0.0.1` only. Scopes: `drive.file`,
+     `gmail.readonly`, `gmail.compose`; a sign-in missing any of them is refused and
+     the missing one named.
+  2. The key and the refresh token go to the Keychain as optional credentials
+     (`GOOGLE_OAUTH_CLIENT`, `GOOGLE_REFRESH_TOKEN`), written through `security`'s
+     input, never its arguments. `voi doctor` does not require them. Hour-long passes
+     stay in memory; Claude never sees any pass.
+  3. `requests` became a direct dependency (it was already installed), as D-098 said.
+     `google-auth` was not needed.
+  4. Docs: Voi makes the document itself, so `drive.file` suffices; it cannot open the
+     user's existing documents. Paragraphs are added at the end against the revision
+     Voi read (`writeControl.requiredRevisionId`), so typing by the user in between
+     makes Google refuse and Voi retry (up to four tries). The link is pinned on the
+     job's board for the panel; Voi does not open it in the user's browser, which would
+     change what the user looks at.
+  5. Gmail: search, read as plain text (HTML without tags as a fallback), drafts with
+     `In-Reply-To` in the original thread. No send call exists anywhere. A reply needs a
+     message the job read; at most ten drafts a job; addresses and subjects are checked
+     against header smuggling. Mail text is fenced as material for Claude.
+  6. Identifiers from Claude or Google are checked before they become part of an
+     address. Every tool step asks the permission engine (`google.docs`, `google.mail`).
+  7. Calendar proposals in workflow 6 stay suggestions in the job's report; booking keeps
+     the click flow of D-098.
+- **Evidence:** 2,086 tests pass, 91.67% coverage, with a fake Google that keeps
+  revisions and an inbox.
+- **Not tested:** the real Google (needs the developer's project and sign-in; the APIs
+  are free), and a whole job by voice (billed, D-050).
+- **Affected files:** `pyproject.toml`, `uv.lock`, `src/voi/security/credentials.py`,
+  `google_account.py`, `src/voi/execution/google_api.py`, `google_tools.py`,
+  `src/voi/agents/handyman.py`, `src/voi/runtime/delegation.py`, `src/voi/cli/app.py`,
+  `src/voi/voice/can_worker.md`, tests, this log.
+- **Supersedes / Superseded by:** None / None.
+- **Source:** Developer message ("go build the code, i will do the setup stuff").
+
 ---
 
 ## Open items
