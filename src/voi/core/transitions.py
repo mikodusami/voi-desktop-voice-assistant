@@ -14,39 +14,41 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final
 
-from voi.core.models import Task, TaskStatus
+from voi.core import models
 
 __all__ = ["ALLOWED_TRANSITIONS", "IllegalTransitionError", "check_update"]
 
-ALLOWED_TRANSITIONS: Final[Mapping[TaskStatus, frozenset[TaskStatus]]] = (
+ALLOWED_TRANSITIONS: Final[Mapping[models.TaskStatus, frozenset[models.TaskStatus]]] = (
     MappingProxyType(
         {
-            TaskStatus.QUEUED: frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLED}),
-            TaskStatus.RUNNING: frozenset(
+            models.TaskStatus.QUEUED: frozenset(
+                {models.TaskStatus.RUNNING, models.TaskStatus.CANCELLED}
+            ),
+            models.TaskStatus.RUNNING: frozenset(
                 {
-                    TaskStatus.BLOCKED,
-                    TaskStatus.COMPLETED,
-                    TaskStatus.FAILED,
-                    TaskStatus.CANCELLING,
-                    TaskStatus.INTERRUPTED,
+                    models.TaskStatus.BLOCKED,
+                    models.TaskStatus.COMPLETED,
+                    models.TaskStatus.FAILED,
+                    models.TaskStatus.CANCELLING,
+                    models.TaskStatus.INTERRUPTED,
                 }
             ),
-            TaskStatus.BLOCKED: frozenset(
+            models.TaskStatus.BLOCKED: frozenset(
                 {
-                    TaskStatus.RUNNING,
-                    TaskStatus.QUEUED,
-                    TaskStatus.CANCELLING,
-                    TaskStatus.FAILED,
-                    TaskStatus.INTERRUPTED,
+                    models.TaskStatus.RUNNING,
+                    models.TaskStatus.QUEUED,
+                    models.TaskStatus.CANCELLING,
+                    models.TaskStatus.FAILED,
+                    models.TaskStatus.INTERRUPTED,
                 }
             ),
-            TaskStatus.CANCELLING: frozenset(
-                {TaskStatus.CANCELLED, TaskStatus.INTERRUPTED}
+            models.TaskStatus.CANCELLING: frozenset(
+                {models.TaskStatus.CANCELLED, models.TaskStatus.INTERRUPTED}
             ),
-            TaskStatus.FAILED: frozenset({TaskStatus.QUEUED}),
-            TaskStatus.INTERRUPTED: frozenset({TaskStatus.QUEUED}),
-            TaskStatus.COMPLETED: frozenset(),
-            TaskStatus.CANCELLED: frozenset(),
+            models.TaskStatus.FAILED: frozenset({models.TaskStatus.QUEUED}),
+            models.TaskStatus.INTERRUPTED: frozenset({models.TaskStatus.QUEUED}),
+            models.TaskStatus.COMPLETED: frozenset(),
+            models.TaskStatus.CANCELLED: frozenset(),
         }
     )
 )
@@ -57,7 +59,7 @@ class IllegalTransitionError(Exception):
     """A requested change breaks the task lifecycle rules."""
 
 
-def check_update(old: Task, new: Task) -> None:
+def check_update(old: models.Task, new: models.Task) -> None:
     """Raise unless ``new`` is a legal successor of ``old``.
 
     Whether an attempt has really ended is not visible here; the state store
@@ -99,7 +101,7 @@ def check_update(old: Task, new: Task) -> None:
         raise IllegalTransitionError(f"a {old.status} task cannot change")
     if new.status is not old.status and new.status not in allowed:
         raise IllegalTransitionError(f"{old.status} -> {new.status} is not allowed")
-    if old.redirect_pending and new.status is TaskStatus.CANCELLED:
+    if old.redirect_pending and new.status is models.TaskStatus.CANCELLED:
         raise IllegalTransitionError("a task being redirected cannot end as cancelled")
 
     objective_changed = (old.title, old.objective, old.constraints) != (
@@ -112,7 +114,10 @@ def check_update(old: Task, new: Task) -> None:
             "the revision must rise by one exactly when the objective changes"
         )
 
-    starting = old.status is TaskStatus.QUEUED and new.status is TaskStatus.RUNNING
+    starting = (
+        old.status is models.TaskStatus.QUEUED
+        and new.status is models.TaskStatus.RUNNING
+    )
     if (
         new.active_attempt_id is not None
         and new.active_attempt_id != old.active_attempt_id
